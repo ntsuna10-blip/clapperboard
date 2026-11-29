@@ -53,6 +53,22 @@ DEFAULT_PORT = 18656
 MANIFEST_NAME = "MANIFEST.sha256"
 VERSION_NAME = "version.json"
 SNAPSHOT_DIR = "manifests"
+PENDING_TRANSACTION = "lifecycle-pending.json"
+
+
+def require_no_pending(root: Path) -> None:
+    marker = root / "staging" / PENDING_TRANSACTION
+    if marker.exists():
+        raise SystemExit("interrupted update or rollback: " + str(marker) +
+                         "; preserve the installation and inspect it before recovery")
+
+
+def begin_transaction(root: Path, action: str, current: str, target: str) -> Path:
+    require_no_pending(root)
+    marker = root / "staging" / PENDING_TRANSACTION
+    write_json(marker, {"action": action, "current": current, "target": target,
+                        "at": utc_now()})
+    return marker
 
 
 def utc_now() -> str:
@@ -95,6 +111,7 @@ def find_root() -> Path:
 
 
 def load_install(root: Path) -> dict:
+    require_no_pending(root)
     path = root / "install.json"
     if not path.is_file():
         raise SystemExit("not installed: install.json is missing in " + str(root) +
@@ -324,7 +341,20 @@ def command_status(args) -> int:
 
 def command_verify(args) -> int:
     root = find_root()
+    require_no_pending(root)
+    state = load_install(root)
     report = verify_tree(root)
+    version = read_json(root / VERSION_NAME)
+    entries = read_manifest(root)
+    active_entry = "versions/" + str(state.get("current")) + "/app/studio.py"
+    report["metadata_consistent"] = (
+        state.get("current") == state.get("build_id") == version.get("build_id")
+        and state.get("product_version") == version.get("product_version")
+        and (state.get("manifest") or {}).get("sha256") == sha256_file(root / MANIFEST_NAME)
+        and entries.get(VERSION_NAME) == sha256_file(root / VERSION_NAME)
+        and active_entry in entries
+        and report["checked"] > 0)
+    report["ok"] = report["ok"] and report["metadata_consistent"]
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0 if report["ok"] else 1
 
@@ -499,7 +529,7 @@ def copy_payload_entries(source_app: Path, target_app: Path, expected: dict,
         key = prefix + relative.as_posix()
         digest = sha256_file(target)
         entries[key] = digest
-        if expected and key in expected and expected[key] != digest:
+        if key not in expected or expected[key] != digest:
             problems.append(key)
     if expected:
         for key in expected:
@@ -563,8 +593,11 @@ def command_update(args) -> int:
     current_build = str(state["current"])
     expected = {}
     package_manifest_path = package / MANIFEST_NAME
-    if package_manifest_path.is_file():
-        expected = read_manifest_file(package_manifest_path)
+    if not package_manifest_path.is_file():
+        raise SystemExit("the incoming package MANIFEST.sha256 is missing")
+    expected = read_manifest_file(package_manifest_path)
+    if expected.get(VERSION_NAME) != sha256_bytes(version_bytes):
+        raise SystemExit("the incoming package version.json does not match MANIFEST.sha256")
     prefix = "versions/" + incoming_build + "/app/"
     staging = root / "staging" / ("update-" + incoming_build + "-" + str(os.getpid()))
     target = app_dir(root, incoming_build)
@@ -581,11 +614,20 @@ def command_update(args) -> int:
         if problems:
             raise SystemExit("the incoming package payload does not match "
                              "MANIFEST.sha256: " + ", ".join(problems[:5]))
+        for key, digest in payload_entries.items():
+            staged_file = staged_app / key[len(prefix):]
+            if not staged_file.is_file() or sha256_file(staged_file) != digest:
+                raise SystemExit("the staged package payload is corrupt: " + key)
+        staged_keys = {prefix + path.relative_to(staged_app).as_posix()
+                       for path in staged_app.rglob("*") if path.is_file()}
+        if staged_keys != set(payload_entries):
+            raise SystemExit("the staged package payload contains unexpected files")
         transaction = FileTransaction()
         receipt_path = root / "receipts" / ("update-" + incoming_build + ".json")
         for path in (root_version_path, root_manifest_path, root / "install.json", receipt_path,
                      *snapshot_paths(root, current_build), *snapshot_paths(root, incoming_build)):
             transaction.capture(path)
+        marker = begin_transaction(root, "update", current_build, incoming_build)
         if target.exists():
             if target.is_dir():
                 target.rename(backup_target)
@@ -634,6 +676,7 @@ def command_update(args) -> int:
             transaction.restore()
             raise
         metadata_committed = True
+        marker.unlink()
         print(json.dumps({"action": "update", "build_id": incoming_build,
                           "product_version": product_version, "files": copied,
                           "previous": current_build}, ensure_ascii=False, indent=2))
@@ -646,7 +689,8 @@ def command_update(args) -> int:
                 backup_target.rename(target)
         raise
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        if not (root / "staging" / PENDING_TRANSACTION).exists():
+            shutil.rmtree(staging, ignore_errors=True)
 
 
 def rollback_install(root: Path, state: dict) -> int:
@@ -666,6 +710,7 @@ def rollback_install(root: Path, state: dict) -> int:
     previous_product_version = str(state.get("product_version") or "")
     updated_at_before = state.get("updated_at")
     manifest_entries = parse_manifest_text(snapshot_manifest.decode("utf-8"))
+    marker = begin_transaction(root, "rollback", from_build, previous)
     report = bootstrap_plugins(root, previous)
     state["previous"] = from_build
     state["current"] = previous
@@ -708,6 +753,7 @@ def rollback_install(root: Path, state: dict) -> int:
     except BaseException:
         transaction.restore()
         raise
+    marker.unlink()
     print(json.dumps({"action": "rollback", "previous": from_build, "current": previous},
                      ensure_ascii=False, indent=2))
     print_bootstrap_report(report)

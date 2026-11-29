@@ -347,6 +347,129 @@ class InstallerLifecycleTests(unittest.TestCase):
         self.assertEqual(verify_tree(self.root), {"checked": len(self.manifest), "missing": [],
                                                   "changed": [], "ok": True})
 
+    def test_process_exit_at_update_and_rollback_phases_fails_closed(self) -> None:
+        self.install(self.root)
+        marker = self.data_marker(self.root)
+        before = marker.read_bytes()
+        self.update(self.root)
+        harness = r'''
+import importlib.util, os, sys
+from pathlib import Path
+p = Path(os.environ['LS5_ROOT']) / 'bin' / 'clapperboard.py'
+s = importlib.util.spec_from_file_location('audit_clapperboard', p)
+m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+needle = sys.argv[1]
+lines = p.read_text(encoding='utf-8').splitlines()
+def trace(frame, event, arg):
+    if event == 'line' and frame.f_code.co_filename == str(p):
+        if needle in lines[frame.f_lineno - 1]:
+            os._exit(73)
+    return trace
+sys.settrace(trace)
+m.main(sys.argv[2:])
+'''
+        phases = [
+            ("staged_app.rename(target)", ["update", str(self.package2)]),
+            ("report = bootstrap_plugins(root, incoming_build)", ["update", str(self.package2)]),
+            ("write_bytes_atomic(root_version_path, version_bytes)", ["update", str(self.package2)]),
+            ("write_bytes_atomic(root_manifest_path, new_manifest_bytes)", ["update", str(self.package2)]),
+            ("write_json(receipt_path, receipt)", ["update", str(self.package2)]),
+            ("write_json(root / \"install.json\", state)", ["update", str(self.package2)]),
+            ("report = bootstrap_plugins(root, previous)", ["update", "--rollback"]),
+            ("write_bytes_atomic(root / VERSION_NAME, snapshot_version)", ["update", "--rollback"]),
+            ("write_bytes_atomic(root / MANIFEST_NAME, snapshot_manifest)", ["update", "--rollback"]),
+            ("write_json(receipt_path, rollback_receipt)", ["update", "--rollback"]),
+        ]
+        for number, (needle, arguments) in enumerate(phases):
+            with self.subTest(phase=needle):
+                root = self.work / ("crash-" + str(number))
+                shutil.copytree(self.root, root)
+                env = dict(os.environ, LS5_ROOT=str(root))
+                env.pop("LS5_DATA_DIR", None)
+                failed = run([sys.executable, "-c", harness, needle, *arguments], env=env)
+                self.assertEqual(failed.returncode, 73, failed.stdout + failed.stderr)
+                self.assertTrue((root / "staging" / "lifecycle-pending.json").is_file())
+                for command in (("verify",), ("start", "--no-browser"), ("update", "--rollback")):
+                    result = self.clapperboard(root, *command)
+                    self.assertNotEqual(result.returncode, 0, command)
+                    self.assertIn("interrupted update or rollback", result.stderr + result.stdout)
+                self.assertEqual((root / "data" / "probe-marker.json").read_bytes(), before)
+                self.assertTrue((root / "versions" / BUILD_ID / "app" / "studio.py").is_file())
+                if needle == "staged_app.rename(target)":
+                    backups = list((root / "staging").glob("update-*/previous-app/studio.py"))
+                    self.assertEqual(len(backups), 1)
+
+    def test_corrupt_staging_is_rejected_before_transaction(self) -> None:
+        self.install(self.root)
+        harness = r'''
+import importlib.util, os, sys
+from pathlib import Path
+p = Path(os.environ['LS5_ROOT']) / 'bin' / 'clapperboard.py'
+s = importlib.util.spec_from_file_location('audit_clapperboard', p)
+m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+original = m.copy_payload_entries
+def corrupt(source, target, expected, prefix):
+    result = original(source, target, expected, prefix)
+    (target / 'studio.py').write_text('corrupted', encoding='utf-8')
+    return result
+m.copy_payload_entries = corrupt
+m.main(['update', sys.argv[1]])
+'''
+        env = dict(os.environ, LS5_ROOT=str(self.root))
+        env.pop("LS5_DATA_DIR", None)
+        failed = run([sys.executable, "-c", harness, str(self.package2)], env=env)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("staged package payload is corrupt", failed.stdout + failed.stderr)
+        self.assertFalse((self.root / "staging" / "lifecycle-pending.json").exists())
+        self.assertEqual(self.clapperboard(self.root, "verify").returncode, 0)
+
+    def test_partial_metadata_and_orphan_temporary_files(self) -> None:
+        self.install(self.root)
+        for name in ("MANIFEST.sha256", "version.json", "install.json"):
+            with self.subTest(name=name):
+                root = self.work / ("metadata-" + name.replace(".", "-"))
+                shutil.copytree(self.root, root)
+                (root / (name + ".tmp")).write_bytes(b"partial")
+                self.assertEqual(self.clapperboard(root, "verify").returncode, 0)
+                (root / name).write_bytes(b"partial")
+                self.assertNotEqual(self.clapperboard(root, "verify").returncode, 0)
+
+        state_path = self.root / "install.json"
+        state = json.loads(state_path.read_text(encoding="utf-8-sig"))
+        state["current"] = "different-build"
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        result = self.clapperboard(self.root, "verify")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(json.loads(result.stdout)["metadata_consistent"])
+
+    def test_exit_inside_plugin_bootstrap_preserves_evidence_and_blocks_verify(self) -> None:
+        self.install(self.root)
+        marker = self.data_marker(self.root)
+        before = marker.read_bytes()
+        harness = r'''
+import importlib.util, os, sys
+from pathlib import Path
+p = Path(os.environ['LS5_ROOT']) / 'bin' / 'clapperboard.py'
+s = importlib.util.spec_from_file_location('audit_clapperboard', p)
+m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+def trace(frame, event, arg):
+    if event == 'line' and frame.f_code.co_name == 'install' and frame.f_code.co_filename.endswith('plugin_registry.py'):
+        line = Path(frame.f_code.co_filename).read_text(encoding='utf-8').splitlines()[frame.f_lineno - 1]
+        if line.strip() == 'state = _load(data)':
+            os._exit(73)
+    return trace
+sys.settrace(trace)
+m.main(['update', sys.argv[1]])
+'''
+        env = dict(os.environ, LS5_ROOT=str(self.root))
+        env.pop("LS5_DATA_DIR", None)
+        result = run([sys.executable, "-c", harness, str(self.package2)], env=env)
+        self.assertEqual(result.returncode, 73, result.stdout + result.stderr)
+        self.assertTrue((self.root / "staging" / "lifecycle-pending.json").is_file())
+        self.assertNotEqual(self.clapperboard(self.root, "verify").returncode, 0)
+        self.assertEqual(marker.read_bytes(), before)
+        self.assertTrue(list((self.root / "data" / "plugins").rglob("manifest.json")))
+
     def test_uninstall_keeps_data_and_removes_launcher_before_returning(self) -> None:
         self.install(self.root)
         marker = self.data_marker(self.root)

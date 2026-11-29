@@ -2,7 +2,7 @@
 
 拍板（Clapperboard）是 Windows 上的本機短劇製作工作室，以 SQLite 保存製作任務、原操作 ID 與交付收據，讓同一項製作可由工作室介面、CLI 或 MCP 接續查詢。後端只綁定 loopback，預設不連外。
 
-本 repository 是 **Clapperboard 2.1.4 的公開原始碼**（公開原始碼 commit ccf617a；目前發行二進位仍為 2.1.4-release-20261201k，建置來源 ccf617a），採 GNU GPL-3.0-only，著作權人為林宏達。可直接安裝的自含可攜發行包（內附 CPython、固定版本 wheels、FFmpeg 子集與 npr.illustration 1.2.0 能力插件）在 GitHub Releases 提供，不包含在此 git tree 中。
+本 repository 是 **Clapperboard 2.1.4 的公開原始碼**（公開原始碼 commit 8ea890b；目前發行二進位仍為 2.1.4-release-20261201k，建置來源 ccf617a），採 GNU GPL-3.0-only，著作權人為林宏達。可直接安裝的自含可攜發行包（內附 CPython、固定版本 wheels、FFmpeg 子集與 npr.illustration 1.2.0 能力插件）在 GitHub Releases 提供，不包含在此 git tree 中。
 
 ## 這是什麼
 
@@ -50,6 +50,12 @@
 - 前端 API 契約盤點見 [docs/FRONTEND-API-CONTRACT.md](docs/FRONTEND-API-CONTRACT.md)；發行工具鏈紀錄與限制見 [tools/release/README.md](tools/release/README.md)。
 
 ## 驗證狀態（截至 2026-11-30，誠實列出）
+
+- v2.1.4 candidate k 100 輪 dev-env Studio UI 驗收：100 PASS / 0 FAIL / 0 BLOCKED，0 個產品與 harness 缺陷（dev-env，不是乾淨 Windows；報告 development/ACCEPTANCE-100-v214.md）。
+- 兩個 bundled plugins（npr.illustration 1.2.0、blender.npr-scene 0.4.0）皆已驗證；update/rollback metadata R1–R4 已修。
+- 安裝器 crash-window hardening 已納入（detection／staging marker／fail-closed），但 **crash-safety 仍為 HOLD**：persistent journal、recover 流程、plugin transaction、fsync ordering 尚未完成；不得宣稱 crash-safe。
+- CREATIVE 仍 BLOCKED（需有效授權金鑰 + max_cost 高於估價）；AUTONOMY 為 prepared（runner 不建立排程）。
+
 
 - 內附插件真實 render 驗收（v2.1.4 assets）：
   - npr.illustration 1.2.0：真實 render PASS，deterministic 96 frames，0.5 s，360x640。

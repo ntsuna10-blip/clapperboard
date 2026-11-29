@@ -14,9 +14,9 @@ for the build receipt of the distributed package.
 | Release binary | 2.1.4-release-20261201k (114345471 B, SHA-256 63ff20a425324abd26b9d28f4f9a5bf02005a0b466c305025c95bea2ecfbce6d, 2099 members) |
 | Source tree construction | release-mode application payload of the 2.1.4 build line exported from the integrated tree at the commit above, plus the public tests, tools and documentation subset |
 | Application payload | 213 files: 209 selected source files plus the 4 bundled npr.illustration 1.2.0 plugin files; private production pipelines, story canon, media, model weights and internal records are excluded |
-| Public tree files (this evidence file excluded) | 406 |
-| Public tree bytes (this evidence file excluded) | 6431763 |
-| Application tree SHA-256 (all files except this evidence file) | aa92803585d7b49ed541a5c9dc02d0ed743c7344d231d271e38453e47a204105 |
+| Public tree files (this evidence file excluded) | 407 |
+| Public tree bytes (this evidence file excluded) | 6455925 |
+| Application tree SHA-256 (all files except this evidence file) | f47c2ad97df30924f3c68031cf3e4ad6f89fee1df5d3e8dee9b51dc107909466 |
 
 ## 2. License material
 
@@ -33,7 +33,7 @@ for the build receipt of the distributed package.
 
 | Item | Value |
 |---|---|
-| Files scanned | 407 of 407 (every file is read; text files are content-scanned, the path/suffix/name whitelist covers the rest) |
+| Files scanned | 408 of 408 (every file is read; text files are content-scanned, the path/suffix/name whitelist covers the rest) |
 | Verdict | passed |
 | Hits | 0 |
 | Allowlisted | 39 (historical MIT notice, product revocation-policy constants, private-key detector literal, synthetic test fixtures, generic OS example paths and the published scanner rule definitions; each entry has a written reason) |
@@ -44,7 +44,7 @@ for the build receipt of the distributed package.
 
 | Check | Result |
 |---|---|
-| Markdown relative links | 123 checked, 0 broken, 0 insecure |
+| Markdown relative links | 124 checked, 0 broken, 0 insecure |
 | UI catalogs | 10 locales x 1475 keys, status complete, placeholder parity, private-identifier removal: all pass (tools/i18n/check.py) |
 | Catalog drift | tools/i18n/extract.py --check passes against the patched sources |
 | Development archive | tools/check_development_archive.py returns 0: 12 entries, 164 evidence references, 68 relative links; commit dates degrade to recorded-provenance warnings by design in an exported repository |
@@ -100,6 +100,12 @@ Privacy note: candidates e (private channel label), f (F09/F10), g (I05), h (loc
 - update.cmd refreshes install-root version.json/install.json (product_version, build_id, current, previous, versions, files_verified, manifest); root MANIFEST rewritten as installed-tree manifest (smoke 2098→2316 rows), so verify covers the updated payload; bundled_plugins union records both npr.illustration@1.2.0 and blender.npr-scene@0.4.0; update writes an update receipt.
 - rollback restores previous version.json/MANIFEST.sha256 byte-for-byte and writes receipts/rollback-<build-id>.json; failed update is transactional.
 - Caveat: users on published 2.1.3 must use the 2.1.3 updater for that one hop; the fix applies from 2.1.4 onward. Smoke 67/67; about 2.1.4; both plugins.
+
+## 5h. 2.1.4 acceptance and crash-window hardening (source/docs, 8ea890b)
+
+- candidate k 100-round dev-env Studio UI acceptance: 100 PASS / 0 FAIL / 0 BLOCKED, 0 product and harness defects (dev-env, not clean Windows; development/ACCEPTANCE-100-v214.md). Both bundled plugins verified; update/rollback metadata R1-R4 fixed in 2.1.4.
+- Installer crash-window hardening adopted in clapperboard.py (detection, staging marker, fail-closed) with tests. **Crash-safety HOLD:** update/rollback is not yet crash-safe — no persistent journal/recover path, no mutual exclusion/full recovery, plugin installation is not a single transaction, fsync ordering incomplete. Never claim crash-safe.
+- CREATIVE BLOCKED; AUTONOMY prepared (no schedule created). Binary unchanged: 2.1.4-release-20261201k.
 
 ## 6. Validation scope and verified state
 

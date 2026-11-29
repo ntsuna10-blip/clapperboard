@@ -2,6 +2,15 @@
 
 本檔記錄公開發行與公開原始碼的變更。發行包的建置證據另見 RELEASE-EVIDENCE.md 與 GitHub Release notes。
 
+## 2.1.4 後續 source/docs 更新 — 2026-11-30（來源 commit 8ea890b）
+
+發行二進位不變（仍為 2.1.4-release-20261201k）。本節記錄 host HEAD 8ea890b（d015f47 crash-window audit + 8ea890b acceptance）：
+
+- candidate k 100 輪 dev-env Studio UI 驗收：100 PASS / 0 FAIL / 0 BLOCKED，0 個產品與 harness 缺陷（dev-env，非乾淨 Windows；development/ACCEPTANCE-100-v214.md）。
+- 兩個 bundled plugins 已驗證；update/rollback metadata R1–R4 已修（2.1.4）。
+- 採納 installer crash-window hardening（crash-window detection、staging marker、fail-closed）與測試；但 **crash-safety 仍為 HOLD**：persistent journal、recover 流程、plugin transaction、fsync ordering 尚未完成，不得宣稱 update/rollback crash-safe。
+- CREATIVE 仍 BLOCKED（有效授權金鑰 + max_cost 高於估價）；AUTONOMY prepared（不建立排程）。
+
 ## 2.1.4 — 2026-12-01（patch release；來源 commit ccf617a）
 
 Patch release on the 2.1.x line. Candidate k: 2.1.4-release-20261201k，ZIP SHA-256 63ff20a425324abd26b9d28f4f9a5bf02005a0b466c305025c95bea2ecfbce6d、114,345,471 bytes、2099 members、payload 218 files（209 selected + npr.illustration 1.2.0 + blender.npr-scene 0.4.0）、i18n 1477 keys。

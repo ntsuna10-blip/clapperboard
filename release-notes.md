@@ -13,6 +13,16 @@
 
 IMPORTANT: earlier candidates must NOT be published. Candidate e (private channel label), f (F09/F10), g (I05), h (locked-file uninstall edge), 2.1.2/i (plugin bundling) and 2.1.3/j (update-metadata defects R1-R4) are superseded. Candidate k is the 2.1.4 patch release and the only publishable build.
 
+## Source/docs update after the 2.1.4 release (8ea890b)
+
+The binary release is unchanged: the current asset remains 2.1.4-release-20261201k (ZIP bytes/sha above). This public source tree was refreshed to host HEAD 8ea890b (d015f47 independent installer crash-window audit + 8ea890b acceptance docs).
+
+- **v2.1.4 candidate k 100-round dev-env Studio UI acceptance: 100 PASS / 0 FAIL / 0 BLOCKED, 0 product and harness defects** (dev-env, not clean Windows; report: development/ACCEPTANCE-100-v214.md).
+- Both bundled plugins verified (npr.illustration 1.2.0 real render; blender.npr-scene 0.4.0 real Blender 5.3 render).
+- Update/rollback metadata R1–R4 fixed in 2.1.4 as previously documented.
+- Adopted installer crash-window hardening in clapperboard.py (crash-window detection, staging marker, fail-closed) plus tests. **Crash-safety is a known HOLD/limitation, not a claim:** the independent audit says update/rollback is not yet crash-safe — there is no persistent journal/recover path, no mutual exclusion/full recovery, plugin installation is not a single transaction, and fsync ordering is incomplete. Do not describe update/rollback as crash-safe.
+- CREATIVE remains BLOCKED (valid authorized key + max_cost above the quoted estimate required); AUTONOMY is prepared (the runner does not create schedules).
+
 ## What this patch release fixes (v2.1.3 → v2.1.4)
 
 | Aspect | Fix in 2.1.4 |
