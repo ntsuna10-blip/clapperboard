@@ -1,10 +1,10 @@
 r"""Installer lifecycle regression tests (real Install.cmd/Uninstall.cmd, temp roots).
 
-Covers the reinstall-after-uninstall defect: the old Uninstall.cmd scheduled a
-detached timed delete of itself after the uninstall command returned, so an
-Install.cmd started against the same root immediately afterwards lost the newly
-copied Uninstall.cmd during the MANIFEST verification, exited 1 and never wrote
-install.json.
+Covers the reinstall-after-uninstall defect (a detached timed launcher delete raced
+the next install) and the retry-after-locked-file defect: the uninstaller used to
+delete its own install\ directory before the runtime, so one locked runtime file left
+a tree that could never be uninstalled again (no install\Uninstall.ps1, install.json
+still present, Install.cmd refusing to reinstall).
 
 The tests drive the real installer scripts against a synthetic package whose
 bundled interpreter and ffprobe are tiny native stubs (compiled with the .NET
@@ -35,6 +35,16 @@ public static class Stub
     public static int Main(string[] arguments)
     {
         System.Console.WriteLine("stub " + System.String.Join(" ", arguments));
+        return 0;
+    }
+}
+"""
+SLEEPER_SOURCE = """\
+public static class Sleeper
+{
+    public static int Main(string[] arguments)
+    {
+        System.Threading.Thread.Sleep(120000);
         return 0;
     }
 }
@@ -73,6 +83,10 @@ def verify_tree(root: Path) -> dict:
             "ok": not missing and not changed}
 
 
+def uninstall_receipt(completed: subprocess.CompletedProcess) -> dict:
+    return json.loads(completed.stdout[completed.stdout.find("{"):])
+
+
 def run(command, timeout: float = 300) -> subprocess.CompletedProcess:
     return subprocess.run([str(part) for part in command], capture_output=True, text=True,
                           encoding="utf-8", errors="replace", timeout=timeout)
@@ -86,9 +100,9 @@ def find_csc():
     return None
 
 
-def compile_stub(csc: Path, target: Path) -> None:
+def compile_stub(csc: Path, target: Path, source_text: str = STUB_SOURCE) -> None:
     source = target.with_suffix(".cs")
-    source.write_text(STUB_SOURCE, encoding="utf-8", newline="\n")
+    source.write_text(source_text, encoding="utf-8", newline="\n")
     completed = run([csc, "/nologo", "/target:exe", "/out:" + str(target), source])
     if completed.returncode != 0 or not target.is_file():
         raise unittest.SkipTest("cannot compile the native stub with " + str(csc) + ": "
@@ -138,6 +152,8 @@ class InstallerLifecycleTests(unittest.TestCase):
             raise unittest.SkipTest("the .NET Framework C# compiler (csc.exe) is unavailable")
         cls.stub = cls.work / "stub.exe"
         compile_stub(csc, cls.stub)
+        cls.sleeper = cls.work / "sleeper.exe"
+        compile_stub(csc, cls.sleeper, SLEEPER_SOURCE)
         cls.package = cls.work / "package"
         build_package(cls.package, cls.stub)
         cls.manifest = read_manifest(cls.package)
@@ -162,6 +178,15 @@ class InstallerLifecycleTests(unittest.TestCase):
         marker.write_text('{"probe": "installer-lifecycle", "round": 1}' + "\n", encoding="utf-8")
         write(root / "data" / "notes" / "one.txt", "data that must survive uninstall\n")
         return marker
+
+    @staticmethod
+    def stop_process(process: subprocess.Popen) -> None:
+        if process.poll() is None:
+            process.kill()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
 
     def test_fresh_install_writes_verified_state(self) -> None:
         completed = self.install(self.root)
@@ -192,10 +217,11 @@ class InstallerLifecycleTests(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.root)), ["data"])
         self.assertEqual(marker.read_bytes(), marker_before)
         self.assertEqual((self.root / "data" / "notes" / "one.txt").read_bytes(), notes_before)
-        receipt = json.loads(completed.stdout[completed.stdout.find("{"):])
+        receipt = uninstall_receipt(completed)
         self.assertEqual(receipt["schema"], "clapperboard-uninstall/1")
         self.assertTrue(receipt["data_kept"])
         self.assertEqual(receipt["problems"], [])
+        self.assertFalse(receipt["retry_needed"])
         self.assertEqual(sorted(receipt["kept_entries"]), ["Uninstall.cmd", "data"])
         self.assertEqual(receipt["launcher_removal"], "self-delete-on-launcher-exit")
 
@@ -210,9 +236,22 @@ class InstallerLifecycleTests(unittest.TestCase):
         self.assertFalse((self.root / "Uninstall.cmd").exists())
         self.assertEqual(sorted(os.listdir(self.root)), ["data"])
         self.assertEqual(marker.read_bytes(), marker_before)
-        receipt = json.loads(completed.stdout[completed.stdout.find("{"):])
+        receipt = uninstall_receipt(completed)
         self.assertEqual(receipt["launcher_removal"], "removed")
         self.assertEqual(receipt["problems"], [])
+
+    def test_purge_removes_data_and_program_files(self) -> None:
+        self.install(self.root)
+        self.data_marker(self.root)
+        completed = self.uninstall(self.root, "--purge", "--yes")
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        # Uninstall.cmd deletes the launcher after the script returns; the install
+        # root itself may remain as an empty directory.
+        remaining = sorted(os.listdir(self.root)) if self.root.exists() else []
+        self.assertEqual(remaining, [])
+        receipt = uninstall_receipt(completed)
+        self.assertFalse(receipt["data_kept"])
+        self.assertEqual(receipt["kept_entries"], ["Uninstall.cmd"])
 
     def test_uninstall_then_reinstall_same_root(self) -> None:
         self.assertEqual(self.install(self.root).returncode, 0)
@@ -242,6 +281,96 @@ class InstallerLifecycleTests(unittest.TestCase):
         self.assertTrue((self.root / "Uninstall.cmd").is_file())
         self.assertEqual(verify_tree(self.root)["ok"], True)
         self.assertEqual(marker.read_bytes(), marker_before)
+
+    def test_locked_program_file_keeps_retry_state_then_retry_and_reinstall(self) -> None:
+        self.install(self.root)
+        marker = self.data_marker(self.root)
+        marker_before = marker.read_bytes()
+        notes_before = (self.root / "data" / "notes" / "one.txt").read_bytes()
+        locked = self.root / "runtime" / "python" / "python.exe"
+
+        # A real open file handle is the Windows lock a running backend leaves behind.
+        handle = locked.open("rb")
+        try:
+            failed = self.uninstall(self.root)
+        finally:
+            handle.close()
+
+        self.assertNotEqual(failed.returncode, 0, "uninstall must fail while a program file is locked")
+        # The retry state must survive the failed removal: install\Uninstall.ps1,
+        # install.json and the launcher are still there for a second Uninstall.cmd.
+        self.assertTrue((self.root / "install" / "Uninstall.ps1").is_file())
+        self.assertTrue((self.root / "install.json").is_file())
+        self.assertTrue((self.root / "Uninstall.cmd").is_file())
+        self.assertTrue(locked.is_file())
+        self.assertEqual(marker.read_bytes(), marker_before)
+        receipt = uninstall_receipt(failed)
+        self.assertEqual(receipt["schema"], "clapperboard-uninstall/1")
+        self.assertTrue(receipt["retry_needed"])
+        self.assertNotEqual(receipt["problems"], [])
+        for name in ("install", "install.json", "Uninstall.cmd"):
+            self.assertIn(name, receipt["kept_entries"])
+        self.assertEqual(receipt["launcher_removal"], "kept-for-retry")
+        self.assertIn("Uninstall.cmd again", receipt["retry_hint"])
+        self.assertTrue(any("kept so Uninstall.cmd can be retried" in warning
+                            for warning in receipt["warnings"]))
+
+        # After the lock is released, Uninstall.cmd retries to completion.
+        completed = self.uninstall(self.root)
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertFalse((self.root / "install.json").exists())
+        self.assertFalse((self.root / "install").exists())
+        self.assertFalse((self.root / "Uninstall.cmd").exists())
+        self.assertEqual(sorted(os.listdir(self.root)), ["data"])
+        self.assertEqual(marker.read_bytes(), marker_before)
+        self.assertEqual((self.root / "data" / "notes" / "one.txt").read_bytes(), notes_before)
+
+        # Immediate reinstall to the same root succeeds and keeps the data.
+        self.install(self.root)
+        self.assertEqual(json.loads((self.root / "install.json").read_text(encoding="utf-8-sig"))["current"],
+                         BUILD_ID)
+        self.assertEqual(verify_tree(self.root), {"checked": len(self.manifest), "missing": [],
+                                                  "changed": [], "ok": True})
+        self.assertEqual(marker.read_bytes(), marker_before)
+        self.assertEqual((self.root / "data" / "notes" / "one.txt").read_bytes(), notes_before)
+
+    def test_uninstall_stops_recorded_studio_backend(self) -> None:
+        self.install(self.root)
+        marker = self.data_marker(self.root)
+        marker_before = marker.read_bytes()
+        sleeper = self.root / "runtime" / "studio-backend-stub.exe"
+        shutil.copyfile(self.sleeper, sleeper)
+        process = subprocess.Popen([str(sleeper)], stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
+        self.addCleanup(self.stop_process, process)
+        write(self.root / "logs" / "studio.json",
+              json.dumps({"pid": process.pid, "origin": "http://127.0.0.1:9",
+                          "build_id": BUILD_ID, "data_dir": str(self.root / "data")}))
+
+        completed = self.uninstall(self.root)
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        process.wait(timeout=30)
+        receipt = uninstall_receipt(completed)
+        self.assertIsNotNone(receipt["backend"])
+        self.assertTrue(receipt["backend"]["stopped"])
+        self.assertEqual(receipt["backend"]["pid"], process.pid)
+        self.assertEqual(receipt["problems"], [])
+        self.assertFalse((self.root / "install.json").exists())
+        self.assertEqual(sorted(os.listdir(self.root)), ["data"])
+        self.assertEqual(marker.read_bytes(), marker_before)
+
+    def test_uninstall_leaves_recorded_pid_outside_root_alone(self) -> None:
+        self.install(self.root)
+        write(self.root / "logs" / "studio.json",
+              json.dumps({"pid": os.getpid(), "origin": "http://127.0.0.1:9"}))
+        completed = self.uninstall(self.root)
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        # The test runner (this process) must not be treated as the install root's backend.
+        self.assertTrue(Path(sys.executable).is_file())
+        receipt = uninstall_receipt(completed)
+        self.assertIsNone(receipt["backend"])
+        self.assertTrue(any("not part of" in warning for warning in receipt["warnings"]))
+        self.assertEqual(sorted(os.listdir(self.root)), ["data"])
 
 
 if __name__ == "__main__":

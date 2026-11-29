@@ -2,6 +2,25 @@
 
 本檔記錄公開發行與公開原始碼的變更。發行包的建置證據另見 RELEASE-EVIDENCE.md 與 GitHub Release notes。
 
+## 2.1.2 — 2026-12-01（patch release；來源 commit d5ad780）
+
+Patch release on the 2.1.x line. Candidate i: 2.1.2-release-20261201i，ZIP SHA-256 ed588124fb2c7951df5966d91765fd6239107415197a8e4749fa5d8db9f6dc55、114,320,354 bytes、2094 members、payload 213 files（含 bundled npr.illustration 1.2.0）、i18n 1477 keys。
+
+### Fixed
+
+- 程式檔案被鎖定時的卸載重試：Uninstall.ps1 最後才移除 install\ 與 install.json（install\Uninstall.ps1 為最後一個檔案）。任何檔案無法移除時保留 install\Uninstall.ps1、install.json 與 launcher，Uninstall.cmd 可在鎖定解除後直接重試；receipt 新增 retry_needed/retry_hint/backend，launcher_removal 回報 kept-for-retry。
+- 已記錄的 Studio backend 會在動到 runtime 前安全停止（20 秒上限、僅限 install root 內的程序）；root 內無法辨識的程序會在刪除任何檔案前停止卸載並提示重試；root 外的 foreign pid 不受影響。
+- 回歸測試：8 個真實 Install.cmd/Uninstall.cmd lifecycle 測試（含 locked-file retry → reinstall、recorded-backend stop、foreign-pid safety）；install smoke 27/27（含 locked-file → retry → reinstall）。
+- 2.1.1 的 I05 reinstall、H10 草稿還原、J02 CSS 去重、i18n 1477 同步與 bundled npr.illustration 1.2.0 全部保留。
+
+### Notes
+
+- 產品版本識別改為 2.1.2；產品名 拍板、作者林宏達、授權 GPL-3.0 不變。
+- candidate e（私有頻道標籤）、candidate f（F09/F10）、candidate g（I05）、candidate h（locked-file uninstall edge case）均不得發布；僅 candidate i 可發布。
+- 驗證範圍：dev-env，不是乾淨 Windows；修正後 harness 先前回報 97/100，candidate i focused rerun 進行中；雲端 E2E、GPU/長跑、簽章與法務仍待處理。
+
+## 2.1.1 — 2026-12-01（已被 2.1.2 取代於 locked-file uninstall 邊界）
+
 ## 2.1.1 — 2026-12-01（patch release；來源 commit bc5f7b3）
 
 Patch release on the v2.1.0 line. Candidate h: 2.1.1-release-20261201h，ZIP SHA-256 4aed2d1233b50706364c6e28bb1e9750ad800b9da7603f80521667cbb857ea25、114,318,133 bytes、2094 members、payload 213 files（含 bundled npr.illustration 1.2.0）、i18n 1477 keys。

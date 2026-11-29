@@ -1,6 +1,6 @@
-# Release evidence — Clapperboard (拍板) 2.1.1
+# Release evidence — Clapperboard (拍板) 2.1.2
 
-This file records how the public source tree for Clapperboard 2.1.1 was
+This file records how the public source tree for Clapperboard 2.1.2 was
 prepared and what was verified before Commander review. It is written in the
 public tree on purpose: it is not a substitute for the GitHub Release notes or
 for the build receipt of the distributed package.
@@ -9,13 +9,13 @@ for the build receipt of the distributed package.
 
 | Item | Value |
 |---|---|
-| Product | Clapperboard (拍板) 2.1.1 |
-| Public source commit | bc5f7b3 (host integrated tree, 2026-11-30) |
-| Source tree construction | release-mode application payload of the 2.1.1 build line exported from the integrated tree at the commit above, plus the public tests, tools and documentation subset |
+| Product | Clapperboard (拍板) 2.1.2 |
+| Public source commit | d5ad780 (host integrated tree, 2026-11-30) |
+| Source tree construction | release-mode application payload of the 2.1.2 build line exported from the integrated tree at the commit above, plus the public tests, tools and documentation subset |
 | Application payload | 213 files: 209 selected source files plus the 4 bundled npr.illustration 1.2.0 plugin files; private production pipelines, story canon, media, model weights and internal records are excluded |
 | Public tree files (this evidence file excluded) | 375 |
-| Public tree bytes (this evidence file excluded) | 5622888 |
-| Application tree SHA-256 (all files except this evidence file) | c82f70f80bf27c50ff629b6b48946f739667deea0d1a885242732458bc63b0a2 |
+| Public tree bytes (this evidence file excluded) | 5639953 |
+| Application tree SHA-256 (all files except this evidence file) | 0b332de5bf9e667bb50c6d612f192b5df865d6f07bc2880e9b072da867e9ee3b |
 
 ## 2. License material
 
@@ -49,7 +49,7 @@ for the build receipt of the distributed package.
 | Development archive | tools/check_development_archive.py returns 0: 12 entries, 164 evidence references, 68 relative links; commit dates degrade to recorded-provenance warnings by design in an exported repository |
 | Test collection | 769 tests collected, 0 collection errors |
 | Focused test run | 140/140 pass: release identity, public surfaces, development archive, i18n, frontend API contract, safe control |
-| App imports | production.release_info returns 2.1.1 / 林宏達 / GPL-3.0; studio imports successfully |
+| App imports | production.release_info returns 2.1.2 / 林宏達 / GPL-3.0; studio imports successfully |
 | Secret/credential files | none in the tree (path and suffix rules) |
 | Binary archives | none (the distributable ZIP is a GitHub Release asset, never committed) |
 
@@ -57,11 +57,11 @@ for the build receipt of the distributed package.
 
 | Item | Value |
 |---|---|
-| Build id | 2.1.1-release-20261201h (final candidate) |
-| Source commit | bc5f7b3a7044c99fa5e0070f5ea50f199401be6d (this repository source and package base) |
-| ZIP asset | clapperboard-2.1.1-release-20261201h.zip (2094 members) |
-| ZIP bytes | 114318133 |
-| ZIP SHA-256 | 4aed2d1233b50706364c6e28bb1e9750ad800b9da7603f80521667cbb857ea25 |
+| Build id | 2.1.2-release-20261201i (final candidate) |
+| Source commit | d5ad780a7044c99fa5e0070f5ea50f199401be6d (this repository source and package base) |
+| ZIP asset | clapperboard-2.1.2-release-20261201i.zip (2094 members) |
+| ZIP bytes | 114320354 |
+| ZIP SHA-256 | ed588124fb2c7951df5966d91765fd6239107415197a8e4749fa5d8db9f6dc55 |
 | Package files | 2094 files |
 | Package scan | passed, 0 hits, 27 allowlisted (candidate g) |
 | Install smoke | candidate g smoke receipt pending at preparation time; candidates e/f passed 17/17 |
@@ -69,17 +69,17 @@ for the build receipt of the distributed package.
 | Runtime | bundled CPython 3.14.10, 31 pinned wheels, FFmpeg n9.0.2-49-gc179411bbb |
 | Reproducible | see the candidate g build record |
 
-Privacy note: candidates e (private channel label), f (F09/F10 defect) and g (I05 installer defect) MUST NOT be published. Candidate h is the 2.1.1 patch release and the only publishable build.
+Privacy note: candidates e (private channel label), f (F09/F10 defect) and g (I05 installer defect) MUST NOT be published. Candidate h is the 2.1.2 patch release and the only publishable build.
 
 ## 6. Validation scope and verified state
 
 Environment label for acceptance: **dev-env (not clean Windows)**. Do not
 upgrade this claim.
 
-Candidate g (source bc5f7b3) is the fixed rebuild: ZIP 114318133 bytes, SHA-256 4aed2d1233b50706364c6e28bb1e9750ad800b9da7603f80521667cbb857ea25, 2094 members, package scan 0 hits (27 allowlisted). Its isolated install smoke receipt was still pending at preparation time. Candidates e and f MUST NOT be published.
+Candidate g (source d5ad780) is the fixed rebuild: ZIP 114320354 bytes, SHA-256 ed588124fb2c7951df5966d91765fd6239107415197a8e4749fa5d8db9f6dc55, 2094 members, package scan 0 hits (27 allowlisted). Its isolated install smoke receipt was still pending at preparation time. Candidates e and f MUST NOT be published.
 
 - Package gates verified on candidate h: exclusion scan 0 hits, 70/70 integrity, install smoke 25/25 (incl I05), ten UI locales complete at 1477 keys.
-- Dev-env 100-round Studio UI smoke harness (Playwright + system Chrome, public UI only): the harness and scenario contract are established; the fixed dev-env harness previously reported 97/100; the focused candidate-h rerun is in progress. The latest recorded public snapshot is candidate c's 35/100 partial run (PASS 24 / FAIL 11 / 65 not executed; most FAILs were harness assertion defects fixed afterwards). This evidence does not claim a passing 100/100 result and does not claim clean-Windows acceptance.
+- Dev-env 100-round Studio UI smoke harness (Playwright + system Chrome, public UI only): the harness and scenario contract are established; the fixed dev-env harness previously reported 97/100; the focused candidate-i rerun is in progress. The latest recorded public snapshot is candidate c's 35/100 partial run (PASS 24 / FAIL 11 / 65 not executed; most FAILs were harness assertion defects fixed afterwards). This evidence does not claim a passing 100/100 result and does not claim clean-Windows acceptance.
 - i18n: 1475 keys, ten locales complete, placeholder parity and leak checks pass.
 - App smoke and focused tests: 769 tests collect, 140/140 focused pass.
 
