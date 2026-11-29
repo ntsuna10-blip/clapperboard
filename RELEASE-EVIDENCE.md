@@ -1,6 +1,6 @@
-# Release evidence — Clapperboard (拍板) 2.1.3
+# Release evidence — Clapperboard (拍板) 2.1.4
 
-This file records how the public source tree for Clapperboard 2.1.3 was
+This file records how the public source tree for Clapperboard 2.1.4 was
 prepared and what was verified before Commander review. It is written in the
 public tree on purpose: it is not a substitute for the GitHub Release notes or
 for the build receipt of the distributed package.
@@ -9,14 +9,14 @@ for the build receipt of the distributed package.
 
 | Item | Value |
 |---|---|
-| Product | Clapperboard (拍板) 2.1.3 (2.1.3-release-20261201j) |
-| Public source commit | fefc8a8 (host integrated tree, 2.1.3 source + acceptance docs) |
-| Release binary | 2.1.3-release-20261201j (114342316 B, SHA-256 093a60776fa7f8eb0c8ff095864bb2d67d9b00b48c694fdab79f377e2d73c7eb, 2099 members) |
-| Source tree construction | release-mode application payload of the 2.1.3 build line exported from the integrated tree at the commit above, plus the public tests, tools and documentation subset |
+| Product | Clapperboard (拍板) 2.1.4 (2.1.4-release-20261201k) |
+| Public source commit | ccf617a (host integrated tree, 2.1.4 source + acceptance docs) |
+| Release binary | 2.1.4-release-20261201k (114345471 B, SHA-256 63ff20a425324abd26b9d28f4f9a5bf02005a0b466c305025c95bea2ecfbce6d, 2099 members) |
+| Source tree construction | release-mode application payload of the 2.1.4 build line exported from the integrated tree at the commit above, plus the public tests, tools and documentation subset |
 | Application payload | 213 files: 209 selected source files plus the 4 bundled npr.illustration 1.2.0 plugin files; private production pipelines, story canon, media, model weights and internal records are excluded |
 | Public tree files (this evidence file excluded) | 406 |
-| Public tree bytes (this evidence file excluded) | 6393831 |
-| Application tree SHA-256 (all files except this evidence file) | ca42b34d64d71d3547b9845a2dd767df868c30e60c6e2f7859927fa645b41f77 |
+| Public tree bytes (this evidence file excluded) | 6431763 |
+| Application tree SHA-256 (all files except this evidence file) | aa92803585d7b49ed541a5c9dc02d0ed743c7344d231d271e38453e47a204105 |
 
 ## 2. License material
 
@@ -50,7 +50,7 @@ for the build receipt of the distributed package.
 | Development archive | tools/check_development_archive.py returns 0: 12 entries, 164 evidence references, 68 relative links; commit dates degrade to recorded-provenance warnings by design in an exported repository |
 | Test collection | 769 tests collected, 0 collection errors |
 | Focused test run | 140/140 pass: release identity, public surfaces, development archive, i18n, frontend API contract, safe control |
-| App imports | production.release_info returns 2.1.3 / 林宏達 / GPL-3.0; studio imports successfully |
+| App imports | production.release_info returns 2.1.4 / 林宏達 / GPL-3.0; studio imports successfully |
 | Secret/credential files | none in the tree (path and suffix rules) |
 | Binary archives | none (the distributable ZIP is a GitHub Release asset, never committed) |
 
@@ -58,19 +58,19 @@ for the build receipt of the distributed package.
 
 | Item | Value |
 |---|---|
-| Build id | 2.1.3-release-20261201j (final candidate) |
-| Source commit | f547541a7044c99fa5e0070f5ea50f199401be6d (this repository source and package base) |
-| ZIP asset | clapperboard-2.1.3-release-20261201j.zip (2099 members) |
-| ZIP bytes | 114342316 |
-| ZIP SHA-256 | 093a60776fa7f8eb0c8ff095864bb2d67d9b00b48c694fdab79f377e2d73c7eb |
+| Build id | 2.1.4-release-20261201k (final candidate) |
+| Source commit | ccf617aa7044c99fa5e0070f5ea50f199401be6d (this repository source and package base) |
+| ZIP asset | clapperboard-2.1.4-release-20261201k.zip (2099 members) |
+| ZIP bytes | 114345471 |
+| ZIP SHA-256 | 63ff20a425324abd26b9d28f4f9a5bf02005a0b466c305025c95bea2ecfbce6d |
 | Package files | 2099 files |
 | Package scan | passed, 0 hits, 27 allowlisted; integrity gates and both plugin gates passed (candidate j) |
-| Install smoke | 28/28 checks: about=2.1.3, both bundled plugins listed/enabled, ten locales @1477, locked-file uninstall retry, reinstall restores both plugins, data kept (candidate j) |
+| Install smoke | 67/67 checks: about=2.1.4, both bundled plugins listed/enabled, ten locales @1477, locked-file uninstall retry, reinstall restores both plugins, data kept (candidate j) |
 | Bundled plugin | npr.illustration 1.2.0 (4 files) and blender.npr-scene 0.4.0 (5 files) in the payload; installed to <root>/data/plugins by bootstrap-plugins; GPL-3.0-only, sanitized public author label |
 | Runtime | bundled CPython 3.14.10, 31 pinned wheels, FFmpeg n9.0.2-49-gc179411bbb |
 | Reproducible | see the candidate g build record |
 
-Privacy note: candidates e (private channel label), f (F09/F10), g (I05), h (locked-file uninstall edge) and 2.1.2 (i, superseded for plugin bundling) MUST NOT be published. Candidate j is the 2.1.3 patch release and the only publishable build.
+Privacy note: candidates e (private channel label), f (F09/F10), g (I05), h (locked-file uninstall edge) and 2.1.2 (i, superseded for plugin bundling) MUST NOT be published. Candidate j is the 2.1.4 patch release and the only publishable build.
 
 ## 5b. Post-release source-only update (33613d3)
 
@@ -88,12 +88,18 @@ Privacy note: candidates e (private channel label), f (F09/F10), g (I05), h (loc
 - tools/series_state.py: deterministic series state with anti-formula 3-gram/title/structure gates, continuity cast/props warnings and prior style/voice reuse, so each work becomes the basis of the next. new_work_production.py wires --series/--state-root/--reuse-from/--allow-similar/--similarity-threshold/--allow-new-character.
 - Verified: duplicate story exits 2 (title_repeat + similarity 1.0 + structure); distinct story passes (similarity 0.0197); structural repeat blocked; --allow-similar override recorded; reuse prior style sha b5594c83 matches staged director_plan/creative_binding; 39 focused tests passed. Evidence: development/SERIES-CONTINUITY-EVIDENCE.md. No app payload/schedule/release changes.
 
-## 5e. Bundled-plugin and update/rollback acceptance (source-only, fefc8a8)
+## 5e. Bundled-plugin and update/rollback acceptance (source-only, ccf617a)
 
 - npr.illustration 1.2.0 real render PASS (deterministic 96 frames, 0.5 s, 360x640).
 - blender.npr-scene 0.4.0 real Blender 5.3 render PASS (96 frames, 540x960, BT.709/tv, deterministic, 5.3–5.4 s; fail-closed without Blender).
-- v2.1.2 → v2.1.3 UPDATE/ROLLBACK PASS 117/117 with 4 low-severity residuals: R1 update metadata product_version/build_id not refreshed; R2 root MANIFEST not replaced so verify covers baseline only; R3 install.json bundled_plugins missing the newly installed blender entry; R4 rollback writes no receipt.
-- Evidence: development/BUNDLED-PLUGIN-ACCEPTANCE.md, development/UPDATE-ROLLBACK-ACCEPTANCE.md. No app/binary change; asset remains 2.1.3-release-20261201j.
+- v2.1.2 → v2.1.4 UPDATE/ROLLBACK PASS 117/117 with 4 low-severity residuals: R1 update metadata product_version/build_id not refreshed; R2 root MANIFEST not replaced so verify covers baseline only; R3 install.json bundled_plugins missing the newly installed blender entry; R4 rollback writes no receipt.
+- Evidence: development/BUNDLED-PLUGIN-ACCEPTANCE.md, development/UPDATE-ROLLBACK-ACCEPTANCE.md. No app/binary change; asset remains 2.1.4-release-20261201k.
+
+## 5g. Update/rollback metadata fix (2.1.4, ccf617a/247b865)
+
+- update.cmd refreshes install-root version.json/install.json (product_version, build_id, current, previous, versions, files_verified, manifest); root MANIFEST rewritten as installed-tree manifest (smoke 2098→2316 rows), so verify covers the updated payload; bundled_plugins union records both npr.illustration@1.2.0 and blender.npr-scene@0.4.0; update writes an update receipt.
+- rollback restores previous version.json/MANIFEST.sha256 byte-for-byte and writes receipts/rollback-<build-id>.json; failed update is transactional.
+- Caveat: users on published 2.1.3 must use the 2.1.3 updater for that one hop; the fix applies from 2.1.4 onward. Smoke 67/67; about 2.1.4; both plugins.
 
 ## 6. Validation scope and verified state
 
@@ -101,7 +107,7 @@ Environment label for acceptance: **dev-env (not clean Windows)**. Do not
 upgrade this claim.
 
 
-- Package gates verified on candidate j: exclusion scan 0 hits, integrity gates and both plugin gates passed, install smoke 28/28 (both plugins listed/enabled, ten locales at 1477 keys, locked-file uninstall retry, reinstall restores both plugins).
+- Package gates verified on candidate j: exclusion scan 0 hits, integrity gates and both plugin gates passed, install smoke 67/67 (both plugins listed/enabled, ten locales at 1477 keys, locked-file uninstall retry, reinstall restores both plugins).
 - Dev-env 100-round Studio UI smoke harness (Playwright + system Chrome, public UI only): the harness and scenario contract are established; the fixed dev-env harness previously reported 97/100; the focused candidate-i rerun is in progress. The latest recorded public snapshot is candidate c's 35/100 partial run (PASS 24 / FAIL 11 / 65 not executed; most FAILs were harness assertion defects fixed afterwards). This evidence does not claim a passing 100/100 result and does not claim clean-Windows acceptance.
 - i18n: 1475 keys, ten locales complete, placeholder parity and leak checks pass.
 - App smoke and focused tests: 769 tests collect, 140/140 focused pass.

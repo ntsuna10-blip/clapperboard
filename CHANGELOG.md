@@ -2,6 +2,25 @@
 
 本檔記錄公開發行與公開原始碼的變更。發行包的建置證據另見 RELEASE-EVIDENCE.md 與 GitHub Release notes。
 
+## 2.1.4 — 2026-12-01（patch release；來源 commit ccf617a）
+
+Patch release on the 2.1.x line. Candidate k: 2.1.4-release-20261201k，ZIP SHA-256 63ff20a425324abd26b9d28f4f9a5bf02005a0b466c305025c95bea2ecfbce6d、114,345,471 bytes、2099 members、payload 218 files（209 selected + npr.illustration 1.2.0 + blender.npr-scene 0.4.0）、i18n 1477 keys。
+
+### Fixed
+
+- R1：update.cmd 會刷新 install-root version.json/install.json 的 product_version、build_id、current、previous、versions、files_verified、manifest；About 更新後顯示 2.1.4。
+- R2：update 後重寫 root MANIFEST.sha256 為 installed-tree manifest（verify 覆蓋更新後 payload；smoke 顯示 manifest 2098 → 2316 rows）。
+- R3：update 會安裝新 bundled plugins 並在 install.json bundled_plugins 記錄 union（npr.illustration@1.2.0 + blender.npr-scene@0.4.0）；rollback 保留兩者。
+- R4：rollback 以 byte-for-byte 還原上一版 version.json/MANIFEST.sha256，並寫 receipts/rollback-<build-id>.json；update 寫 update receipt。
+- 失敗的 update 為 transactional：install.json/version.json/MANIFEST.sha256/receipts 維持 byte-identical。
+- 安裝／更新／回滾 smoke 67/67；About 2.1.4；兩個 bundled plugins listed/enabled；十語 1477 keys；資料保留。
+
+### Notes
+
+- 升級注意：已發布 2.1.3 的使用者需用 2.1.3 updater 完成那一跳；update-metadata 修正自 2.1.4 起生效。全新安裝不受影響。
+- candidate e/f/g/h、2.1.2(i)、2.1.3(j) 均不得發布；僅 candidate k 可發布。
+- 驗證範圍：dev-env，不是乾淨 Windows；雲端 E2E、GPU/長跑、簽章與法務仍待處理。
+
 ## 2.1.3 後續 docs 更新 — 2026-12-01（source-only；來源 commit fefc8a8）
 
 發行二進位不變（仍為 2.1.3-release-20261201j）。本節只加入 v2.1.3 驗收文件：

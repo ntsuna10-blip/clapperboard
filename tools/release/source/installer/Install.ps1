@@ -108,6 +108,7 @@ foreach ($name in @("logs", "receipts")) { New-Item -ItemType Directory -Force -
 $version = Get-Content -LiteralPath (Join-Path $rootFull "version.json") -Raw -Encoding UTF8 | ConvertFrom-Json
 $runtimeManifest = Join-Path $rootFull "runtime\manifest.json"
 $runtimeDigest = Get-FileDigest $runtimeManifest
+$manifestDigest = Get-FileDigest (Join-Path $rootFull "MANIFEST.sha256")
 $productVersion = "" + $version.product_version
 $buildId = "" + $version.build_id
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -131,11 +132,32 @@ $install = [ordered]@{
     registry_writes = 0
     installed_at = $now
     files_verified = $manifest.Count
+    manifest = [ordered]@{
+        path = "MANIFEST.sha256"
+        sha256 = $manifestDigest
+        entries = $manifest.Count
+    }
     runtime = [ordered]@{
         manifest_sha256 = $runtimeDigest
         python = "3.14.10"
         ffmpeg = $ffprobeOutput
     }
+}
+Write-Utf8Json (Join-Path $rootFull "install.json") $install
+# Bundled optional plugins: install the payload copies into <root>/data/plugins so a
+# fresh user can use creative cards without a separate plugin install.
+$ctl = Join-Path $rootFull "bin\clapperboard.py"
+$bootstrapOutput = & $python -Es -X utf8 -B $ctl bootstrap-plugins 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Error ("bundled plugin bootstrap failed: " + (($bootstrapOutput | Select-Object -Last 6) -join " "))
+    exit 1
+}
+$bootstrap = $null
+try { $bootstrap = ((($bootstrapOutput | ForEach-Object { [string]$_ }) -join "`n") | ConvertFrom-Json) } catch { $bootstrap = $null }
+if ($bootstrap -and $bootstrap.plugins) {
+    $install.bundled_plugins = @($bootstrap.plugins | ForEach-Object { ([string]$_.id + "@" + [string]$_.version) })
+} else {
+    $install.bundled_plugins = @()
 }
 Write-Utf8Json (Join-Path $rootFull "install.json") $install
 $receipt = [ordered]@{
@@ -147,6 +169,12 @@ $receipt = [ordered]@{
     data_dir = $dataDir
     files_verified = $manifest.Count
     runtime_manifest_sha256 = $runtimeDigest
+    manifest = [ordered]@{
+        path = "MANIFEST.sha256"
+        sha256 = $manifestDigest
+        entries = $manifest.Count
+    }
+    bundled_plugins = @($install.bundled_plugins)
     elevated = $elevated
     at = $now
 }
