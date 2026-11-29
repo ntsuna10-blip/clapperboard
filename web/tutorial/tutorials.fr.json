@@ -1,0 +1,279 @@
+{
+  "schema": "ls5-tutorial-v1",
+  "locale": "fr",
+  "offline": true,
+  "notice": "Le contenu est fourni avec l'application ; il ne se connecte pas à l'extérieur, n'appelle aucun grand modèle et ne nécessite ni Blender, ni ComfyUI, ni API cloud.",
+  "depths": {
+    "quick": {
+      "title": "Démarrage rapide",
+      "summary": "Configuration initiale et production en un clic",
+      "minutes": 5,
+      "steps": [
+        {
+          "id": "quick-1",
+          "title": "Choisir le mode de travail",
+          "body": [
+            "Au premier lancement, choisissez entièrement local, entièrement cloud ou hybride. Cette étape ne fait qu'enregistrer le choix ; rien n'est téléchargé avant confirmation.",
+            "En cas de doute, commencez par hybride ; vous pourrez le changer dans Services et coûts."
+          ],
+          "flow": [
+            "Ouvrir 拍板",
+            "Choisir le mode de travail",
+            "Voir la recommandation",
+            "Confirmer"
+          ],
+          "mock": "services"
+        },
+        {
+          "id": "quick-2",
+          "title": "Configurer les services et les coûts",
+          "body": [
+            "Pour le cloud, saisissez la clé API et la limite par exécution dans Services et coûts ; la voie locale peut l'ignorer.",
+            "Chaque exécution payante passe par sa propre pré-vérification : enregistrer une clé ne facture rien en soi."
+          ],
+          "flow": [
+            "Ouvrir Services et coûts",
+            "Choisir un service",
+            "Saisir la limite",
+            "Enregistrer"
+          ],
+          "mock": "services"
+        },
+        {
+          "id": "quick-3",
+          "title": "Remplir le premier plan unique",
+          "body": [
+            "Dans le Studio plan unique, remplissez l'histoire, le plan et le prompt, puis choisissez la langue et le format. Ces trois champs sont le minimum conservé par un enregistrement.",
+            "Partez de l'exemple, puis remplacez-le par votre texte."
+          ],
+          "flow": [
+            "Histoire",
+            "Plan",
+            "Prompt",
+            "Langue et format"
+          ],
+          "fill": {
+            "story": "Une librairie par une nuit de pluie ; l'employé range la dernière pile de livres.",
+            "shot": "L'employé pose un livre sur l'étagère et lève les yeux vers la porte.",
+            "prompt": "Lumière chaude, 35 mm, approche lente, bruit de pluie"
+          }
+        },
+        {
+          "id": "quick-4",
+          "title": "Enregistrer et noter l'ID d'opération d'origine",
+          "body": [
+            "Après Enregistrer le plan unique, vous obtenez l'ID d'opération d'origine ; consultation, rapprochement et réparation utilisent ce même ID.",
+            "Enregistrez avant de générer et ne renvoyez jamais un contenu différent avec le même ID."
+          ],
+          "flow": [
+            "Remplir",
+            "Enregistrer le plan unique",
+            "Noter l'ID d'opération d'origine",
+            "Consulter le reçu"
+          ]
+        },
+        {
+          "id": "quick-5",
+          "title": "Production en un clic",
+          "body": [
+            "Allez au canevas de workflow, choisissez un workflow approuvé et envoyez depuis le plan unique. Le workflow Comfy produit l'image ; 拍板 conserve les reçus et les versions.",
+            "À la fin, révisez dans le storyboard de l'épisode 1 ; corrigez les problèmes sous le même ID d'opération d'origine, sans ouvrir un nouveau plan."
+          ],
+          "flow": [
+            "Choisir un workflow",
+            "Pré-vérification de production",
+            "Envoyer",
+            "Réviser"
+          ],
+          "mock": "workflow"
+        }
+      ]
+    },
+    "standard": {
+      "title": "Standard",
+      "summary": "Le flux de production complet et les fonctions courantes",
+      "minutes": 20,
+      "steps": [
+        {
+          "id": "standard-1",
+          "title": "Planification et storyboard",
+          "body": [
+            "Écrivez clairement la ligne narrative et l'ordre des plans avant de générer. Le storyboard de l'épisode 1 montre le rythme de l'épisode entier et le plan manquant.",
+            "Ne changez que les plans qui doivent l'être ; les éléments et reçus acceptés ne sont pas refaits."
+          ],
+          "flow": [
+            "Histoire",
+            "Liste des plans",
+            "Brouillon de storyboard",
+            "Liste des plans manquants"
+          ]
+        },
+        {
+          "id": "standard-2",
+          "title": "Éléments et versions de personnage",
+          "body": [
+            "Dans le storyboard de l'épisode 1, importez les éléments, adoptez les versions et notez les droits d'usage. C'est seulement après adoption qu'existe un reçu d'élément vérifiable.",
+            "Quand un personnage ou une scène change de version, l'ancien reçu est conservé pour la comparaison et le retour."
+          ],
+          "flow": [
+            "Importer les éléments",
+            "Noter les droits",
+            "Adopter la version",
+            "Noter l'ID d'opération"
+          ],
+          "mock": "episode"
+        },
+        {
+          "id": "standard-3",
+          "title": "Workflows approuvés",
+          "body": [
+            "Le canevas de workflow gère le canevas de capacités : quel modèle, quels nœuds. Seuls les workflows approuvés peuvent être distribués.",
+            "Si le modèle, la version ou le câblage change, refaites la pré-vérification au lieu de réutiliser l'ancienne approbation."
+          ],
+          "flow": [
+            "Créer ou choisir un workflow",
+            "Vérifier les versions de modèle",
+            "Approuver",
+            "Distribuer"
+          ],
+          "mock": "workflow"
+        },
+        {
+          "id": "standard-4",
+          "title": "Génération et rapprochement",
+          "body": [
+            "Après l'envoi d'un plan unique, suivez le succès ou l'échec dans la file de production. Chaque tâche porte un ID d'opération d'origine ; en cas d'échec, vérifiez la tâche d'origine avant de décider de réessayer.",
+            "Quand le résultat est inconnu, ne renvoyez pas ; rapprochez d'abord par l'ID d'opération d'origine pour éviter une double facturation ou une génération en double."
+          ],
+          "flow": [
+            "Envoyer",
+            "File de production",
+            "Vérifier l'ID d'opération d'origine",
+            "Réessayer après rapprochement"
+          ]
+        },
+        {
+          "id": "standard-5",
+          "title": "Révision et montage",
+          "body": [
+            "Le storyboard de l'épisode 1 offre la révision vidéo, le montage du film complet et la révision sur téléphone. Corrigez ce qui ne va pas en revenant au plan unique, pas en modifiant le fichier de sortie.",
+            "Les versions de montage et de révision ont des reçus ; livrez la même version."
+          ],
+          "flow": [
+            "Réviser",
+            "Choisir les plans à problème",
+            "Corriger dans le plan unique",
+            "Remonter"
+          ],
+          "mock": "episode"
+        },
+        {
+          "id": "standard-6",
+          "title": "Livraison et publication",
+          "body": [
+            "Une fois le montage complet terminé, téléchargez la copie de révision et vérifiez sous-titres, son et format.",
+            "Publier et planifier sont des actions formelles ; ne publiez pas sans autorisation explicite."
+          ],
+          "flow": [
+            "Montage complet",
+            "Télécharger la copie de révision",
+            "Vérifier la spécification",
+            "Publier après autorisation"
+          ],
+          "mock": "episode"
+        }
+      ]
+    },
+    "advanced": {
+      "title": "Avancé",
+      "summary": "Choix techniques, ressources matérielles et réparation partielle",
+      "minutes": 30,
+      "steps": [
+        {
+          "id": "advanced-1",
+          "title": "Choix techniques",
+          "body": [
+            "Entièrement local, entièrement cloud et hybride diffèrent par le matériel, la licence et la reproductibilité. Repérez d'abord l'étape la plus exigeante, puis décidez où elle s'exécute.",
+            "En local, surveillez la VRAM et le disque ; si le cloud possède déjà la capacité complète, ne téléchargez pas un modèle local pour la même capacité."
+          ],
+          "flow": [
+            "Lister les besoins par étape",
+            "Comparer le matériel local",
+            "Comparer l'autorisation cloud",
+            "Choisir la plus petite configuration efficace"
+          ]
+        },
+        {
+          "id": "advanced-2",
+          "title": "Ressources matérielles",
+          "body": [
+            "Ne lancez qu'une tâche GPU à la fois ; si la VRAM manque, baissez les réglages ou passez au cloud plutôt que de forcer.",
+            "Gardez une marge de sécurité sur le disque et vérifiez l'espace libre avant de télécharger. Le panneau de ressources montre l'état actuel."
+          ],
+          "flow": [
+            "Vérifier VRAM et RAM",
+            "Vérifier le disque libre",
+            "Mettre une seule tâche GPU en file",
+            "Garder une marge de sécurité"
+          ]
+        },
+        {
+          "id": "advanced-3",
+          "title": "Modèles et versions",
+          "body": [
+            "N'utilisez que des modèles et versions de workflow approuvés ; changer de version exige une nouvelle pré-vérification et ne doit pas écraser la version formelle.",
+            "Les éléments et modèles acceptés sont réutilisés comme la même copie ; ne les téléchargez ni ne les régénérez."
+          ],
+          "flow": [
+            "Liste des versions",
+            "Version approuvée",
+            "Pré-vérification au changement",
+            "Conserver l'ancien reçu"
+          ]
+        },
+        {
+          "id": "advanced-4",
+          "title": "Classer les échecs",
+          "body": [
+            "Séparez d'abord configuration, ressources, source et inconnu. Pour une tâche inconnue, rapprochez uniquement par l'ID d'opération d'origine ; ne renvoyez pas.",
+            "Conservez le message d'erreur tel quel ; avant de réessayer, vérifiez si cette étape a déjà réussi."
+          ],
+          "flow": [
+            "Lire l'erreur",
+            "Classer",
+            "Vérifier l'ID d'opération d'origine",
+            "Décider de réessayer ou d'arrêter"
+          ]
+        },
+        {
+          "id": "advanced-5",
+          "title": "Réparation partielle",
+          "body": [
+            "Ne refaites que le plan ou l'étape en échec et gardez ce qui est terminé ; c'est la seule façon de garder reçus et versions cohérents.",
+            "Après la réparation, vérifiez que le reçu du même ID d'opération d'origine a été mis à jour au lieu de créer un nouvel ID."
+          ],
+          "flow": [
+            "Localiser l'étape en échec",
+            "Relancer cette étape seule",
+            "Vérifier le même ID",
+            "Mettre à jour la version livrée"
+          ]
+        },
+        {
+          "id": "advanced-6",
+          "title": "Inventaire et retour",
+          "body": [
+            "Avant de livrer, vérifiez dans le catalogue si chaque capacité est formelle, optionnelle, expérimentale ou retirée ; ne présentez jamais une recherche comme une capacité formelle.",
+            "Lors d'un retour, conservez la version d'origine, les reçus et les données ; décidez de la version cible avant d'agir."
+          ],
+          "flow": [
+            "Lire l'état du catalogue",
+            "Noter la version actuelle",
+            "Conserver les reçus",
+            "Revérifier après le retour"
+          ]
+        }
+      ]
+    }
+  }
+}

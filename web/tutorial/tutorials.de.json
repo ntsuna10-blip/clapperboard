@@ -1,0 +1,279 @@
+{
+  "schema": "ls5-tutorial-v1",
+  "locale": "de",
+  "offline": true,
+  "notice": "Die Inhalte sind in der App enthalten; sie verbindet sich nicht nach außen, ruft kein großes Modell auf und braucht weder Blender noch ComfyUI oder eine Cloud-API.",
+  "depths": {
+    "quick": {
+      "title": "Schnellstart",
+      "summary": "Ersteinrichtung und Produktion mit einem Klick",
+      "minutes": 5,
+      "steps": [
+        {
+          "id": "quick-1",
+          "title": "Arbeitsweise wählen",
+          "body": [
+            "Beim ersten Start wählen Sie vollständig lokal, vollständig in der Cloud oder hybrid. Dieser Schritt speichert nur die Auswahl; vor der Bestätigung wird nichts heruntergeladen.",
+            "Wenn Sie unsicher sind, nehmen Sie hybrid; später lässt sich das unter Dienste und Kosten ändern."
+          ],
+          "flow": [
+            "拍板 öffnen",
+            "Arbeitsweise wählen",
+            "Empfehlung ansehen",
+            "Bestätigen"
+          ],
+          "mock": "services"
+        },
+        {
+          "id": "quick-2",
+          "title": "Dienste und Kosten einrichten",
+          "body": [
+            "Für die Cloud tragen Sie unter Dienste und Kosten den API-Schlüssel und das Limit pro Lauf ein; der lokale Weg kann das überspringen.",
+            "Jeder bezahlte Lauf durchläuft eine eigene Vorprüfung, daher wird durch das Speichern eines Schlüssels nichts abgebucht."
+          ],
+          "flow": [
+            "Dienste und Kosten öffnen",
+            "Dienst wählen",
+            "Limit eintragen",
+            "Speichern"
+          ],
+          "mock": "services"
+        },
+        {
+          "id": "quick-3",
+          "title": "Die erste Einzelaufnahme ausfüllen",
+          "body": [
+            "Im Einzelaufnahme-Studio füllen Sie Geschichte, Aufnahme und Prompt aus und wählen Sprache und Bildformat. Diese drei Felder sind das Minimum einer Speicherung.",
+            "Beginnen Sie mit dem Beispiel und ersetzen Sie es durch Ihren Text."
+          ],
+          "flow": [
+            "Geschichte",
+            "Aufnahme",
+            "Prompt",
+            "Sprache und Bildformat"
+          ],
+          "fill": {
+            "story": "Eine Buchhandlung in einer Regennacht; der Angestellte ordnet den letzten Bücherstapel.",
+            "shot": "Der Angestellte stellt ein Buch ins Regal und blickt zur Tür.",
+            "prompt": "Warmes Licht, 35 mm, langsame Annäherung, Regenklang"
+          }
+        },
+        {
+          "id": "quick-4",
+          "title": "Speichern und die ursprüngliche Vorgangs-ID notieren",
+          "body": [
+            "Nach Einzelaufnahme speichern erhalten Sie die ursprüngliche Vorgangs-ID; Abfrage, Abgleich und Reparatur nutzen dieselbe ID.",
+            "Speichern Sie vor dem Erzeugen und senden Sie nie andere Inhalte unter derselben ID."
+          ],
+          "flow": [
+            "Ausfüllen",
+            "Einzelaufnahme speichern",
+            "Ursprüngliche Vorgangs-ID notieren",
+            "Beleg abfragen"
+          ]
+        },
+        {
+          "id": "quick-5",
+          "title": "Produktion mit einem Klick",
+          "body": [
+            "Im Workflow-Canvas wählen Sie einen freigegebenen Workflow und senden aus der Einzelaufnahme. Der Comfy-Workflow erzeugt das Bild; 拍板 speichert Belege und Versionen.",
+            "Danach sichten Sie im Storyboard von Folge 1; beheben Sie Probleme unter derselben ursprünglichen Vorgangs-ID statt eine neue Aufnahme zu öffnen."
+          ],
+          "flow": [
+            "Workflow wählen",
+            "Produktionsvorprüfung",
+            "Senden",
+            "Sichten"
+          ],
+          "mock": "workflow"
+        }
+      ]
+    },
+    "standard": {
+      "title": "Standard",
+      "summary": "Der vollständige Produktionsablauf und die üblichen Funktionen",
+      "minutes": 20,
+      "steps": [
+        {
+          "id": "standard-1",
+          "title": "Planung und Storyboard",
+          "body": [
+            "Schreiben Sie Handlungslinie und Aufnahme-Reihenfolge klar, bevor Sie erzeugen. Das Storyboard von Folge 1 zeigt den Rhythmus der ganzen Folge und welche Aufnahme fehlt.",
+            "Ändern Sie nur Aufnahmen, die wirklich geändert werden müssen; abgenommene Materialien und Belege werden nicht neu erstellt."
+          ],
+          "flow": [
+            "Geschichte",
+            "Aufnahmeliste",
+            "Storyboard-Entwurf",
+            "Liste fehlender Aufnahmen"
+          ]
+        },
+        {
+          "id": "standard-2",
+          "title": "Materialien und Charakterversionen",
+          "body": [
+            "Im Storyboard von Folge 1 importieren Sie Materialien, übernehmen Versionen und dokumentieren die Nutzungsrechte. Erst nach der Übernahme gibt es einen prüfbaren Materialbeleg.",
+            "Ändert sich die Version von Charakter oder Szene, bleibt der alte Beleg für Vergleich und Rücknahme erhalten."
+          ],
+          "flow": [
+            "Materialien importieren",
+            "Nutzungsrechte eintragen",
+            "Version übernehmen",
+            "Vorgangs-ID notieren"
+          ],
+          "mock": "episode"
+        },
+        {
+          "id": "standard-3",
+          "title": "Freigegebene Workflows",
+          "body": [
+            "Der Workflow-Canvas verwaltet den Fähigkeits-Canvas: welches Modell, welche Knoten. Nur freigegebene Workflows dürfen ausgeliefert werden.",
+            "Ändern sich Modell, Version oder Verdrahtung, erneut vorprüfen statt die alte Freigabe weiterzuverwenden."
+          ],
+          "flow": [
+            "Workflow erstellen oder wählen",
+            "Modellversionen prüfen",
+            "Freigeben",
+            "Ausliefern"
+          ],
+          "mock": "workflow"
+        },
+        {
+          "id": "standard-4",
+          "title": "Erzeugen und abgleichen",
+          "body": [
+            "Nach dem Senden einer Einzelaufnahme sehen Sie Erfolg oder Fehler in der Produktionswarteschlange. Jeder Auftrag trägt eine ursprüngliche Vorgangs-ID; bei einem Fehler prüfen Sie zuerst den ursprünglichen Auftrag.",
+            "Ist das Ergebnis unbekannt, senden Sie nicht erneut; gleichen Sie zuerst über die ursprüngliche Vorgangs-ID ab, um Doppelabbuchung oder doppelte Erzeugung zu vermeiden."
+          ],
+          "flow": [
+            "Senden",
+            "Produktionswarteschlange",
+            "Ursprüngliche Vorgangs-ID prüfen",
+            "Erst nach Abgleich wiederholen"
+          ]
+        },
+        {
+          "id": "standard-5",
+          "title": "Sichtung und Schnitt",
+          "body": [
+            "Das Storyboard von Folge 1 bietet Videosichtung, die Montage des ganzen Films und die Handy-Sichtung. Was nicht passt, korrigieren Sie in der Einzelaufnahme, nicht in der Ausgabedatei.",
+            "Montage- und Sichtungsversionen haben Belege; liefern Sie dieselbe Version."
+          ],
+          "flow": [
+            "Sichten",
+            "Problematische Aufnahmen wählen",
+            "In der Einzelaufnahme korrigieren",
+            "Neu montieren"
+          ],
+          "mock": "episode"
+        },
+        {
+          "id": "standard-6",
+          "title": "Lieferung und Veröffentlichung",
+          "body": [
+            "Nach der vollständigen Montage laden Sie die Sichtungskopie herunter und prüfen Untertitel, Ton und Bildformat.",
+            "Veröffentlichen und Planen sind formale Aktionen; ohne ausdrückliche Freigabe nicht veröffentlichen."
+          ],
+          "flow": [
+            "Vollständige Montage",
+            "Sichtungskopie herunterladen",
+            "Spezifikation prüfen",
+            "Nach Freigabe veröffentlichen"
+          ],
+          "mock": "episode"
+        }
+      ]
+    },
+    "advanced": {
+      "title": "Erweitert",
+      "summary": "Technische Wahl, Hardwareressourcen und Teilreparatur",
+      "minutes": 30,
+      "steps": [
+        {
+          "id": "advanced-1",
+          "title": "Technische Wahl",
+          "body": [
+            "Vollständig lokal, vollständig Cloud und hybrid unterscheiden sich in Hardware, Lizenz und Reproduzierbarkeit. Sehen Sie zuerst die anspruchsvollste Stufe an und entscheiden Sie dann, wo sie läuft.",
+            "Lokal auf VRAM und Datenträger achten; hat die Cloud die volle Fähigkeit bereits, laden Sie dafür kein lokales Modell herunter."
+          ],
+          "flow": [
+            "Stufenanforderungen erfassen",
+            "Lokale Hardware vergleichen",
+            "Cloud-Freigabe vergleichen",
+            "Kleinste wirksame Konfiguration wählen"
+          ]
+        },
+        {
+          "id": "advanced-2",
+          "title": "Hardwareressourcen",
+          "body": [
+            "Immer nur einen GPU-Auftrag gleichzeitig ausführen; bei knappem VRAM die Einstellungen senken oder in die Cloud wechseln statt zu erzwingen.",
+            "Auf dem Datenträger Sicherheitsreserve lassen und vor dem Download den freien Platz prüfen. Das Ressourcenpanel zeigt den aktuellen Stand."
+          ],
+          "flow": [
+            "VRAM und RAM prüfen",
+            "Freien Speicher prüfen",
+            "Einen GPU-Auftrag einreihen",
+            "Sicherheitsreserve lassen"
+          ]
+        },
+        {
+          "id": "advanced-3",
+          "title": "Modelle und Versionen",
+          "body": [
+            "Nur freigegebene Modelle und Workflow-Versionen verwenden; ein Versionswechsel braucht eine neue Vorprüfung und darf die formale Version nicht überschreiben.",
+            "Abgenommene Materialien und Modelle werden als dieselbe Kopie wiederverwendet; nicht erneut herunterladen oder erzeugen."
+          ],
+          "flow": [
+            "Versionsliste",
+            "Freigegebene Version",
+            "Vorprüfung beim Wechsel",
+            "Alten Beleg behalten"
+          ]
+        },
+        {
+          "id": "advanced-4",
+          "title": "Fehler klassifizieren",
+          "body": [
+            "Zuerst Konfiguration, Ressourcen, Quelle und Unbekanntes trennen. Bei unbekannten Aufträgen nur über die ursprüngliche Vorgangs-ID abgleichen, nicht erneut senden.",
+            "Fehlermeldungen wortgetreu behalten; vor dem Wiederholen prüfen, ob die Stufe bereits erfolgreich war."
+          ],
+          "flow": [
+            "Fehler lesen",
+            "Klassifizieren",
+            "Ursprüngliche Vorgangs-ID prüfen",
+            "Wiederholen oder stoppen"
+          ]
+        },
+        {
+          "id": "advanced-5",
+          "title": "Teilreparatur",
+          "body": [
+            "Nur die fehlgeschlagene Aufnahme oder Stufe wiederholen und den fertigen Teil behalten; nur so bleiben Belege und Versionen stimmig.",
+            "Nach der Reparatur prüfen, ob der Beleg derselben ursprünglichen Vorgangs-ID aktualisiert wurde, statt eine neue ID zu erzeugen."
+          ],
+          "flow": [
+            "Fehlerhafte Stufe finden",
+            "Nur diese Stufe wiederholen",
+            "Dieselbe ID prüfen",
+            "Gelieferte Version aktualisieren"
+          ]
+        },
+        {
+          "id": "advanced-6",
+          "title": "Inventar und Rücknahme",
+          "body": [
+            "Vor der Lieferung im Katalog prüfen, ob eine Fähigkeit formal, optional, experimentell oder ausgemustert ist; Forschung nie als formale Fähigkeit darstellen.",
+            "Bei der Rücknahme Originalversion, Belege und Daten behalten; vor dem Handeln entscheiden, auf welche Version zurückgegangen wird."
+          ],
+          "flow": [
+            "Katalogstatus lesen",
+            "Aktuelle Version notieren",
+            "Belege behalten",
+            "Nach der Rücknahme erneut prüfen"
+          ]
+        }
+      ]
+    }
+  }
+}

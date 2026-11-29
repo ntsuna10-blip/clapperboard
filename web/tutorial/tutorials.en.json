@@ -1,0 +1,279 @@
+{
+  "schema": "ls5-tutorial-v1",
+  "locale": "en",
+  "offline": true,
+  "notice": "Content ships with the app; it never connects out, never calls a large model, and needs no Blender, ComfyUI or cloud API.",
+  "depths": {
+    "quick": {
+      "title": "Quick start",
+      "summary": "First-run setup and one-click production",
+      "minutes": 5,
+      "steps": [
+        {
+          "id": "quick-1",
+          "title": "Choose how to work",
+          "body": [
+            "On the first launch, choose fully local, fully cloud or hybrid. This step only records the choice; nothing is downloaded before you confirm.",
+            "If unsure, start with hybrid; you can change it later under Services and costs."
+          ],
+          "flow": [
+            "Open 拍板",
+            "Choose how to work",
+            "Read the recommendation",
+            "Confirm"
+          ],
+          "mock": "services"
+        },
+        {
+          "id": "quick-2",
+          "title": "Set up services and costs",
+          "body": [
+            "To use the cloud, enter the API key and the per-run limit under Services and costs; the local route can skip this.",
+            "Every paid run still goes through its own preflight, so storing a key never charges you by itself."
+          ],
+          "flow": [
+            "Open Services and costs",
+            "Choose a service",
+            "Set the limit",
+            "Save"
+          ],
+          "mock": "services"
+        },
+        {
+          "id": "quick-3",
+          "title": "Fill in the first single shot",
+          "body": [
+            "In Single-shot Studio, fill in the story, the shot and the prompt, then choose the language and frame. These three fields are the minimum a save keeps.",
+            "Start from the example, then replace it with your own text."
+          ],
+          "flow": [
+            "Story",
+            "Shot",
+            "Prompt",
+            "Language and frame"
+          ],
+          "fill": {
+            "story": "A bookshop on a rainy night; the clerk tidies the last stack of books.",
+            "shot": "The clerk shelves a book and looks up toward the door.",
+            "prompt": "Warm light, 35mm, slow push-in, rain sound"
+          }
+        },
+        {
+          "id": "quick-4",
+          "title": "Save and note the original operation ID",
+          "body": [
+            "Press Save single shot and you get the original operation ID; lookups, reconciliation and repair all use that same ID.",
+            "Save before generating, and never resend different content under the same ID."
+          ],
+          "flow": [
+            "Fill in",
+            "Save single shot",
+            "Note the original operation ID",
+            "Look up the receipt"
+          ]
+        },
+        {
+          "id": "quick-5",
+          "title": "One-click production",
+          "body": [
+            "Go to the workflow canvas, pick an approved workflow and submit from the single shot. The Comfy workflow renders the picture; 拍板 keeps the receipts and versions.",
+            "After it finishes, review it in the episode 1 storyboard; fix problems under the same original operation ID instead of opening a new shot."
+          ],
+          "flow": [
+            "Pick a workflow",
+            "Production preflight",
+            "Submit",
+            "Review"
+          ],
+          "mock": "workflow"
+        }
+      ]
+    },
+    "standard": {
+      "title": "Standard",
+      "summary": "The full production flow and the common features",
+      "minutes": 20,
+      "steps": [
+        {
+          "id": "standard-1",
+          "title": "Planning and storyboard",
+          "body": [
+            "Write the storyline and shot order clearly before generating. The episode 1 storyboard shows the whole episode's rhythm and which shot is missing.",
+            "Change only the shots that really need changing; accepted assets and receipts are not redone."
+          ],
+          "flow": [
+            "Story",
+            "Shot list",
+            "Storyboard draft",
+            "Missing-shot list"
+          ]
+        },
+        {
+          "id": "standard-2",
+          "title": "Assets and character versions",
+          "body": [
+            "In the episode 1 storyboard, import assets, adopt versions and record the usage rights. Only after adoption is there an asset receipt you can check.",
+            "When a character or scene changes version, keep the old receipt for comparison and rollback."
+          ],
+          "flow": [
+            "Import assets",
+            "Record usage rights",
+            "Adopt a version",
+            "Note the operation ID"
+          ],
+          "mock": "episode"
+        },
+        {
+          "id": "standard-3",
+          "title": "Approved workflows",
+          "body": [
+            "The workflow canvas manages the capability canvas: which model, which nodes. Only approved workflows can be dispatched.",
+            "If the model, version or wiring changes, run the preflight again instead of reusing the old approval."
+          ],
+          "flow": [
+            "Create or pick a workflow",
+            "Check model versions",
+            "Approve",
+            "Dispatch"
+          ],
+          "mock": "workflow"
+        },
+        {
+          "id": "standard-4",
+          "title": "Generation and reconciliation",
+          "body": [
+            "After submitting a single shot, watch success or failure in the production queue. Every job carries an original operation ID; on failure, check the original job before deciding to retry.",
+            "When the result is unknown, do not resend; reconcile by the original operation ID first to avoid double charging or duplicate generation."
+          ],
+          "flow": [
+            "Submit",
+            "Production queue",
+            "Check the original operation ID",
+            "Retry only after reconciliation"
+          ]
+        },
+        {
+          "id": "standard-5",
+          "title": "Review and editing",
+          "body": [
+            "The episode 1 storyboard provides video review, full-film assembly and phone review. Fix what does not work by going back to the single shot, not by editing the output file.",
+            "Assembly and review versions both carry receipts; deliver the same version."
+          ],
+          "flow": [
+            "Review",
+            "Pick the problem shots",
+            "Fix in the single shot",
+            "Reassemble"
+          ],
+          "mock": "episode"
+        },
+        {
+          "id": "standard-6",
+          "title": "Delivery and publishing",
+          "body": [
+            "When the full assembly is done, download the review copy and check subtitles, sound and aspect ratio.",
+            "Publishing and scheduling are formal actions; do not publish publicly without explicit authorisation."
+          ],
+          "flow": [
+            "Full assembly",
+            "Download the review copy",
+            "Check the specification",
+            "Publish after authorisation"
+          ],
+          "mock": "episode"
+        }
+      ]
+    },
+    "advanced": {
+      "title": "Advanced",
+      "summary": "Technical choices, hardware resources and partial repair",
+      "minutes": 30,
+      "steps": [
+        {
+          "id": "advanced-1",
+          "title": "Technical choices",
+          "body": [
+            "Fully local, fully cloud and hybrid differ in hardware, licensing and reproducibility. Find the most demanding stage first, then decide where it runs.",
+            "Locally, watch video memory and disk; when the cloud already has the full capability, do not download a local model just for the same capability."
+          ],
+          "flow": [
+            "List the stage requirements",
+            "Compare local hardware",
+            "Compare cloud authorisation",
+            "Pick the smallest effective setup"
+          ]
+        },
+        {
+          "id": "advanced-2",
+          "title": "Hardware resources",
+          "body": [
+            "Run only one GPU job at a time; when video memory is short, lower the settings or move to the cloud instead of forcing it.",
+            "Keep a safety margin on disk and check free space before downloading. The resource panel shows the current state."
+          ],
+          "flow": [
+            "Check VRAM and RAM",
+            "Check free disk",
+            "Queue one GPU job",
+            "Keep a safety margin"
+          ]
+        },
+        {
+          "id": "advanced-3",
+          "title": "Models and versions",
+          "body": [
+            "Use only approved models and workflow versions; changing a version needs a new preflight and must not overwrite the formal version.",
+            "Accepted assets and models are reused as the same copy; do not download or regenerate them."
+          ],
+          "flow": [
+            "Version list",
+            "Approved version",
+            "Preflight on change",
+            "Keep the old receipt"
+          ]
+        },
+        {
+          "id": "advanced-4",
+          "title": "Classifying failures",
+          "body": [
+            "First separate configuration, resources, source and unknown. For an unknown job, reconcile only by the original operation ID; do not resend.",
+            "Keep the error message verbatim; before retrying, confirm whether that step already succeeded."
+          ],
+          "flow": [
+            "Read the error",
+            "Classify it",
+            "Check the original operation ID",
+            "Decide to retry or stop"
+          ]
+        },
+        {
+          "id": "advanced-5",
+          "title": "Partial repair",
+          "body": [
+            "Redo only the failed shot or stage and keep the finished part; that is the only way receipts and versions stay consistent.",
+            "After the repair, check that the receipt for the same original operation ID was updated instead of creating a new ID."
+          ],
+          "flow": [
+            "Locate the failed stage",
+            "Rerun only that stage",
+            "Check the same ID",
+            "Update the delivered version"
+          ]
+        },
+        {
+          "id": "advanced-6",
+          "title": "Inventory and rollback",
+          "body": [
+            "Before delivery, use the catalog to confirm whether each capability is formal, optional, experimental or retired; never present research as a formal capability.",
+            "On rollback, keep the original version, receipts and data; decide which version to return to before acting."
+          ],
+          "flow": [
+            "Read the catalog status",
+            "Note the current version",
+            "Keep the receipts",
+            "Re-verify after rollback"
+          ]
+        }
+      ]
+    }
+  }
+}

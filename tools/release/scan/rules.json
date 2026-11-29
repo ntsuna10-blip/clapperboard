@@ -1,0 +1,263 @@
+{
+  "schema": "clapperboard-release-scan/1",
+  "generated_for": "Clapperboard 2.1.0 public source repository",
+  "note": "Public subset of the release exclusion rules. Build-specific identifier lists are withheld; this file documents the shape-based rules and the package membership contract.",
+  "policy": {
+    "excluded_categories": [
+      "private workspace directories, data roots and virtualenvs",
+      "internal development records, work orders and agent configuration",
+      "media, model weights, LoRA adapters, voice and footage",
+      "credentials, keys, certificates and databases",
+      "absolute developer paths, workspace references and machine accounts",
+      "private production modules and story canon"
+    ]
+  },
+  "path_rules": [
+    {
+      "id": "excluded-local",
+      "pattern": "(?:^|/)\\.local(?:/|$)",
+      "reason": "private workspace directories are never distributable"
+    },
+    {
+      "id": "excluded-data",
+      "pattern": "(?:^|/)data(?:/[^/]+)*$",
+      "reason": "runtime data roots are excluded"
+    },
+    {
+      "id": "excluded-git",
+      "pattern": "(?:^|/)\\.git(?:/|$)",
+      "reason": "repository metadata is excluded"
+    },
+    {
+      "id": "excluded-venv",
+      "pattern": "(?:^|/)\\.venv(?:/|$)",
+      "reason": "virtualenvs are excluded"
+    },
+    {
+      "id": "excluded-agents",
+      "pattern": "(?:^|/)\\.agents/",
+      "reason": "agent configuration is developer-only"
+    },
+    {
+      "id": "excluded-claude",
+      "pattern": "(?:^|/)\\.claude/",
+      "reason": "agent configuration is developer-only"
+    },
+    {
+      "id": "excluded-story-canon",
+      "pattern": "^production/.*\\.md$",
+      "reason": "production notes and story canon are private IP"
+    },
+    {
+      "id": "excluded-workorder-name",
+      "pattern": "(?:MASTER_WORK_ORDER|TASK_REGISTER|RESUME\\.md)",
+      "reason": "internal work-order files are excluded by name"
+    }
+  ],
+  "suffix_rules": [
+    {
+      "id": "deny-binary",
+      "suffixes": [
+        ".exe",
+        ".dll",
+        ".pyd",
+        ".so",
+        ".dylib",
+        ".msi"
+      ],
+      "reason": "executables are not part of the source payload"
+    },
+    {
+      "id": "deny-database",
+      "suffixes": [
+        ".sqlite3",
+        ".sqlite",
+        ".db"
+      ],
+      "reason": "runtime databases are excluded"
+    },
+    {
+      "id": "deny-key-material",
+      "suffixes": [
+        ".pem",
+        ".key",
+        ".pfx",
+        ".p12",
+        ".env"
+      ],
+      "reason": "credential and key material is excluded"
+    },
+    {
+      "id": "deny-media",
+      "suffixes": [
+        ".mp4",
+        ".mov",
+        ".mkv",
+        ".wav",
+        ".mp3",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".svg"
+      ],
+      "reason": "footage, stills and audio are excluded"
+    },
+    {
+      "id": "deny-model",
+      "suffixes": [
+        ".safetensors",
+        ".ckpt",
+        ".pt",
+        ".pth",
+        ".onnx",
+        ".gguf",
+        ".bin"
+      ],
+      "reason": "model weights are excluded"
+    },
+    {
+      "id": "deny-archive",
+      "suffixes": [
+        ".zip",
+        ".7z",
+        ".tar",
+        ".gz"
+      ],
+      "reason": "archives are excluded from the source tree"
+    }
+  ],
+  "content_rules": [
+    {
+      "id": "drive-path",
+      "pattern": "[A-Za-z]:(?:\\\\\\\\+|/)(?![\\\\\\\\/])",
+      "severity": "hard",
+      "reason": "absolute drive path"
+    },
+    {
+      "id": "user-profile-path",
+      "pattern": "[A-Za-z]:(?:\\\\\\\\+|/)[Uu]sers(?:\\\\\\\\+|/)",
+      "severity": "hard",
+      "reason": "absolute user profile path"
+    },
+    {
+      "id": "local-reference",
+      "pattern": "(?:^|[\\\\s\\\"'\\x60(:=])\\\\.local(?:\\\\\\\\+|/)",
+      "severity": "hard",
+      "reason": "private workspace reference"
+    },
+    {
+      "id": "dsh-reference",
+      "pattern": "\\\\.dsh[\\\\\\\\/]",
+      "severity": "hard",
+      "reason": "internal handoff reference"
+    },
+    {
+      "id": "private-ipv4",
+      "pattern": "\\\\b(?:192\\\\.168|10\\\\.\\\\d{1,3}|172\\\\.(?:1[6-9]|2\\\\d|3[01]))\\\\.\\\\d{1,3}\\\\.\\\\d{1,3}\\\\b",
+      "severity": "hard",
+      "reason": "private/LAN address"
+    },
+    {
+      "id": "remote-access-host",
+      "pattern": "(?i)\\\\b(?:tailscale|ts\\\\.net|ngrok\\\\.io|cpolar|cloudflared|serveo\\\\.net)\\\\b",
+      "severity": "hard",
+      "reason": "tunnel/remote-access host"
+    },
+    {
+      "id": "credential-token",
+      "pattern": "\\\\b(?:sk-[A-Za-z0-9_\\\\-]{20,}|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16})\\\\b",
+      "severity": "hard",
+      "reason": "API token shape"
+    },
+    {
+      "id": "ai-conversation-id",
+      "pattern": "\\\\b(?:ctx|task|conv|msg)_[0-9a-f]{6,}\\\\b",
+      "severity": "hard",
+      "reason": "internal dispatch identifier"
+    },
+    {
+      "id": "internal-workorder",
+      "pattern": "(?i)(MASTER_WORK_ORDER|TASK_REGISTER\\\\.json|CANDIDATES\\\\.md|verify_task)",
+      "severity": "hard",
+      "reason": "internal work-order reference"
+    },
+    {
+      "id": "internal-branch-label",
+      "pattern": "\\\\bdsh[/-][a-z0-9-]+",
+      "severity": "hard",
+      "reason": "internal development branch label"
+    },
+    {
+      "id": "internal-agent-label",
+      "pattern": "\\\\bDSH\\\\b",
+      "severity": "hard",
+      "reason": "internal development agent label"
+    },
+    {
+      "id": "internal-task-id",
+      "pattern": "\\\\btask-\\\\d{2,}\\\\b",
+      "severity": "hard",
+      "reason": "internal task identifier"
+    },
+    {
+      "id": "channel-account-id",
+      "pattern": "(?:youtube\\\\.com/(?:channel|c|user)/|instagram\\\\.com/)\\\\S+|(?<![A-Za-z0-9_\\\\-])UC[A-Za-z0-9_\\\\-]{22}(?![A-Za-z0-9_\\\\-])",
+      "severity": "hard",
+      "reason": "channel/account identifier"
+    },
+    {
+      "id": "private-key-shape",
+      "pattern": "-----BEGIN [A-Z0-9 ]*PRIVATE KEY",
+      "severity": "hard",
+      "reason": "private key block shape"
+    },
+    {
+      "id": "runtime-policy-literal",
+      "pattern": "(?i)RETIRED_NEVER_REUSE",
+      "severity": "review",
+      "reason": "retirement policy literal (allowed only in the product revocation rule)"
+    }
+  ],
+  "allowlist": [
+    {
+      "path": "production/retired_film_versions.py",
+      "rule": "runtime-policy-literal",
+      "reason": "The product's revocation policy constant; it names no private work."
+    },
+    {
+      "path": "comfy_reuse.py",
+      "rule": "runtime-policy-literal",
+      "reason": "Cross-checks the retirement policy constant before reusing a take; name only."
+    },
+    {
+      "path": "production/youtube_publisher.py",
+      "rule": "runtime-policy-literal",
+      "reason": "Refuses to publish a retired recording; constant name only."
+    },
+    {
+      "path": "production/plugin_registry.py",
+      "rule": "private-key-shape",
+      "reason": "Detector string used to refuse a private key uploaded as plugin material; names no key."
+    },
+    {
+      "path": "tools/i18n/check_docs.py",
+      "rule": "drive-path",
+      "reason": "LEAK_ALLOWED holds the documented generic wheelhouse placeholder used in the offline install example."
+    }
+  ],
+  "required_members": [
+    "README.md",
+    "LICENSE",
+    "COPYRIGHT",
+    "NOTICE",
+    "THIRD_PARTY_NOTICES.md",
+    "THIRD_PARTY_LICENSES.json",
+    "SOURCE-OFFER.md",
+    "SECURITY.md",
+    "CONTRIBUTING.md",
+    "CHANGELOG.md",
+    "RELEASE-EVIDENCE.md",
+    "release-notes.md",
+    "LICENSES/"
+  ]
+}

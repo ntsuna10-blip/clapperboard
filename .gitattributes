@@ -1,0 +1,10 @@
+* text=auto eol=lf
+
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+web/locales/*.json text eol=lf
+web/tutorial/*.json text eol=lf
+docs/**/*.md text eol=lf
+tools/release/** text eol=lf
+tools/release/source/installer/cmd/*.cmd text eol=crlf

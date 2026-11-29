@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>改天，就今天｜有聲分鏡草稿</title>
+<link rel="stylesheet" href="player.css">
+<script defer src="cues.js"></script>
+<script defer src="player.js"></script>
+<main>
+  <header><h1>改天，就今天</h1><p>首集有聲分鏡草稿 · 15 鏡 · 88 秒</p></header>
+  <div class="workbench">
+    <figure>
+      <img id="panel" src="shots/01.jpg" alt="第 1 鏡">
+      <canvas id="motion" width="540" height="960" hidden aria-label="鏡頭動態試作"></canvas>
+      <p id="end-card" hidden></p>
+      <p id="subtitle"></p>
+    </figure>
+    <section aria-label="播放與逐鏡檢查">
+      <div class="controls">
+        <audio id="track" src="dialogue.wav" controls preload="metadata" aria-label="播放首集分鏡"></audio>
+        <p id="position">00:00 · 第 1 鏡</p>
+        <p id="direction"></p>
+      </div>
+      <nav id="shots" aria-label="跳至鏡頭"></nav>
+      <p><a href="dialogue.srt" download="首集繁中字幕草稿.srt">下載繁中字幕草稿</a></p>
+      <p id="effects-download" hidden><a href="effects.wav" download="首集環境與道具音效.wav">下載獨立音效</a></p>
+      <p class="hint">使用實際 VOAI 試聲。圖片用於構圖與剪接節奏；表演、音效及逐句同步待驗。</p>
+      <p id="motion-note" class="hint" hidden>第 8、9、11、14 鏡為動態試作。嘴形按音量開合，木頭與棉繩使用試作音效。</p>
+    </section>
+  </div>
+</main>
+</html>

@@ -1,0 +1,20 @@
+# 文件索引 / Documentation
+
+本目錄收錄 GitHub 專用文件與發行技術文件。軟體安裝與使用說明以 repository 根目錄的 [README.md](../README.md) 與 GitHub Release notes 為準。
+
+## 開發紀錄
+
+[docs/development-archive/README.md](development-archive/README.md) 是拍板在插件架構、產線可靠性、交付、在地化與退役收斂上的工程決策紀錄。它是選用補充閱讀，不進入軟體發行包，也不是安裝或使用前置條件。
+
+## 技術文件
+
+- [前端 API 契約盤點](FRONTEND-API-CONTRACT.md)：web UI 呼叫端與 Studio HTTP dispatch 的路由對照、狀態與已知落差。
+- [UI 語言目錄狀態](UI-LOCALES.md)：十語 UI 目錄的鍵數、驗證方式與翻譯治理邊界。
+- [執行政策（發行版）](EXECUTION-POLICY.md)：正式製作與發布的預設阻擋行為與本機政策檔格式。
+- [第三方聲明](../THIRD_PARTY_NOTICES.md)、[第三方授權清單](../THIRD_PARTY_LICENSES.json)、[對應源碼要約](../SOURCE-OFFER.md)。
+
+## 相關
+
+- [repository 入口](../README.md)
+- [安全政策](../SECURITY.md)
+- [參與指南](../CONTRIBUTING.md)

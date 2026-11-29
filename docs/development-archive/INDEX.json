@@ -1,0 +1,379 @@
+{
+  "schema": "ls5-development-archive/1",
+  "version": "1.0.0",
+  "locale": "zh-Hant-TW",
+  "kind": "github-supplementary-documentation",
+  "distribution": "github-only",
+  "notice": "Optional supplementary reading. Not part of the software payload, installation, tutorial data, locales or in-app UI.",
+  "categories": {
+    "adopted": {
+      "zh": "已採用",
+      "status": "current"
+    },
+    "tested": {
+      "zh": "實測",
+      "status": "opt_in"
+    },
+    "retired": {
+      "zh": "已退役",
+      "status": "retired"
+    },
+    "research": {
+      "zh": "研究",
+      "status": "isolated"
+    }
+  },
+  "entries": [
+    {
+      "id": "plugin-host-isolation",
+      "path": "docs/development-archive/entries/01-plugin-host-isolation.md",
+      "title": "插件宿主隔離與失敗分類",
+      "category": "adopted",
+      "status": "current",
+      "verified": "2026-11-29",
+      "commits": [
+        "458451f",
+        "2b49c29"
+      ],
+      "evidence": [
+        "production/plugin_host.py:28",
+        "production/plugin_host.py:30",
+        "production/plugin_host.py:35",
+        "production/plugin_host.py:51",
+        "production/plugin_host.py:89",
+        "production/plugin_host.py:205",
+        "production/plugin_host.py:284",
+        "tests/test_plugin_host.py:80",
+        "tests/test_plugin_host.py:103",
+        "tests/test_plugin_host.py:110",
+        "tests/test_plugin_host_caps.py:118",
+        "tests/test_plugin_host_caps.py:178"
+      ],
+      "en_summary": "External adapters run in a separate process and exchange one JSON request and one response; failures are classified before retry or fallback, with a restricted environment and hard output caps."
+    },
+    {
+      "id": "plugin-install-pipeline",
+      "path": "docs/development-archive/entries/02-plugin-install-pipeline.md",
+      "title": "插件安裝交易、跨程序鎖與相容性解析",
+      "category": "adopted",
+      "status": "current",
+      "verified": "2026-11-29",
+      "commits": [
+        "329d6d5",
+        "64fea12",
+        "e3ef4d7",
+        "bb9fa06"
+      ],
+      "evidence": [
+        "production/plugin_registry.py:13",
+        "production/plugin_registry.py:141",
+        "production/plugin_registry.py:232",
+        "production/plugin_registry.py:330",
+        "production/plugin_registry.py:592",
+        "production/plugin_registry.py:881",
+        "production/plugin_registry.py:1566",
+        "production/plugin_registry.py:1944",
+        "production/plugin_deps.py:21",
+        "production/plugin_deps.py:169",
+        "production/plugin_deps.py:222",
+        "tests/test_plugin_install_tx.py:61",
+        "tests/test_plugin_install_tx.py:100",
+        "tests/test_plugin_install_tx.py:142",
+        "tests/test_plugin_install_tx.py:254",
+        "tests/test_plugin_compat.py:86",
+        "tests/test_plugin_compat.py:199",
+        "tests/test_plugin_deps.py:112",
+        "tests/test_plugin_deps.py:237"
+      ],
+      "en_summary": "Installs and updates are staged, validated and only then renamed into place; a cross-process lock and offline compatibility and dependency plans prevent partial versions and unplanned writes."
+    },
+    {
+      "id": "plugin-dispatch-fallback",
+      "path": "docs/development-archive/entries/03-plugin-dispatch-fallback.md",
+      "title": "能力派送：插件優先與有界核心回退",
+      "category": "adopted",
+      "status": "current",
+      "verified": "2026-11-29",
+      "commits": [
+        "12cb8b8",
+        "dc10256",
+        "bb9fa06"
+      ],
+      "evidence": [
+        "production/plugin_dispatch.py:1",
+        "production/plugin_dispatch.py:24",
+        "production/plugin_dispatch.py:31",
+        "production/plugin_dispatch.py:54",
+        "production/auto_producer.py:82",
+        "production/auto_producer.py:1698",
+        "production/auto_producer.py:1721",
+        "tests/test_plugin_dispatch.py:56",
+        "tests/test_plugin_dispatch.py:69",
+        "tests/test_plugin_dispatch.py:134",
+        "tests/test_plugin_dispatch.py:145",
+        "tests/test_plugin_dispatch.py:158"
+      ],
+      "en_summary": "Dispatch prefers an installed plugin and falls back to the core, retrying only failures that prove the request was never delivered and never retrying failures that may have already produced a side effect."
+    },
+    {
+      "id": "artifact-write-fence",
+      "path": "docs/development-archive/entries/04-artifact-write-fence.md",
+      "title": "產物版本、鎖定與寫入圍籬",
+      "category": "adopted",
+      "status": "current",
+      "verified": "2026-11-29",
+      "commits": [
+        "5d143b7",
+        "e624534",
+        "854eb7a"
+      ],
+      "evidence": [
+        "production/auto_producer.py:90",
+        "production/auto_producer.py:485",
+        "production/auto_producer.py:589",
+        "production/auto_producer.py:612",
+        "production/auto_producer.py:857",
+        "production/auto_producer.py:2260",
+        "comfy_artifact.py:93",
+        "comfy_artifact.py:119",
+        "comfy_artifact.py:141",
+        "tests/test_auto_producer_control.py:115",
+        "tests/test_auto_producer_control.py:171",
+        "tests/test_auto_producer_control.py:256",
+        "tests/test_auto_producer_control.py:277",
+        "tests/test_core_reliability_fixes.py:152",
+        "tests/test_core_reliability_fixes.py:335"
+      ],
+      "en_summary": "Artifacts carry a revision and a lock, adopt or reject state in the existing job row; stale writes get HTTP 409, locked artifacts survive overwrite attempts, and rejected ones are quarantined before recomputation."
+    },
+    {
+      "id": "dialogue-window",
+      "path": "docs/development-archive/entries/05-dialogue-window.md",
+      "title": "對白窗口：凍結 cue 與鏡頭容量",
+      "category": "adopted",
+      "status": "current",
+      "verified": "2026-11-29",
+      "commits": [
+        "664b159",
+        "5c22a4d"
+      ],
+      "evidence": [
+        "production/dialogue_window.py:1",
+        "production/dialogue_window.py:16",
+        "production/dialogue_window.py:63",
+        "production/dialogue_window.py:80",
+        "production/dialogue_window.py:97",
+        "production/queue_voice.py:14",
+        "production/queue_voice.py:88",
+        "production/queue_voice.py:109",
+        "production/queue_voice.py:184",
+        "tests/test_dialogue_window.py:27",
+        "tests/test_dialogue_window.py:52",
+        "tests/test_dialogue_window.py:64",
+        "tests/test_dialogue_window.py:76",
+        "tests/test_dialogue_window.py:90",
+        "tests/test_dialogue_window.py:167"
+      ],
+      "en_summary": "The frozen cue window stays on legacy receipts while new takes use the real shot capacity minus a margin, anchored to the shot tail and failing closed beyond capacity."
+    },
+    {
+      "id": "scheduled-production",
+      "path": "docs/development-archive/entries/06-scheduled-production.md",
+      "title": "無 Studio 的排程製片鏈",
+      "category": "adopted",
+      "status": "current",
+      "verified": "2026-11-29",
+      "commits": [
+        "ac93631",
+        "47e700c",
+        "828738c"
+      ],
+      "evidence": [
+        "tools/scheduled_production.py:7",
+        "tools/scheduled_production.py:93",
+        "tools/scheduled_production.py:100",
+        "tools/scheduled_production.py:379",
+        "tools/scheduled_production.py:407",
+        "tools/Scheduled-Production.cmd",
+        "tests/test_scheduled_production.py:176",
+        "tests/test_scheduled_production.py:292",
+        "tests/test_scheduled_production.py:384",
+        "tests/test_scheduled_production.py:402",
+        "tests/test_scheduled_production.py:541"
+      ],
+      "en_summary": "A Studio-free runner validates approved source hashes, re-renders through the installed plugin, assembles and fully decodes a master inside its own output root, records a seven-stage receipt and skips identical completed runs."
+    },
+    {
+      "id": "i18n-pipeline",
+      "path": "docs/development-archive/entries/07-i18n-pipeline.md",
+      "title": "十語系目錄管線",
+      "category": "adopted",
+      "status": "current",
+      "verified": "2026-11-29",
+      "commits": [
+        "0d5989c",
+        "27f3e56",
+        "d311b3b"
+      ],
+      "evidence": [
+        "i18n.py:26",
+        "i18n.py:27",
+        "i18n.py:28",
+        "i18n.py:29",
+        "i18n.py:225",
+        "web/locales/index.js:120",
+        "web/locales/index.js:124",
+        "tools/i18n/extract.py:38",
+        "tools/i18n/extract.py:45",
+        "tools/i18n/extract.py:407",
+        "tools/i18n/extract.py:409",
+        "tools/i18n/check.py:80",
+        "tools/i18n/check.py:105",
+        "tests/test_i18n.py:58",
+        "tests/test_i18n.py:81",
+        "tests/test_i18n.py:135",
+        "tests/test_i18n.py:161"
+      ],
+      "en_summary": "Ten fixed locales share one source catalog extracted from visible strings, checked for key parity, placeholders and script leaks, with a single-warning fallback and the same catalog used by server output and the browser loader."
+    },
+    {
+      "id": "release-identity-licensing",
+      "path": "docs/development-archive/entries/08-release-identity-licensing.md",
+      "title": "發行身分、授權與公開表面",
+      "category": "adopted",
+      "status": "current",
+      "verified": "2026-11-29",
+      "commits": [
+        "a24ab40"
+      ],
+      "evidence": [
+        "production/release.json",
+        "production/release_info.py:21",
+        "production/release_info.py:22",
+        "production/release_info.py:75",
+        "production/release_info.py:102",
+        "THIRD_PARTY_NOTICES.md:1",
+        "tests/test_public_surfaces.py:62",
+        "tests/test_public_surfaces.py:72",
+        "tests/test_public_surfaces.py:95",
+        "tests/test_public_surfaces.py:111",
+        "tests/test_release_info.py:43",
+        "tests/test_release_info.py:52",
+        "tests/test_release_info.py:87"
+      ],
+      "en_summary": "Release identity has one validated manifest, the GPL-3.0 text is pinned by hash, and third-party notices separate adapted source that is distributed from external runtimes the user installs; public-surface tests guard the licence and the absence of private branding."
+    },
+    {
+      "id": "segment-cache",
+      "path": "docs/development-archive/entries/09-segment-cache.md",
+      "title": "內容定址的正規化片段快取",
+      "category": "tested",
+      "status": "opt_in",
+      "verified": "2026-11-21",
+      "commits": [
+        "d6eed55",
+        "e8db1ca"
+      ],
+      "evidence": [
+        "production/segment_cache.py:17",
+        "production/segment_cache.py:38",
+        "production/segment_cache.py:43",
+        "production/segment_cache.py:60",
+        "production/assemble_story_cut.py:262",
+        "production/assemble_story_cut.py:313",
+        "tests/test_story_cut_assembly.py:221",
+        "tests/test_story_cut_assembly.py:235"
+      ],
+      "en_summary": "Normalised segments are cached under a content key covering source, clip, delivery geometry and encoder identity; hits are revalidated and only a corrupted entry is re-encoded. Reuse is opt-in."
+    },
+    {
+      "id": "model-selection-routing",
+      "path": "docs/development-archive/entries/10-model-selection-routing.md",
+      "title": "確定性選模與自適應路由",
+      "category": "tested",
+      "status": "opt_in",
+      "verified": "2026-11-29",
+      "commits": [
+        "bf88667",
+        "8b0d105",
+        "14e8758"
+      ],
+      "evidence": [
+        "production/model_profiles.py:24",
+        "production/model_profiles.py:162",
+        "production/model_profiles.py:240",
+        "production/model_profiles.py:282",
+        "production/adaptive_router.py:51",
+        "production/adaptive_router.py:153",
+        "production/adaptive_router.py:240",
+        "production/adaptive_router.py:588",
+        "production/auto_producer.py:1985",
+        "production/auto_producer.py:2032",
+        "tests/test_model_profiles.py:89",
+        "tests/test_model_profiles.py:123",
+        "tests/test_model_profiles.py:165",
+        "tests/test_adaptive_router.py:37",
+        "tests/test_adaptive_router.py:48",
+        "tests/test_adaptive_router.py:81",
+        "tests/test_adaptive_router.py:101",
+        "tests/test_adaptive_router.py:201"
+      ],
+      "en_summary": "Model tiers are chosen from recorded measurements with hard quality floors and fixed tie-breaks; adaptive selection and cloud routing stay behind opt-in switches and a daily quota ledger that defaults to zero."
+    },
+    {
+      "id": "retired-engine-capabilities",
+      "path": "docs/development-archive/entries/11-retired-engine-capabilities.md",
+      "title": "舊引擎與能力的退役收斂",
+      "category": "retired",
+      "status": "retired",
+      "verified": "2026-11-29",
+      "commits": [
+        "901c2a3",
+        "01c5131"
+      ],
+      "evidence": [
+        "production/capability_catalog.py:8",
+        "production/capability_catalog.py:26",
+        "production/capability_catalog.py:160",
+        "production/capability_catalog.py:184",
+        "production/capability_catalog.py:223",
+        "production/capability_catalog.py:238",
+        "production/capability_catalog.py:353",
+        "production/capability_catalog.py:364",
+        "web/capabilities.json:108",
+        "web/capabilities.json:149",
+        "tests/test_adaptive_deploy.py:15",
+        "tests/test_adaptive_deploy.py:312",
+        "tests/test_adaptive_deploy.py:345"
+      ],
+      "en_summary": "Retirement is a catalog status that keeps legacy receipts readable while forbidding reuse as a new entry point; the legacy ComfyUI, local LLM, VOAI and Comfy Cloud capabilities were retired together with their direct core dependencies."
+    },
+    {
+      "id": "research-isolation",
+      "path": "docs/development-archive/entries/12-research-isolation.md",
+      "title": "研究與候選能力的隔離",
+      "category": "research",
+      "status": "isolated",
+      "verified": "2026-11-29",
+      "commits": [
+        "57ed177",
+        "024c404",
+        "901c2a3"
+      ],
+      "evidence": [
+        "production/capability_catalog.py:8",
+        "production/capability_catalog.py:468",
+        "production/capability_catalog.py:535",
+        "production/capability_catalog.py:556",
+        "web/capabilities.json:965",
+        "web/capabilities.json:1220",
+        "web/capabilities.json:1284",
+        "tests/test_adaptive_deploy.py:15",
+        "tests/test_adaptive_deploy.py:312",
+        "tests/test_encyclopedia.py:34",
+        "web/encyclopedia.js:1"
+      ],
+      "en_summary": "Research prototypes and isolated candidates keep their licence and source in the shared catalog but are never formal, never auto-downloaded and never auto-enabled; promotion requires end-to-end acceptance and explicit authorisation."
+    }
+  ]
+}

@@ -1,0 +1,1598 @@
+{
+  "capabilities": [
+    {
+      "category": "pipeline",
+      "deps": [
+        "Python 3.14",
+        "FFmpeg 9.0.2",
+        "SQLite"
+      ],
+      "hardware": {
+        "backends": [
+          "cpu"
+        ],
+        "disk_gib": 2,
+        "ram_gib": 4,
+        "vram_gib": 0
+      },
+      "hardware_source": "minimal",
+      "id": "core.deterministic_pipeline",
+      "install": null,
+      "license": "GPL-3.0-only",
+      "limits": "只組合既有或已生成的素材；不自行生圖生影。",
+      "manifest": null,
+      "name": "確定性製片管線（Python／FFmpeg／SQLite）",
+      "purpose": "以既有排程、派送、剪輯與收據完成日常製片，不需生成模型。",
+      "roles": [
+        "pipeline"
+      ],
+      "scenarios": [
+        "無 GPU 也能剪輯與收據",
+        "既有素材重剪",
+        "自動排程批次"
+      ],
+      "source": "production/auto_producer.py + production/film_pipeline.py + production/assemble_story_cut.py",
+      "status": "formal",
+      "version": "2.0.2"
+    },
+    {
+      "category": "generation",
+      "deps": [
+        "ComfyUI 0.45.0",
+        "NVIDIA GPU + CUDA",
+        "Flux3 權重"
+      ],
+      "hardware": {
+        "backends": [
+          "cuda",
+          "comfyui"
+        ],
+        "disk_gib": 30,
+        "ram_gib": 32,
+        "vram_gib": 12
+      },
+      "hardware_source": "baseline",
+      "id": "gen.comfy_flux3_image",
+      "install": {
+        "model_subdir": "",
+        "size_gib": 30,
+        "source_ref": "development/IMAGE_MODEL_SELECTION_20261119.md",
+        "target": "model_root"
+      },
+      "license": "上游模型授權（見 LS5.md 與 docs/asset-recovery；本機單副本）",
+      "limits": "需 GPU 與已核准工作流；雲端不可安裝本機自訂節點。已退役（ComfyUI）；本機生圖改由 npr.illustration（NPR 插畫）與 blender.npr-scene（Blender 場景）插件取代。",
+      "manifest": {
+        "author": "LS5 core",
+        "lifecycle": {
+          "enabled": true,
+          "installed": true,
+          "kind": "capability-adapter"
+        },
+        "permissions": {
+          "exec": true,
+          "fs": true,
+          "net": false
+        },
+        "schema": "ls5-plugin/1",
+        "settings": {
+          "schema": {
+            "properties": {
+              "cfg": {
+                "default": 3.5,
+                "type": "number"
+              },
+              "steps": {
+                "default": 50,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "source": {
+          "kind": "built-in",
+          "path": "production/comfy_local_exec.py"
+        }
+      },
+      "name": "本機 ComfyUI Flux3 品質生圖",
+      "purpose": "本機 GPU 生成與補拍角色與背景參考圖。",
+      "roles": [
+        "image"
+      ],
+      "scenarios": [
+        "角色參考圖",
+        "背景補拍",
+        "分鏡首幀"
+      ],
+      "source": "production/comfy_local_exec.py（ComfyUI 0.45.0 品質工作流）",
+      "status": "retired",
+      "version": "0.45.0"
+    },
+    {
+      "category": "generation",
+      "deps": [
+        "ComfyUI 0.46.0",
+        "NVIDIA GPU + CUDA",
+        "H3 權重與 LoRA"
+      ],
+      "hardware": {
+        "backends": [
+          "cuda",
+          "comfyui"
+        ],
+        "disk_gib": 45,
+        "ram_gib": 32,
+        "vram_gib": 12
+      },
+      "hardware_source": "baseline",
+      "id": "gen.comfy_fasth3_video",
+      "install": {
+        "model_subdir": "",
+        "size_gib": 45,
+        "source_ref": "development/FILM_PIPELINE.md",
+        "target": "model_root"
+      },
+      "license": "上游模型授權（見 LS5.md 與 docs/asset-recovery；本機單副本）",
+      "limits": "需 GPU 與已核准工作流；長鏡需分段。已退役（ComfyUI）；本機生影改由 blender.npr-scene（Blender 場景）與 npr.illustration（NPR 插畫）插件取代。",
+      "manifest": null,
+      "name": "本機 ComfyUI FastH3 生影",
+      "purpose": "本機 GPU 生成鏡頭影片，含首尾幀與參考條件。",
+      "roles": [
+        "video"
+      ],
+      "scenarios": [
+        "單鏡生影",
+        "補拍",
+        "首尾幀控制"
+      ],
+      "source": "production/comfy_local_exec.py + comfy_h3.py（ComfyUI 0.46.0）",
+      "status": "retired",
+      "version": "0.46.0"
+    },
+    {
+      "category": "generation",
+      "deps": [
+        "VoxCPM2 權重",
+        "vox-native-tts 環境"
+      ],
+      "hardware": {
+        "backends": [
+          "cuda"
+        ],
+        "disk_gib": 6,
+        "ram_gib": 16,
+        "vram_gib": 8
+      },
+      "hardware_source": "baseline",
+      "id": "voice.voxcpm2_local",
+      "install": {
+        "model_subdir": "VoxCPM2",
+        "size_gib": 6,
+        "source_ref": "https://openbmb.cn/docs/en/guides/voxcpm/voxcpm-2",
+        "target": "model_root"
+      },
+      "license": "上游模型授權（見 LS5.md 與 docs/asset-recovery；本機單副本）",
+      "limits": "只用已採用且授權的聲線；不使用未授權聲音。",
+      "manifest": null,
+      "name": "本機 VoxCPM2 配音",
+      "purpose": "以已採用聲線在本機批次合成台詞。",
+      "roles": [
+        "voice"
+      ],
+      "scenarios": [
+        "日常集數配音",
+        "台詞重配",
+        "聲線比對"
+      ],
+      "source": "production/local_voice_exec.py + production/queue_voice.py",
+      "status": "formal",
+      "version": "VoxCPM2"
+    },
+    {
+      "category": "analysis",
+      "deps": [
+        "faster-whisper 權重（.tools 內釘版本）"
+      ],
+      "hardware": {
+        "backends": [
+          "cpu"
+        ],
+        "disk_gib": 1,
+        "ram_gib": 8,
+        "vram_gib": 0
+      },
+      "hardware_source": "baseline",
+      "id": "asr.faster_whisper_local",
+      "install": {
+        "model_subdir": ".tools/faster-whisper-small",
+        "size_gib": 1,
+        "source_ref": "requirements-lock.txt",
+        "target": "repo"
+      },
+      "license": "MIT（程式）／模型上游授權",
+      "limits": "小模型；只做 QC 輔助，不作最終字幕權威。",
+      "manifest": null,
+      "name": "本機 faster-whisper 語音辨識",
+      "purpose": "本機 CPU 辨識配音與 QC 台詞，不送雲端。",
+      "roles": [
+        "asr"
+      ],
+      "scenarios": [
+        "配音回讀 QC",
+        "字幕時間軸核對"
+      ],
+      "source": "production/queue_voice.py + production/last_day_audio_scan.py",
+      "status": "formal",
+      "version": "revision 536b0662"
+    },
+    {
+      "category": "generation",
+      "deps": [
+        "llama-server（.runtime）",
+        "Qwen3.5-4B Q4_K_M GGUF"
+      ],
+      "hardware": {
+        "backends": [
+          "cpu"
+        ],
+        "disk_gib": 3,
+        "ram_gib": 8,
+        "vram_gib": 0
+      },
+      "hardware_source": "installed_estimate",
+      "id": "script.qwen35_4b_local",
+      "install": {
+        "model_subdir": "Qwen3.5-4B-Q4_K_M.gguf",
+        "size_gib": 3,
+        "source_ref": "development/FILM_PIPELINE.md",
+        "target": "model_root"
+      },
+      "license": "上游模型授權（見 LS5.md 與 docs/asset-recovery；本機單副本）",
+      "limits": "4B 等級；長篇與高難度創作仍以人工或雲端為準。已退役（llama.cpp）；本機文字模型不再提供，語音與字幕辨識由 asr.faster-whisper（本機 ASR）插件負責。",
+      "manifest": null,
+      "name": "本機 Qwen3.5-4B 文字模型",
+      "purpose": "本機產生分鏡文字、字幕草稿與語意整理。",
+      "roles": [
+        "llm"
+      ],
+      "scenarios": [
+        "字幕草稿",
+        "分鏡文字",
+        "提詞整理"
+      ],
+      "source": "production/auto_subtitles.py + ls5_paths.MODEL_ROOT",
+      "status": "retired",
+      "version": "Qwen3.5-4B Q4_K_M"
+    },
+    {
+      "category": "analysis",
+      "deps": [
+        "llama-server（.runtime/ls4-vision）",
+        "Gemma 4 E4B Q4_K_M + 投影器"
+      ],
+      "hardware": {
+        "backends": [
+          "cpu"
+        ],
+        "disk_gib": 7,
+        "ram_gib": 16,
+        "vram_gib": 0
+      },
+      "hardware_source": "installed_estimate",
+      "id": "vision.gemma4_e4b_local",
+      "install": {
+        "model_subdir": "gemma-4-e4b",
+        "size_gib": 7,
+        "source_ref": "development/LOCAL_VISION_REVIEW.md",
+        "target": "vision_root"
+      },
+      "license": "上游模型授權（見 LS5.md 與 docs/asset-recovery；本機單副本）",
+      "limits": "審查輔助；最終採用仍須人工或既有驗片入口。已退役（llama.cpp）；本機視覺審查不再提供，生成由 npr.illustration／blender.npr-scene 插件負責，審查回歸人工與既有驗片入口。",
+      "manifest": null,
+      "name": "本機 Gemma 4 E4B 視覺審查",
+      "purpose": "本機檢查關鍵影格與成片畫面，不把影像送出本機。",
+      "roles": [
+        "vision"
+      ],
+      "scenarios": [
+        "關鍵影格審查",
+        "成片抽幀檢查",
+        "參考圖比對"
+      ],
+      "source": "local_vision_review.py + ls5_paths.VISION_ROOT",
+      "status": "retired",
+      "version": "gemma-4-E4B-it-Q4_K_M"
+    },
+    {
+      "category": "operations",
+      "deps": [
+        "SQLite receipts"
+      ],
+      "hardware": {
+        "backends": [
+          "cpu"
+        ],
+        "disk_gib": 1,
+        "ram_gib": 2,
+        "vram_gib": 0
+      },
+      "hardware_source": "minimal",
+      "id": "ops.managed_scheduler",
+      "install": null,
+      "license": "GPL-3.0-only",
+      "limits": "不改系統排程；僅操作既有排程入口。",
+      "manifest": null,
+      "name": "受管排程與暫停續跑",
+      "purpose": "夜間排程、暫停、續跑與對帳，維持單一寫入者。",
+      "roles": [
+        "ops"
+      ],
+      "scenarios": [
+        "每日批次",
+        "斷線續跑",
+        "排程暫停"
+      ],
+      "source": "production/managed_scheduler.py",
+      "status": "formal",
+      "version": "2.0.2"
+    },
+    {
+      "category": "operations",
+      "deps": [
+        "SQLite receipts",
+        "FFmpeg"
+      ],
+      "hardware": {
+        "backends": [
+          "cpu"
+        ],
+        "disk_gib": 2,
+        "ram_gib": 4,
+        "vram_gib": 0
+      },
+      "hardware_source": "minimal",
+      "id": "ops.auto_producer",
+      "install": null,
+      "license": "GPL-3.0-only",
+      "limits": "作業需既有資料根與素材；不改正式資料格式。",
+      "manifest": null,
+      "name": "自動製片作業佇列",
+      "purpose": "建立與推進製片作業、收據與失敗分類。",
+      "roles": [
+        "ops"
+      ],
+      "scenarios": [
+        "一鍵產片",
+        "階段重試",
+        "失敗隔離"
+      ],
+      "source": "production/auto_producer.py",
+      "status": "formal",
+      "version": "2.0.2"
+    },
+    {
+      "category": "operations",
+      "deps": [
+        "既有服務入口"
+      ],
+      "hardware": {
+        "backends": [
+          "cpu"
+        ],
+        "disk_gib": 1,
+        "ram_gib": 2,
+        "vram_gib": 0
+      },
+      "hardware_source": "minimal",
+      "id": "ops.control_center",
+      "install": null,
+      "license": "GPL-3.0-only",
+      "limits": "讀取為主；變更動作需明確授權。",
+      "manifest": null,
+      "name": "控制中心（唯讀優先）",
+      "purpose": "讀取服務、資源、版本與日誌狀態。",
+      "roles": [
+        "ops"
+      ],
+      "scenarios": [
+        "服務狀態",
+        "資源餘量",
+        "版本核對"
+      ],
+      "source": "production/control_center.py",
+      "status": "formal",
+      "version": "2.0.2"
+    },
+    {
+      "category": "operations",
+      "deps": [
+        "ffmpeg 環境"
+      ],
+      "hardware": {
+        "backends": [
+          "cpu"
+        ],
+        "disk_gib": 1,
+        "ram_gib": 2,
+        "vram_gib": 0
+      },
+      "hardware_source": "minimal",
+      "id": "ops.disk_manager",
+      "install": null,
+      "license": "GPL-3.0-only",
+      "limits": "大型模型只保留單一實體副本；不刪未授權資料。",
+      "manifest": null,
+      "name": "磁碟空間與封存管理",
+      "purpose": "檢查空間、安全封存與還原檔案，避免模型重複佔用。",
+      "roles": [
+        "ops"
+      ],
+      "scenarios": [
+        "空間不足",
+        "封存備份",
+        "模型單副本核對"
+      ],
+      "source": "production/disk_manager.py",
+      "status": "formal",
+      "version": "2.0.2"
+    },
+    {
+      "category": "operations",
+      "deps": [
+        "SQLite receipts",
+        "production/failure_codes.py"
+      ],
+      "hardware": {
+        "backends": [
+          "cpu"
+        ],
+        "disk_gib": 1,
+        "ram_gib": 2,
+        "vram_gib": 0
+      },
+      "hardware_source": "minimal",
+      "id": "ops.issue_knowledge_base",
+      "install": null,
+      "license": "GPL-3.0-only",
+      "limits": "只處理已記錄的失敗類型；未知錯誤仍需人工。",
+      "manifest": null,
+      "name": "失敗知識庫與 L0 自癒",
+      "purpose": "把歷史失敗轉為確定性檢查與有限重試。",
+      "roles": [
+        "ops"
+      ],
+      "scenarios": [
+        "已知錯誤快速修復",
+        "重試上限控管"
+      ],
+      "source": "production/issue_knowledge_base.py",
+      "status": "formal",
+      "version": "2.0.2"
+    },
+    {
+      "category": "operations",
+      "deps": [
+        "SQLite receipts",
+        "production/comfy_workflow_studio.py"
+      ],
+      "hardware": {
+        "backends": [
+          "cpu"
+        ],
+        "disk_gib": 1,
+        "ram_gib": 2,
+        "vram_gib": 0
+      },
+      "hardware_source": "minimal",
+      "id": "ops.adaptive_router",
+      "install": null,
+      "license": "GPL-3.0-only",
+      "limits": "不自行購買或提高雲端額度；付費需既有授權。",
+      "manifest": null,
+      "name": "生成階段靜態路由與額度",
+      "purpose": "以確定性規則選本機或雲端階段，並保留額度帳。",
+      "roles": [
+        "ops"
+      ],
+      "scenarios": [
+        "階段選路",
+        "每日額度",
+        "LoRA 相容檢查"
+      ],
+      "source": "production/adaptive_router.py",
+      "status": "formal",
+      "version": "2.0.2"
+    },
+    {
+      "category": "operations",
+      "deps": [
+        "SQLite receipts"
+      ],
+      "hardware": {
+        "backends": [
+          "cpu"
+        ],
+        "disk_gib": 1,
+        "ram_gib": 2,
+        "vram_gib": 0
+      },
+      "hardware_source": "minimal",
+      "id": "ops.comfy_workflow_studio",
+      "install": null,
+      "license": "GPL-3.0-only",
+      "limits": "不相容的節點或目標會被拒絕，不強制送出。",
+      "manifest": null,
+      "name": "Comfy 工作流版本與相容性檢查",
+      "purpose": "管理工作流版本、節點相容性與成本估算。",
+      "roles": [
+        "ops"
+      ],
+      "scenarios": [
+        "工作流版本比對",
+        "雲端相容性預檢",
+        "成本估算"
+      ],
+      "source": "production/comfy_workflow_studio.py",
+      "status": "formal",
+      "version": "2.0.2"
+    },
+    {
+      "category": "operations",
+      "deps": [
+        "production/skill_contracts.json"
+      ],
+      "hardware": {
+        "backends": [
+          "cpu"
+        ],
+        "disk_gib": 1,
+        "ram_gib": 2,
+        "vram_gib": 0
+      },
+      "hardware_source": "minimal",
+      "id": "skills.story_contracts",
+      "install": null,
+      "license": "GPL-3.0-only",
+      "limits": "契約是規則資料；不替代實際驗片。",
+      "manifest": null,
+      "name": "故事與剪輯技能契約",
+      "purpose": "固定剪輯節拍、字幕與音樂等成品契約。",
+      "roles": [
+        "ops"
+      ],
+      "scenarios": [
+        "逐鏡節奏",
+        "雙語字幕長度",
+        "音樂峰值"
+      ],
+      "source": "production/skill_rules.py + production/skill_contracts.json",
+      "status": "formal",
+      "version": "2.0.2"
+    },
+    {
+      "category": "operations",
+      "deps": [
+        "FFmpeg",
+        "SQLite"
+      ],
+      "hardware": {
+        "backends": [
+          "cpu"
+        ],
+        "disk_gib": 2,
+        "ram_gib": 2,
+        "vram_gib": 0
+      },
+      "hardware_source": "minimal",
+      "id": "assemble.segment_cache",
+      "install": null,
+      "license": "GPL-3.0-only",
+      "limits": "只重用雜湊相符的片段；不猜測替代素材。",
+      "manifest": null,
+      "name": "片段快取與重用",
+      "purpose": "以雜湊重用既有片段，避免重工與重複生成。",
+      "roles": [
+        "ops"
+      ],
+      "scenarios": [
+        "重剪重用",
+        "補拍比較",
+        "收據核對"
+      ],
+      "source": "production/segment_cache.py",
+      "status": "formal",
+      "version": "2.0.2"
+    },
+    {
+      "category": "cloud",
+      "deps": [
+        "VOAI API Key（DPAPI 儲存）",
+        "點數額度"
+      ],
+      "hardware": {
+        "backends": [
+          "cloud"
+        ],
+        "disk_gib": 0,
+        "ram_gib": 0,
+        "vram_gib": 0
+      },
+      "hardware_source": "baseline",
+      "id": "cloud.voai_tts",
+      "install": null,
+      "license": "服務商條款（訂閱或按量計費）",
+      "limits": "按點數計費；每集上限 500 點；只用已授權台詞與聲線。已退役（voai）；本機配音改由 voice.voxcpm2（本機 TTS）插件取代。",
+      "manifest": null,
+      "name": "VOAI 雲端配音",
+      "purpose": "以雲端聲線補足本機無法涵蓋的語氣或音色。",
+      "roles": [
+        "voice"
+      ],
+      "scenarios": [
+        "雲端配音",
+        "本機無 GPU 時出聲",
+        "聲線試音"
+      ],
+      "source": "voai.py + production/provider_hub.py + provider_settings.py",
+      "status": "retired",
+      "version": "provider-hub v2"
+    },
+    {
+      "category": "cloud",
+      "deps": [
+        "Comfy Cloud 訂閱或點數",
+        "provider 設定"
+      ],
+      "hardware": {
+        "backends": [
+          "cloud"
+        ],
+        "disk_gib": 0,
+        "ram_gib": 0,
+        "vram_gib": 0
+      },
+      "hardware_source": "baseline",
+      "id": "cloud.comfy_cloud",
+      "install": null,
+      "license": "服務商條款（訂閱或按量計費）",
+      "limits": "不能安裝任意第三方自訂節點；需在既有檔案庫是付費授權。已退役（ComfyUI）；生成改由 npr.illustration（NPR 插畫）與 blender.npr-scene（Blender 場景）插件取代。",
+      "manifest": null,
+      "name": "Comfy Cloud 雲端生圖生影",
+      "purpose": "不需本機 GPU 的雲端生成與合作夥伴節點。",
+      "roles": [
+        "image",
+        "video"
+      ],
+      "scenarios": [
+        "無 GPU 生影",
+        "夥伴節點高階生成",
+        "本機不足時補拍"
+      ],
+      "source": "production/comfy_workflow_studio.py（prepare_cloud_submission）+ production/provider_hub.py",
+      "status": "retired",
+      "version": "cloud api v2"
+    },
+    {
+      "category": "cloud",
+      "deps": [
+        "Gemini API Key",
+        "付費確認"
+      ],
+      "hardware": {
+        "backends": [
+          "cloud"
+        ],
+        "disk_gib": 0,
+        "ram_gib": 0,
+        "vram_gib": 0
+      },
+      "hardware_source": "baseline",
+      "id": "cloud.gemini_media",
+      "install": null,
+      "license": "服務商條款（訂閱或按量計費）",
+      "limits": "按量計費；music_enabled 預設關閉；需明確付費授權。",
+      "manifest": null,
+      "name": "Gemini 雲端多模態與生圖音樂",
+      "purpose": "雲端補充文字、影像審查、生圖與背景音樂。",
+      "roles": [
+        "llm",
+        "image",
+        "vision",
+        "music"
+      ],
+      "scenarios": [
+        "雲端審片建議",
+        "雲端生圖",
+        "背景音樂"
+      ],
+      "source": "production/gemini_media_adapters.py + production/provider_hub.py",
+      "status": "optional",
+      "version": "gemini media adapters"
+    },
+    {
+      "category": "publishing",
+      "deps": [
+        "OAuth 憑證"
+      ],
+      "hardware": {
+        "backends": [
+          "cloud"
+        ],
+        "disk_gib": 0,
+        "ram_gib": 0,
+        "vram_gib": 0
+      },
+      "hardware_source": "baseline",
+      "id": "publish.youtube",
+      "install": null,
+      "license": "服務商條款（訂閱或按量計費）",
+      "limits": "預設關閉；發布屬正式授權動作，需既有核准。",
+      "manifest": null,
+      "name": "YouTube 發布",
+      "purpose": "在既有授權下上傳與排程發布成片。",
+      "roles": [
+        "publish"
+      ],
+      "scenarios": [
+        "成片發布",
+        "排程上架"
+      ],
+      "source": "production/youtube_publisher.py",
+      "status": "optional",
+      "version": "2.0.2"
+    },
+    {
+      "category": "generation",
+      "deps": [
+        "MOSS-TTS Local Transformer v1.5",
+        "MOSS Audio Tokenizer v2"
+      ],
+      "hardware": {
+        "backends": [
+          "cuda"
+        ],
+        "disk_gib": 20,
+        "ram_gib": 24,
+        "vram_gib": 12
+      },
+      "hardware_source": "baseline",
+      "id": "voice.moss_tts_local",
+      "install": {
+        "model_subdir": "MOSS-TTS-Local-Transformer-v1.5",
+        "size_gib": 20,
+        "source_ref": "https://huggingface.co/OpenMOSS-Team/MOSS-TTS-Local-Transformer-v1.5",
+        "target": "model_root"
+      },
+      "license": "上游模型授權（見 LS5.md 與 docs/asset-recovery；本機單副本）",
+      "limits": "只在既有舊片入口使用；新案以 VoxCPM2 為預設。",
+      "manifest": null,
+      "name": "本機 MOSS TTS（特定舊片流程）",
+      "purpose": "特定舊片與試音的替換聲線，非常態預設。",
+      "roles": [
+        "voice"
+      ],
+      "scenarios": [
+        "舊片續作配音",
+        "試音對照"
+      ],
+      "source": "production/last_day_tts_worker.py + production/moss_pilot.py",
+      "status": "optional",
+      "version": "MOSS-TTS-Local-Transformer-v1.5"
+    },
+    {
+      "category": "generation",
+      "deps": [
+        "MOVA-360p 權重"
+      ],
+      "hardware": {
+        "backends": [
+          "cuda"
+        ],
+        "disk_gib": 12,
+        "ram_gib": 16,
+        "vram_gib": 12
+      },
+      "hardware_source": "baseline",
+      "id": "gen.mova_motion_local",
+      "install": {
+        "model_subdir": "MOVA-360p",
+        "size_gib": 12,
+        "source_ref": "development/FILM_PIPELINE.md",
+        "target": "model_root"
+      },
+      "license": "上游模型授權（見 LS5.md 與 docs/asset-recovery；本機單副本）",
+      "limits": "Last Day 專用；日常集數不啟用。",
+      "manifest": null,
+      "name": "本機 MOVA 動態補幀（Last Day 專用）",
+      "purpose": "舊片《Last Day》系列的動態鏡頭，不在日常管線。",
+      "roles": [
+        "video"
+      ],
+      "scenarios": [
+        "舊片補拍",
+        "動態鏡頭重製"
+      ],
+      "source": "production/last_day_mova.py + ls5_paths.MODEL_ROOT",
+      "status": "optional",
+      "version": "MOVA-360p"
+    },
+    {
+      "category": "agent",
+      "deps": [
+        "已登入的 Codex CLI"
+      ],
+      "hardware": {
+        "backends": [
+          "cloud"
+        ],
+        "disk_gib": 0,
+        "ram_gib": 0,
+        "vram_gib": 0
+      },
+      "hardware_source": "baseline",
+      "id": "agent.codex_cli",
+      "install": null,
+      "license": "OpenAI 服務條款",
+      "limits": "非必要產片依賴；沿用既有訂閱額度。",
+      "manifest": null,
+      "name": "Codex CLI（開發輔助）",
+      "purpose": "開發與維護時的外部代理入口，非產片常駐依賴。",
+      "roles": [
+        "agent"
+      ],
+      "scenarios": [
+        "程式修改",
+        "自動化維護"
+      ],
+      "source": "production/provider_hub.py detect_providers",
+      "status": "optional",
+      "version": "external"
+    },
+    {
+      "category": "agent",
+      "deps": [
+        "已登入的 Claude CLI"
+      ],
+      "hardware": {
+        "backends": [
+          "cloud"
+        ],
+        "disk_gib": 0,
+        "ram_gib": 0,
+        "vram_gib": 0
+      },
+      "hardware_source": "baseline",
+      "id": "agent.claude_code",
+      "install": null,
+      "license": "Anthropic 服務條款",
+      "limits": "非必要產片依賴；不繞過限制或額度。",
+      "manifest": null,
+      "name": "Claude Code（開發輔助）",
+      "purpose": "開發與審閱時的外部代理入口。",
+      "roles": [
+        "agent"
+      ],
+      "scenarios": [
+        "程式審閱",
+        "長文創作輔助"
+      ],
+      "source": "production/provider_hub.py detect_providers",
+      "status": "optional",
+      "version": "external"
+    },
+    {
+      "category": "agent",
+      "deps": [
+        "已登入的 Gemini CLI"
+      ],
+      "hardware": {
+        "backends": [
+          "cloud"
+        ],
+        "disk_gib": 0,
+        "ram_gib": 0,
+        "vram_gib": 0
+      },
+      "hardware_source": "baseline",
+      "id": "agent.gemini_cli",
+      "install": null,
+      "license": "Google 服務條款",
+      "limits": "非必要產片依賴；不外傳私人素材。",
+      "manifest": null,
+      "name": "Gemini CLI（開發輔助）",
+      "purpose": "開發與多模態檢查的外部代理入口。",
+      "roles": [
+        "agent"
+      ],
+      "scenarios": [
+        "程式審閱",
+        "多模態輔助"
+      ],
+      "source": "production/provider_hub.py detect_providers",
+      "status": "optional",
+      "version": "external"
+    },
+    {
+      "category": "3d_animation",
+      "deps": [
+        "本機 Blender LTS"
+      ],
+      "hardware": {
+        "backends": [
+          "cpu",
+          "cuda"
+        ],
+        "disk_gib": 2,
+        "ram_gib": 8,
+        "vram_gib": 0
+      },
+      "hardware_source": "baseline",
+      "id": "anim.blender_native",
+      "install": null,
+      "license": "GPL-2.0-or-later（Blender 官方）",
+      "limits": "按鏡頭實際需要啟用；無 3D 需求時維持 2D／既有管線。",
+      "manifest": null,
+      "name": "Blender 原生 3D 與動畫（按需選用）",
+      "purpose": "依鏡頭實際需要進行建模、拓撲、預演、程序化動畫與混合渲染；不強制所有鏡頭使用 3D。",
+      "roles": [
+        "3d",
+        "animation"
+      ],
+      "scenarios": [
+        "角色與場景空間一致性",
+        "鏡頭預演與幾何控制",
+        "既有機制復用"
+      ],
+      "source": "production/animation_cli.py + Blender CLI",
+      "status": "optional",
+      "version": "external"
+    },
+    {
+      "category": "research",
+      "deps": [
+        "moss_pilot runtime",
+        "MOSS 權重"
+      ],
+      "hardware": {
+        "backends": [
+          "cuda"
+        ],
+        "disk_gib": 20,
+        "ram_gib": 24,
+        "vram_gib": 12
+      },
+      "hardware_source": "baseline",
+      "id": "research.moss_pilot",
+      "install": null,
+      "license": "上游模型授權（見 LS5.md 與 docs/asset-recovery；本機單副本）",
+      "limits": "僅試作；不得宣稱可用於正式交付。",
+      "manifest": null,
+      "name": "MOSS 靜幀試作",
+      "purpose": "研究用的本機圖像編輯試作，未進日常管線。",
+      "roles": [
+        "image"
+      ],
+      "scenarios": [
+        "離線試作",
+        "風格對照"
+      ],
+      "source": "production/moss_pilot.py",
+      "status": "experimental",
+      "version": "pilot"
+    },
+    {
+      "category": "research",
+      "deps": [
+        "ComfyUI",
+        "H3 權重"
+      ],
+      "hardware": {
+        "backends": [
+          "cuda"
+        ],
+        "disk_gib": 45,
+        "ram_gib": 32,
+        "vram_gib": 12
+      },
+      "hardware_source": "baseline",
+      "id": "research.ref2va_pilot",
+      "install": null,
+      "license": "上游模型授權（見 LS5.md 與 docs/asset-recovery；本機單副本）",
+      "limits": "研究用；未經正式驗收。",
+      "manifest": null,
+      "name": "Ref2VA 參考生影試作",
+      "purpose": "多參考圖生影的研究入口，尚未成為正式步驟。",
+      "roles": [
+        "video"
+      ],
+      "scenarios": [
+        "研究試跑",
+        "參考條件比較"
+      ],
+      "source": "production/ref2va_pilot.py",
+      "status": "experimental",
+      "version": "pilot"
+    },
+    {
+      "category": "research",
+      "deps": [
+        "LTX 2.5 權重（授權受限）"
+      ],
+      "hardware": {
+        "backends": [
+          "cuda"
+        ],
+        "disk_gib": 40,
+        "ram_gib": 32,
+        "vram_gib": 12
+      },
+      "hardware_source": "baseline",
+      "id": "research.ltx_refine",
+      "install": null,
+      "license": "上游模型授權（見 LS5.md 與 docs/asset-recovery；本機單副本）",
+      "limits": "權重匿名取得受限；只做預檢，未接正式入口。",
+      "manifest": null,
+      "name": "LTX 細節二採預檢",
+      "purpose": "材質細節不足時的二採研究預檢。",
+      "roles": [
+        "video"
+      ],
+      "scenarios": [
+        "材質細節檢視",
+        "二採規劃"
+      ],
+      "source": "production/ltx_refine_preflight.py",
+      "status": "experimental",
+      "version": "LTX 2.5"
+    },
+    {
+      "category": "research",
+      "deps": [
+        "SDXL 權重",
+        "深度模型"
+      ],
+      "hardware": {
+        "backends": [
+          "cuda"
+        ],
+        "disk_gib": 8,
+        "ram_gib": 16,
+        "vram_gib": 8
+      },
+      "hardware_source": "baseline",
+      "id": "research.sdxl_depth",
+      "install": null,
+      "license": "上游模型授權（見 LS5.md 與 docs/asset-recovery；本機單副本）",
+      "limits": "研究用；未接正式入口。",
+      "manifest": null,
+      "name": "SDXL 深度條件預檢",
+      "purpose": "以深度條件固定構圖的研究預檢。",
+      "roles": [
+        "image"
+      ],
+      "scenarios": [
+        "構圖對照",
+        "研究驗證"
+      ],
+      "source": "production/sdxl_depth_preflight.py",
+      "status": "experimental",
+      "version": "preflight"
+    },
+    {
+      "category": "cloud",
+      "deps": [
+        "provider_settings 佔位"
+      ],
+      "hardware": {
+        "backends": [
+          "cloud"
+        ],
+        "disk_gib": 0,
+        "ram_gib": 0,
+        "vram_gib": 0
+      },
+      "hardware_source": "baseline",
+      "id": "cloud.runcomfy",
+      "install": null,
+      "license": "服務商條款（訂閱或按量計費）",
+      "limits": "只有金鑰欄位；無呼叫路徑，不得視為已支援。",
+      "manifest": null,
+      "name": "RunComfy 供應商設定",
+      "purpose": "provider 設定中的欄位，尚無正式 adapter。",
+      "roles": [
+        "video"
+      ],
+      "scenarios": [
+        "待評估"
+      ],
+      "source": "provider_settings.py（PROVIDERS 佔位）",
+      "status": "not_integrated",
+      "version": "n/a"
+    },
+    {
+      "category": "cloud",
+      "deps": [
+        "provider_settings 金鑰欄位"
+      ],
+      "hardware": {
+        "backends": [
+          "cloud"
+        ],
+        "disk_gib": 0,
+        "ram_gib": 0,
+        "vram_gib": 0
+      },
+      "hardware_source": "baseline",
+      "id": "cloud.openai_api",
+      "install": null,
+      "license": "OpenAI 服務條款",
+      "limits": "tier_3_allow_paid_apis=False；不得擅自啟用付費 API。",
+      "manifest": null,
+      "name": "OpenAI API 金鑰儲存",
+      "purpose": "provider 設定中的金鑰儲存，產片管線未接入。",
+      "roles": [
+        "llm"
+      ],
+      "scenarios": [
+        "待評估"
+      ],
+      "source": "provider_settings.py（openai 金鑰欄位）",
+      "status": "not_integrated",
+      "version": "n/a"
+    },
+    {
+      "category": "research",
+      "deps": [
+        "FlashVSR 權重",
+        "隔離 worktree 實作"
+      ],
+      "hardware": {
+        "backends": [
+          "cuda"
+        ],
+        "disk_gib": 12,
+        "ram_gib": 16,
+        "vram_gib": 12
+      },
+      "hardware_source": "baseline",
+      "id": "research.flashvsr_plus",
+      "install": null,
+      "license": "上游模型授權（見 LS5.md 與 docs/asset-recovery；本機單副本）",
+      "limits": "隔離候選；不得標為正式或據此下載更多權重。",
+      "manifest": null,
+      "name": "FlashVSR 升頻模型（隔離）",
+      "purpose": "已下載的升頻權重，只在隔離分支出現，正式樹無入口。",
+      "roles": [
+        "video"
+      ],
+      "scenarios": [
+        "待評估"
+      ],
+      "source": "模型目錄（FlashVSR-v1.1／FlashVSR_Plus）與隔離 worktree",
+      "status": "not_integrated",
+      "version": "v1.1"
+    },
+    {
+      "category": "research",
+      "deps": [
+        "SeedVR2 權重"
+      ],
+      "hardware": {
+        "backends": [
+          "cuda"
+        ],
+        "disk_gib": 12,
+        "ram_gib": 16,
+        "vram_gib": 12
+      },
+      "hardware_source": "baseline",
+      "id": "research.seedvr2_upscale",
+      "install": null,
+      "license": "上游模型授權（見 LS5.md 與 docs/asset-recovery；本機單副本）",
+      "limits": "只做比較；無正式入口。",
+      "manifest": null,
+      "name": "SeedVR2 升頻比較",
+      "purpose": "既有比較預檢，尚未接正式升頻步驟。",
+      "roles": [
+        "video"
+      ],
+      "scenarios": [
+        "待評估"
+      ],
+      "source": "production/seedvr2_compare.py",
+      "status": "not_integrated",
+      "version": "compare"
+    },
+    {
+      "category": "candidate",
+      "deps": [
+        "production/capability_catalog.py"
+      ],
+      "hardware": {
+        "backends": [
+          "cpu"
+        ],
+        "disk_gib": 0,
+        "ram_gib": 0,
+        "vram_gib": 0
+      },
+      "hardware_source": "baseline",
+      "id": "candidate.interactive_onboarding",
+      "install": null,
+      "license": "GPL-3.0-only",
+      "limits": "隔離候選；不得標為正式；待 Home 整合。",
+      "manifest": null,
+      "name": "首次啟動與三深度教學（W10 候選）",
+      "purpose": "隔離候選的引導流程，尚未進入正式樹。",
+      "roles": [
+        "onboarding"
+      ],
+      "scenarios": [
+        "首次啟動引導"
+      ],
+      "source": "內部候選規格（首次啟動與教學）",
+      "status": "not_integrated",
+      "version": "candidate"
+    },
+    {
+      "category": "candidate",
+      "deps": [
+        "production/capability_catalog.py"
+      ],
+      "hardware": {
+        "backends": [
+          "cpu"
+        ],
+        "disk_gib": 0,
+        "ram_gib": 0,
+        "vram_gib": 0
+      },
+      "hardware_source": "baseline",
+      "id": "candidate.tech_wiki",
+      "install": null,
+      "license": "GPL-3.0-only",
+      "limits": "隔離候選；不得另建重複清冊。",
+      "manifest": null,
+      "name": "可搜尋技術百科（W13 候選）",
+      "purpose": "以本清冊為唯一資料來源的搜尋介面，尚未進入正式樹。",
+      "roles": [
+        "wiki"
+      ],
+      "scenarios": [
+        "能力查詢",
+        "硬體需求查詢"
+      ],
+      "source": "內部候選規格（技術百科）",
+      "status": "not_integrated",
+      "version": "candidate"
+    },
+    {
+      "category": "candidate",
+      "deps": [
+        "ComfyUI",
+        "TRELLIS.2 GGUF 權重"
+      ],
+      "hardware": {
+        "backends": [
+          "cuda"
+        ],
+        "disk_gib": 16,
+        "ram_gib": 16,
+        "vram_gib": 12
+      },
+      "hardware_source": "baseline",
+      "id": "candidate.trellis2_gguf",
+      "install": null,
+      "license": "上游第三方授權（以 microsoft/TRELLIS.2 與 Aero-Ex/ComfyUI-Trellis2-GGUF 為準）",
+      "limits": "非強制安裝清單；僅按實片需求與 12GB VRAM 相容性擇優啟用，不得標為正式。",
+      "manifest": null,
+      "name": "TRELLIS.2 GGUF（本機 3D 資產候選）",
+      "purpose": "實際產片需要高品質 3D 資產且現役能力不足時按需評估與部署。",
+      "roles": [
+        "3d"
+      ],
+      "scenarios": [
+        "高品質 3D 道具／場景資產生成"
+      ],
+      "source": "https://github.com/microsoft/TRELLIS.2 + https://github.com/Aero-Ex/ComfyUI-Trellis2-GGUF",
+      "status": "not_integrated",
+      "version": "candidate"
+    },
+    {
+      "category": "candidate",
+      "deps": [
+        "ComfyUI",
+        "Hunyuan3D 2.1 權重"
+      ],
+      "hardware": {
+        "backends": [
+          "cuda"
+        ],
+        "disk_gib": 16,
+        "ram_gib": 16,
+        "vram_gib": 12
+      },
+      "hardware_source": "baseline",
+      "id": "candidate.hunyuan3d_2_1",
+      "install": null,
+      "license": "上游第三方授權（以 Tencent-Hunyuan/Hunyuan3D-2.1 與 visualbruno/ComfyUI-Hunyuan3d-2-1 為準）",
+      "limits": "非強制安裝清單；不得標為正式或自動下載。",
+      "manifest": null,
+      "name": "Hunyuan3D 2.1（幾何與 PBR 材質候選）",
+      "purpose": "需高品質幾何與 PBR 材質時按需評估的本機 3D 候選。",
+      "roles": [
+        "3d"
+      ],
+      "scenarios": [
+        "PBR 材質與幾何生成"
+      ],
+      "source": "https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1 + https://github.com/visualbruno/ComfyUI-Hunyuan3d-2-1",
+      "status": "not_integrated",
+      "version": "candidate"
+    },
+    {
+      "category": "candidate",
+      "deps": [
+        "ComfyUI",
+        "Pixal3D GGUF 權重"
+      ],
+      "hardware": {
+        "backends": [
+          "cuda"
+        ],
+        "disk_gib": 12,
+        "ram_gib": 16,
+        "vram_gib": 12
+      },
+      "hardware_source": "baseline",
+      "id": "candidate.pixal3d_gguf",
+      "install": null,
+      "license": "上游第三方授權（以 pixelartistry/PixelArtistry-Trellis2-GGUF 為準）",
+      "limits": "非強制安裝清單；不得標為正式或自動下載。",
+      "manifest": null,
+      "name": "Pixal3D GGUF（參考圖一致性 3D 候選）",
+      "purpose": "強調參考圖一致性之 3D 資產生成候選。",
+      "roles": [
+        "3d"
+      ],
+      "scenarios": [
+        "參考圖轉一致性 3D 資產"
+      ],
+      "source": "https://github.com/pixelartistry/PixelArtistry-Trellis2-GGUF",
+      "status": "not_integrated",
+      "version": "candidate"
+    },
+    {
+      "category": "candidate",
+      "deps": [
+        "Python",
+        "UniRig 權重"
+      ],
+      "hardware": {
+        "backends": [
+          "cuda"
+        ],
+        "disk_gib": 10,
+        "ram_gib": 16,
+        "vram_gib": 12
+      },
+      "hardware_source": "baseline",
+      "id": "candidate.unirig",
+      "install": null,
+      "license": "上游第三方授權（以 VAST-AI-Research/UniRig 為準）",
+      "limits": "非強制安裝清單；僅於實際需要角色綁定時按需部署。",
+      "manifest": null,
+      "name": "UniRig（自動骨架與蒙皮候選）",
+      "purpose": "3D 角色自動綁定骨架與蒙皮的按需候選。",
+      "roles": [
+        "3d",
+        "animation"
+      ],
+      "scenarios": [
+        "角色骨架綁定與動作復用"
+      ],
+      "source": "https://github.com/VAST-AI-Research/UniRig",
+      "status": "not_integrated",
+      "version": "candidate"
+    },
+    {
+      "category": "candidate",
+      "deps": [
+        "PyTorch",
+        "mmgp"
+      ],
+      "hardware": {
+        "backends": [
+          "cuda"
+        ],
+        "disk_gib": 1,
+        "ram_gib": 16,
+        "vram_gib": 8
+      },
+      "hardware_source": "baseline",
+      "id": "candidate.mmgp",
+      "install": null,
+      "license": "上游第三方授權（以 deepbeepmeep/mmgp 為準）",
+      "limits": "非強制安裝清單；已有原生 VRAM 管理足夠時不引入。",
+      "manifest": null,
+      "name": "mmgp（低顯示記憶體最佳化候選）",
+      "purpose": "低 VRAM 環境執行重型 3D／擴散模型時的記憶體管理候選。",
+      "roles": [
+        "3d",
+        "ops"
+      ],
+      "scenarios": [
+        "12GB 以下 VRAM 最佳化"
+      ],
+      "source": "https://github.com/deepbeepmeep/mmgp",
+      "status": "not_integrated",
+      "version": "candidate"
+    },
+    {
+      "category": "cloud",
+      "deps": [
+        "既有雲端授權與金鑰"
+      ],
+      "hardware": {
+        "backends": [
+          "cloud"
+        ],
+        "disk_gib": 0,
+        "ram_gib": 0,
+        "vram_gib": 0
+      },
+      "hardware_source": "baseline",
+      "id": "cloud.hy3d_3_6",
+      "install": null,
+      "license": "服務商條款（訂閱或按量計費）",
+      "limits": "預設停用；不新增訂閱，未授權禁止呼叫。",
+      "manifest": null,
+      "name": "Hy3D 3.6 雲端 3D API（預設停用）",
+      "purpose": "保留雲端 3D API 接口與既有授權／計費路由，供純雲端或混合模式按需啟用。",
+      "roles": [
+        "3d"
+      ],
+      "scenarios": [
+        "免本機重型下載之雲端 3D 資產"
+      ],
+      "source": "https://cloud.tencent.com/document/product/1823",
+      "status": "not_integrated",
+      "version": "n/a"
+    },
+    {
+      "category": "retired",
+      "deps": [
+        "舊收據資料"
+      ],
+      "hardware": {
+        "backends": [
+          "cpu"
+        ],
+        "disk_gib": 0,
+        "ram_gib": 0,
+        "vram_gib": 0
+      },
+      "hardware_source": "baseline",
+      "id": "retired.browser_export",
+      "install": null,
+      "license": "GPL-3.0-only",
+      "limits": "已退役；不得重開或重用。",
+      "manifest": null,
+      "name": "瀏覽器匯出（已退役）",
+      "purpose": "只讀取舊片瀏覽器匯出的原收據。",
+      "roles": [
+        "ops"
+      ],
+      "scenarios": [
+        "舊收據核對"
+      ],
+      "source": "episode_exports.py 模組說明",
+      "status": "retired",
+      "version": "retired"
+    },
+    {
+      "category": "retired",
+      "deps": [
+        "舊收據資料"
+      ],
+      "hardware": {
+        "backends": [
+          "cpu"
+        ],
+        "disk_gib": 0,
+        "ram_gib": 0,
+        "vram_gib": 0
+      },
+      "hardware_source": "baseline",
+      "id": "retired.mova_load_probe",
+      "install": null,
+      "license": "GPL-3.0-only",
+      "limits": "已退役；不得作為新流程入口。",
+      "manifest": null,
+      "name": "MOVA 載入探針（已退役）",
+      "purpose": "只讀取已退役的本機 MOVA 載入探針收據。",
+      "roles": [
+        "ops"
+      ],
+      "scenarios": [
+        "舊收據核對"
+      ],
+      "source": "production/mova_probe.py 模組說明",
+      "status": "retired",
+      "version": "retired"
+    },
+    {
+      "category": "constraint",
+      "deps": [
+        "production/comfy_workflow_studio.py"
+      ],
+      "hardware": {
+        "backends": [
+          "cloud"
+        ],
+        "disk_gib": 0,
+        "ram_gib": 0,
+        "vram_gib": 0
+      },
+      "hardware_source": "baseline",
+      "id": "constraint.custom_nodes_on_cloud",
+      "install": null,
+      "license": "GPL-3.0-only",
+      "limits": "此組合不相容；工作流需改用雲端支援或夥伴節點。",
+      "manifest": null,
+      "name": "自訂節點在 Comfy Cloud（不相容）",
+      "purpose": "記錄本機自訂節點無法安裝到 Comfy Cloud 的硬限制。",
+      "roles": [
+        "constraint"
+      ],
+      "scenarios": [
+        "雲端相容性預檢"
+      ],
+      "source": "production/comfy_workflow_studio.py check_compatibility",
+      "status": "incompatible",
+      "version": "2.0.2"
+    },
+    {
+      "category": "constraint",
+      "deps": [
+        "production/comfy_workflow_studio.py"
+      ],
+      "hardware": {
+        "backends": [
+          "cuda"
+        ],
+        "disk_gib": 0,
+        "ram_gib": 0,
+        "vram_gib": 0
+      },
+      "hardware_source": "baseline",
+      "id": "constraint.partner_nodes_local",
+      "install": null,
+      "license": "GPL-3.0-only",
+      "limits": "此組合不相容；夥伴節點需送出到 Comfy Cloud 並取得付費授權。",
+      "manifest": null,
+      "name": "夥伴節點在本機（不相容）",
+      "purpose": "記錄 Comfy Cloud 夥伴節點只能在雲端執行的限制。",
+      "roles": [
+        "constraint"
+      ],
+      "scenarios": [
+        "本機相容性預檢"
+      ],
+      "source": "production/comfy_workflow_studio.py check_compatibility",
+      "status": "incompatible",
+      "version": "2.0.2"
+    }
+  ],
+  "counts": {
+    "experimental": 4,
+    "formal": 12,
+    "incompatible": 2,
+    "not_integrated": 12,
+    "optional": 8,
+    "retired": 8
+  },
+  "generated_from": "production/capability_catalog.py",
+  "repo_version": "2.0.2",
+  "schema": "ls5-capability-catalog-v1"
+}

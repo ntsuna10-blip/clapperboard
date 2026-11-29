@@ -1,0 +1,101 @@
+# 拍板 Clapperboard
+
+拍板（Clapperboard）是 Windows 上的本機短劇製作工作室，以 SQLite 保存製作任務、原操作 ID 與交付收據，讓同一項製作可由工作室介面、CLI 或 MCP 接續查詢。後端只綁定 loopback，預設不連外。
+
+本 repository 是 **Clapperboard 2.1.0 的公開原始碼**（來源 commit f26367d），採 GNU GPL-3.0-only，著作權人為林宏達。可直接安裝的自含可攜發行包（內附 CPython、固定版本 wheels、FFmpeg 子集與 npr.illustration 1.2.0 能力插件）在 GitHub Releases 提供，不包含在此 git tree 中。
+
+## 這是什麼
+
+- Windows 本機短劇製作工作區：任務佇列、原操作 ID、交付收據、成片庫、資源與服務狀態、每日目標。
+- 十語介面（zh-Hant-TW、en、zh-Hans、ja、ko、id、pt-BR、de、ru、fr），離線可完成首次啟動與基本追蹤。
+- 插件中心：安裝、啟用、更新、回滾與移除本機插件；插件宿主在獨立行程以一次 JSON 收送執行。
+- 安全控制：階段邊界的暫停／取消、鎖定產物不中斷整批、creative card 綁定與 A/B 證據。
+- 可選的本機、雲端或混合模式；模型、ComfyUI、llama.cpp 與外部服務由使用者自行安裝與授權。
+- 公開原始碼包含應用程式碼、測試、i18n 工具、發行工具鏈紀錄與開發紀錄。開發紀錄見 [docs/development-archive/README.md](docs/development-archive/README.md)。
+
+## 這不是什麼
+
+- 不是模型、LoRA、聲線、字型、影片、音樂、素材或頻道資料的散布。repository 不含權重、媒體與私人製作產物。
+- 不是私人產線、私有故事正典、鎖定對白表或內部工作紀錄的公開；這些內容不在此 repository，也不在發行包。
+- 不是 SaaS 或遠端服務。應用程式後端只綁 loopback；對外生成與發布依各外部服務的授權與費用條款。
+- 不是可完全離線生成影片的工具。基本工作室與追蹤可用；生成與發布需要使用者自備的模型、引擎與服務。
+
+## 安裝（可攜發行 ZIP）
+
+需求：Windows 10/11 x64、本機瀏覽器。安裝不需要系統管理員權限、不需要預先安裝 Python，安裝時也不需要網路。
+
+1. 從 [GitHub Releases](https://github.com/ntsuna10-blip/clapperboard/releases) 下載對應版本的 clapperboard-2.1.0-<build-id>.zip 與 .sha256。
+2. 在同一個 PowerShell 視窗核對 SHA-256（Windows 內建）：
+    Get-FileHash .\clapperboard-2.1.0-<build-id>.zip -Algorithm SHA256
+    Get-Content .\clapperboard-2.1.0-<build-id>.zip.sha256
+3. 解壓縮到任意目錄，執行 Install.cmd。預設安裝根為 %LOCALAPPDATA%\Clapperboard；可傳入其他路徑。
+4. 從安裝根執行 Start.cmd，瀏覽器會開啟 loopback 位址；關閉該次後端即可停止。
+5. 移除程式使用 Uninstall.cmd；資料預設保留，--purge 才刪除資料。
+
+升級與回滾使用 update.cmd；資料目錄不會被更新或回滾覆寫。環境變數 LS5_ROOT、LS5_DATA_DIR、LS5_RUNTIME_DIR、LS5_MODEL_DIR、LS5_STUDIO_PORT、LS5_NO_BROWSER 為選用覆寫。
+
+發行 ZIP 另含可選的 **npr.illustration 1.2.0 能力插件**，以執行期資料安裝於安裝根的 data/plugins（非應用程式原始碼，依插件自身 manifest 的 GPL-3.0-only 授權與作者標示）。此 repository 只包含插件宿主、registry、dependency planning、dispatch、recommendation 與 capability catalog，不含插件本體。
+
+## 從原始碼執行（開發者）
+
+需求：Windows x64、64 位元 CPython 3.14、Git。在 repository 根目錄：
+
+    py -3.14 -X utf8 -m venv .venv
+    .\.venv\Scripts\python.exe -X utf8 -m pip install -r requirements-dev.txt
+    .\.venv\Scripts\python.exe -X utf8 -B -m unittest discover -s tests -p "test_*.py"
+
+- 套件鎖定版本見 [requirements-lock.txt](requirements-lock.txt)，開發用依賴見 [requirements-dev.txt](requirements-dev.txt)。
+- 十語目錄驗證：.\.venv\Scripts\python.exe -X utf8 tools/i18n/extract.py --check 與 tools/i18n/check.py。
+- 開發紀錄與其驗證工具：python tools/check_development_archive.py（需要 git 歷史；公開匯出 repo 會把內部 commit 標記為來源註記）。
+- 前端 API 契約盤點見 [docs/FRONTEND-API-CONTRACT.md](docs/FRONTEND-API-CONTRACT.md)；發行工具鏈紀錄與限制見 [tools/release/README.md](tools/release/README.md)。
+
+## 驗證狀態（截至 2026-11-30，誠實列出）
+
+已驗證：
+- 最終候選 2.1.0-release-20261201f（來源 f26367d，隱私清理後重建）：ZIP SHA-256 3ccccefe3f028764975247724beecc6b1b18bffe2dd313fcfe77a63ddf31a7ec、114,310,641 bytes、2094 members；排除掃描 0 hits、隔離安裝 smoke 17/17。candidate e（20261201e）含私有頻道標籤，已作廢，不得發布。
+
+- 最終候選 2.1.0-release-20261201f 的隔離安裝 smoke 17/17（/api/about、/api/plugins 列出 npr.illustration 1.2.0、十語目錄 1475 keys、移除保留資料、無安裝根與資料目錄外寫入）。
+- 十語 UI 目錄完整（1475 keys，status complete、placeholder parity、private identifier removal 皆通過）。
+- 確定性核心與安全控制已在本機驗證：統一交付判定（ls5-delivery-verdict/1）、BT.709 交付色彩、持久順序不變量、階段邊界暫停／取消、鎖定產物非致命、creative card 綁定。
+- dev-env 100 輪 Studio UI smoke 驗收框架已建立，最終候選的 100 輪執行仍在進行中；目前可引用的快照為 candidate c 的 35 輪部分執行（PASS 24／FAIL 11／未執行 65，FAIL 多為 harness 斷言問題，已在後續修正）。此為 dev-env，不是乾淨 Windows 驗收，也不宣稱 100/100 通過。
+
+尚未驗證（不得視為通過）：
+
+- 乾淨 Windows 驗收：Windows Sandbox 與標準使用者（非管理員、無預裝 Python）尚未執行；需要管理員準備環境。上述 100 輪 smoke 只在 dev-env（非乾淨 Windows）執行。
+- 雲端 E2E：OpenAI 呼叫因本機儲存的 API 金鑰無效而以 HTTP 401 失敗（未產生費用）；需有效且授權的新金鑰，未驗證。
+- CREATIVE／AUTONOMY：創作文本生成無可授權的生產模型來源（OpenAI 金鑰無效、Gemini 未設定、本機文字模型皆屬退役的 llama.cpp 路徑且禁入生產）；目前 BLOCKED，需使用者提供有效授權金鑰／模型來源。
+- GPU 產線：ComfyUI 端到端生成、模型/LoRA 下載與續傳、休眠喚醒續接、長時排程母帶，均須實體 GPU 機器。
+- 安裝路徑邊界：CJK、空白、超長路徑、非 D 槽、磁碟不足、嚴格斷網尚未驗收。
+- Authenticode 簽章與 SmartScreen 行為未處理；Windows 會顯示未簽章警告。
+
+## 授權、署名與第三方
+
+Copyright © 2026 林宏達。原創程式碼依 GNU General Public License version 3 only（GPL-3.0-only）授權，全文見 [LICENSE](LICENSE)；權利與歷史授權見 [COPYRIGHT](COPYRIGHT) 與 [NOTICE](NOTICE)。第三方元件、上游來源與授權見 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)、[THIRD_PARTY_LICENSES.json](THIRD_PARTY_LICENSES.json) 與 [LICENSES/](LICENSES/)。發行包內附二進位元件的對應源碼與書面要約見 [SOURCE-OFFER.md](SOURCE-OFFER.md)。
+
+v2.0.2 以前的版本曾以 MIT 授權發布；該授權不因後續 GPL-3.0-only 而撤回，原文保留於 LICENSES/LS5-through-v2.0.2-MIT.txt。
+
+創作內容（故事、角色、劇本、配音、影片、音樂、LoRA、頻道識別）不在此授權範圍。產品與內容名稱屬其權利人；GPL 不授予商標權。
+
+## 參與與安全
+
+[參與指南](CONTRIBUTING.md) · [安全政策](SECURITY.md) · [貢獻紀錄](CONTRIBUTORS.md) · [署名與聯絡](ATTRIBUTION.md) · [軟體引用](CITATION.cff) · [變更紀錄](CHANGELOG.md)
+
+## English (short)
+
+Clapperboard (拍板) is a local-first Windows studio for short-drama production. It stores jobs, original operation IDs and delivery receipts in SQLite so the web UI, CLI and MCP can resume the same work. The backend binds loopback only.
+
+This repository is the public source of Clapperboard 2.1.0 (source commit f26367d), licensed GNU GPL-3.0-only, copyright © 2026 林宏達. The self-contained portable package (bundled CPython, pinned wheels, FFmpeg subset and the optional npr.illustration 1.2.0 capability plugin) is distributed as a GitHub Release asset, not inside this git tree. It is not a distribution of models, media, private story canon or channel data.
+
+Status: REPLACED-OLD ; ZIP SHA-256 6d223f63..., 114,311,187 bytes) passed the package exclusion scan and the 17/17 isolated install smoke. Acceptance scope is a **dev-env Studio UI smoke (not clean Windows)**; clean-Windows/Sandbox acceptance is not verified. Cloud E2E is not verified (the stored OpenAI key returned HTTP 401). CREATIVE/AUTONOMY generation is blocked pending a valid authorized creative model source. GPU generation and model downloads require a physical GPU machine and are not part of this build.
+
+Install: download the release ZIP and .sha256 from GitHub Releases, verify the hash with Get-FileHash, extract, run Install.cmd, then Start.cmd. No administrator rights, system Python or network access are required for installation.
+
+License and attribution: see [LICENSE](LICENSE), [COPYRIGHT](COPYRIGHT), [NOTICE](NOTICE), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [SOURCE-OFFER.md](SOURCE-OFFER.md). Development history: [docs/development-archive/README.md](docs/development-archive/README.md).
+
+## Repository layout
+
+- 應用程式碼在 repository 根目錄（studio.py、server.py、production/、web/），對應發行包的 app tree。
+- tests/：公開測試套件（略過依賴私有素材、私有產線、內部驗收工具或外部插件套件的個案，見 tests/README.md）。
+- tools/i18n/：十語目錄抽取、檢查與文件檢查；tools/release/：發行工具鏈紀錄；tools/check_development_archive.py：開發紀錄驗證。
+- docs/：發行與開發文件；docs/development-archive/ 是 GitHub 專用開發紀錄，不進入發行包。
+- integrations/：改作自第三方的整合原始碼（保留其授權與署名）。

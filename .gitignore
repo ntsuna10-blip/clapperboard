@@ -1,0 +1,61 @@
+# 開發環境與快取
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.playwright-mcp/
+.playwright-cli/
+node_modules/
+
+# 執行期資料、日誌與本機狀態
+data/
+logs/
+*.log
+receipts.sqlite3
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+.env
+.env.*
+.local/
+.worktrees/
+.dsh/
+
+# 外部工具、runtime 與模型
+.runtime/
+.tools/
+models/
+*.safetensors
+*.gguf
+*.ggml
+*.ckpt
+*.pt
+*.pth
+*.onnx
+*.bin
+*.h5
+*.keras
+*.tflite
+*.pkl
+*.npz
+*.npy
+
+# 媒體、備份與封裝
+*.mp4
+*.mov
+*.mkv
+*.wav
+*.mp3
+*.flac
+*.zip
+*.7z
+*.tar
+*.gz
+*.rar
+backups/
+
+# 本機設定
+*.lnk
+.DS_Store
+Thumbs.db

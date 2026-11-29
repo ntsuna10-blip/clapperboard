@@ -1,0 +1,48 @@
+{
+  "schema": "ls5-skill-contracts-v1",
+  "hardware_profile": {
+    "os": "Windows 11 Pro",
+    "gpu": "NVIDIA GeForce RTX 5070 (12GB VRAM)",
+    "ram_gb": 64,
+    "serial_gpu_lock": true
+  },
+  "video_profile": {
+    "keyframe_model": "flux3-1440x2560",
+    "keyframe_port": 18727,
+    "keyframe_size": [1440, 2560],
+    "video_model": "fasth3-omniref-8step-native",
+    "video_port": 18728,
+    "clip_size": [576, 1024],
+    "delivery_size": [1080, 1920],
+    "fps": 24,
+    "base_shot_frames": 90,
+    "frame_quantum": 6
+  },
+  "audio_profile": {
+    "tts_engine": "VoxCPM2",
+    "sample_rate": 48000,
+    "channels": 1,
+    "bgm_volume_db": -10,
+    "loudnorm_target_lufs": -14,
+    "exact_samples_per_frame": 2000,
+    "voice_policy": "retime_shot_keep_wav_no_asr_block"
+  },
+  "subtitle_profile": {
+    "zh_max_chars": 12,
+    "zh_max_lines": 1,
+    "en_max_lines": 1,
+    "position": "bottom",
+    "format": "ass_bilingual"
+  },
+  "retry_policy": {
+    "max_stage_retries": 2,
+    "reuse_completed_artifacts": true,
+    "failure_isolation": true
+  },
+  "ai_tier_policy": {
+    "tier_1": "deterministic_python_ffmpeg_sqlite",
+    "tier_2": "voxcpm2_local_tts",
+    "tier_3_allow_paid_apis": false,
+    "tier_4_coding_agent_required_for_daily_prod": false
+  }
+}

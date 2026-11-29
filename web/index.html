@@ -1,0 +1,977 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>拍板</title>
+  <link rel="stylesheet" href="/studio.css">
+  <link rel="stylesheet" href="/desktop.css">
+  <script type="module" src="/studio.js"></script>
+  <script type="module" src="/episode.js"></script>
+  <script type="module" src="/desktop.js"></script>
+  <link rel="stylesheet" href="/onboarding.css">
+  <script type="module" src="/onboarding.js"></script>
+  <script type="module" src="/queue-status.js"></script>
+  <script type="module" src="/preflight.js"></script>
+  <script type="module" src="/control-center.js"></script>
+  <script type="module" src="/plugins.js"></script>
+  <script type="module" src="/auto-production.js"></script>
+  <script type="module" src="/provider-hub.js"></script>
+  <script type="module" src="/encyclopedia.js"></script>
+  <link rel="stylesheet" href="/home.css">
+  <script type="module" src="/home.js"></script>
+  <script type="module" src="/locales/ui.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <a class="brand" href="/" aria-label="拍板首頁"><span class="brandmark" aria-hidden="true">✣</span>拍板</a>
+    <nav class="masthead-nav" aria-label="主導覽">
+      <a id="desktop-open-workspace" href="#workspace-title" aria-current="page"><span class="dock-icon" aria-hidden="true">▤</span>單鏡工作室</a>
+      <details class="ribbon-group ribbon-only" open>
+        <summary>素材</summary>
+        <div class="ribbon-commands" role="group" aria-label="素材">
+          <span class="ribbon-label" aria-hidden="true">素材</span>
+          <a id="ribbon-reference" href="#reference">參考圖</a>
+        </div>
+      </details>
+      <details class="ribbon-group" open>
+        <summary>生成</summary>
+        <div class="ribbon-commands" role="group" aria-label="生成">
+          <span class="ribbon-label" aria-hidden="true">生成</span>
+          <button id="open-plan" type="button"><span class="dock-icon" aria-hidden="true">≡</span>編排預覽</button>
+          <button id="open-workflow" type="button"><span class="dock-icon" aria-hidden="true">✣</span>拼圖流程</button>
+        </div>
+      </details>
+      <details class="ribbon-group" open>
+        <summary>審片</summary>
+        <div class="ribbon-commands" role="group" aria-label="審片">
+          <span class="ribbon-label" aria-hidden="true">審片</span>
+          <button id="open-episode" type="button" disabled><span class="dock-icon" aria-hidden="true">▸</span>首集分鏡</button>
+        </div>
+      </details>
+      <details class="ribbon-group ribbon-only" open>
+        <summary>交付</summary>
+        <div class="ribbon-commands" role="group" aria-label="交付">
+          <span class="ribbon-label" aria-hidden="true">交付</span>
+          <button id="ribbon-delivery" type="button" disabled>首集手機交付</button>
+        </div>
+      </details>
+      <button id="open-services" type="button"><span class="dock-icon" aria-hidden="true">⚙</span>服務與費用</button>
+    </nav>
+    <div class="desktop-actions" hidden>
+      <button id="desktop-launcher-open" type="button" aria-haspopup="dialog">搜尋工具</button>
+      <button id="desktop-shell-toggle" type="button">標準介面</button>
+    </div>
+    <div class="theme-controls" role="group" aria-label="介面主題">
+      <button type="button" data-theme-mode="light" aria-pressed="false">日間</button>
+      <button type="button" data-theme-mode="dark" aria-pressed="false">夜間</button>
+      <button type="button" data-theme-mode="system" aria-pressed="true">跟隨系統</button>
+    </div>
+    <details id="about-panel" class="about-panel">
+      <summary>關於拍板</summary>
+      <dl><dt>名稱</dt><dd id="about-name"></dd><dt>版本</dt><dd id="about-version"></dd>
+        <dt>作者</dt><dd id="about-author"></dd>
+        <dt>授權</dt><dd><span id="about-license"></span> · 免費開源</dd></dl>
+    </details>
+  </header>
+  <main id="studio-window">
+    <div class="desktop-window-bar" hidden>
+      <span>拍板製作桌面</span>
+      <button id="desktop-minimize" type="button" aria-controls="studio-window">收合工作室</button>
+    </div>
+    <header class="page-heading">
+      <div>
+        <h1 id="workspace-title">單鏡工作室</h1>
+        <p class="hint">整理故事、定下鏡頭，再選擇要保存的版本。</p>
+      </div>
+      <a id="layout-switch" class="secondary" href="/?layout=classic">切回精簡版</a>
+    </header>
+
+    <div class="workspace">
+      <aside class="panel capability" aria-labelledby="capability-title">
+        <h2 id="capability-title" class="pane-title">鏡頭素材</h2>
+        <nav aria-label="鏡頭素材定位">
+          <a href="#story"><span class="tile purple" aria-hidden="true">文</span>故事與分鏡</a>
+          <a href="#prompt"><span class="tile blue" aria-hidden="true">詞</span>生成提示詞</a>
+          <a href="#reference"><span class="tile blue" aria-hidden="true">圖</span>參考圖</a>
+          <a href="#language"><span class="tile coral" aria-hidden="true">版</span>版本設定</a>
+        </nav>
+      </aside>
+
+      <form id="shot-form">
+        <fieldset id="shot-fields" class="editor-grid">
+          <legend class="visually-hidden">鏡頭草稿</legend>
+
+          <section class="panel composer" aria-labelledby="composer-title">
+            <header class="pane-title"><h2 id="composer-title">鏡頭草稿</h2></header>
+            <nav class="flow-board" aria-label="單鏡製作步驟">
+              <a href="#story"><span class="tile purple" aria-hidden="true">文</span><span>故事與分鏡</span></a>
+              <span class="flow-edge" aria-hidden="true">→</span>
+              <a href="#prompt"><span class="tile blue" aria-hidden="true">詞</span><span>提示詞與參考圖</span></a>
+              <span class="flow-edge" aria-hidden="true">→</span>
+              <a href="#output-title"><span class="tile coral" aria-hidden="true">片</span><span>收據與輸出</span></a>
+            </nav>
+            <div class="pane-content">
+              <label for="story">故事</label>
+              <textarea id="story" name="story" rows="3" maxlength="10000" required></textarea>
+
+              <label for="shot">鏡頭描述</label>
+              <textarea id="shot" name="shot" rows="2" maxlength="4000" required></textarea>
+
+              <label for="prompt">生成提示詞</label>
+              <textarea id="prompt" name="prompt" rows="4" maxlength="8000" required></textarea>
+
+              <details id="prompt-format-panel" class="settings-section" hidden>
+                <summary>依影片模型編排提示詞</summary>
+                <label for="prompt-format-select">模型與工作流</label>
+                <select id="prompt-format-select"></select>
+                <div id="prompt-format-fields" hidden>
+                  <p id="prompt-format-guidance" class="hint"></p>
+                  <label for="prompt-action">連續動作</label>
+                  <textarea id="prompt-action" rows="2" maxlength="1500"></textarea>
+                  <label for="prompt-camera">運鏡／固定鏡位</label>
+                  <input id="prompt-camera" maxlength="1500">
+                  <div id="prompt-full-description">
+                    <label for="prompt-scene">構圖、人物與光線</label>
+                    <textarea id="prompt-scene" rows="2" maxlength="1500"></textarea>
+                    <label for="prompt-continuity">須保持的細節</label>
+                    <input id="prompt-continuity" maxlength="1500">
+                    <label for="prompt-ending">結尾畫面</label>
+                    <input id="prompt-ending" maxlength="1500">
+                    <label for="prompt-dialogue">逐字對白</label>
+                    <input id="prompt-dialogue" maxlength="1500">
+                    <div id="prompt-dialogue-language-row" hidden>
+                      <label for="prompt-dialogue-language">H3 對白語言標籤</label>
+                      <input id="prompt-dialogue-language" maxlength="40" value="Chinese">
+                    </div>
+                    <label for="prompt-soundscape">環境聲與同步聲效</label>
+                    <input id="prompt-soundscape" maxlength="1500">
+                    <label for="prompt-music">背景配樂</label>
+                    <input id="prompt-music" maxlength="1500">
+                  </div>
+                  <label for="prompt-reference-source">輸入來源</label>
+                  <select id="prompt-reference-source">
+                    <option value="upload">下方選取的本機圖片</option>
+                    <option value="story">工作室已保存的故事素材</option>
+                  </select>
+                  <div id="prompt-story-references" hidden>
+                    <label for="prompt-story-operation">已採用故事的原操作 ID</label>
+                    <input id="prompt-story-operation" maxlength="36">
+                    <label for="prompt-story-shot">鏡號</label>
+                    <input id="prompt-story-shot" inputmode="numeric" maxlength="2">
+                    <label for="prompt-story-slots">素材接線順序</label>
+                    <input id="prompt-story-slots" maxlength="140" placeholder="shot-01-start, shot-01-end">
+                  </div>
+                  <div id="prompt-native-frames-row" hidden>
+                    <label for="prompt-native-frames">H3 尾圖使用的原生影格數（24 fps）</label>
+                    <input id="prompt-native-frames" inputmode="numeric" maxlength="4">
+                  </div>
+                  <button id="prompt-format-preview" class="secondary" type="button">預覽模型提示詞</button>
+                </div>
+                <p id="prompt-format-status" role="status"></p>
+                <div id="prompt-format-result" hidden>
+                  <p id="prompt-format-references" class="hint"></p>
+                  <label for="prompt-format-text">模型提示詞預覽</label>
+                  <textarea id="prompt-format-text" rows="6" readonly></textarea>
+                  <button id="prompt-format-apply" class="secondary" type="button">採用預覽提示詞</button>
+                </div>
+              </details>
+
+              <details id="assist-panel" class="settings-section">
+                <summary>製作建議與 AI 擴寫</summary>
+                <button id="assist-settings" class="secondary" type="button">建議語言、畫幅與風格</button>
+                <label for="assist-target">AI 擴寫欄位</label>
+                <select id="assist-target">
+                  <option value="prompt">生成提示詞</option>
+                  <option value="shot">鏡頭描述</option>
+                  <option value="story">故事</option>
+                </select>
+                <p class="hint">OpenAI 只接收本次文字，使用已設定的 API Key 與每次上限。可反白選取段落，空白時取鏡頭或故事內容。</p>
+                <label for="assist-provider">擴寫服務</label>
+                <select id="assist-provider">
+                  <option value="gemini" selected>Gemini</option>
+                  <option value="openai">OpenAI</option>
+                </select>
+                <button id="assist-write" class="secondary" type="button">預覽文字與費用</button>
+                <label for="assist-operation">原操作 ID</label>
+                <input id="assist-operation" type="text" maxlength="36" spellcheck="false">
+                <button id="assist-resume" class="secondary" type="button">查詢草稿</button>
+                <p id="assist-status" role="status"></p>
+                <div id="assist-preview" hidden>
+                  <label for="assist-result">建議內容</label>
+                  <textarea id="assist-result" rows="5" readonly></textarea>
+                  <button id="assist-apply" class="secondary" type="button">套用到表單</button>
+                </div>
+              </details>
+
+              <div class="section-heading"><h3>參考圖</h3><span>選填</span></div>
+              <label class="file-field" for="reference">
+                <span>選擇本機圖片</span>
+                <span class="hint">PNG 或 JPEG，最大 5 MiB</span>
+              </label>
+              <input id="reference" type="file" accept="image/png,image/jpeg,.png,.jpg,.jpeg">
+              <div id="upload-preview" class="image-frame" hidden>
+                <img id="selected-image" alt="本次選取的鏡頭參考圖">
+                <div class="image-caption">
+                  <span id="image-name"></span>
+                  <button id="remove-image" class="quiet" type="button">移除參考圖</button>
+                </div>
+              </div>
+              <p id="image-feedback" class="feedback" role="status" hidden></p>
+            </div>
+          </section>
+
+          <section class="panel inspector" aria-labelledby="variant-title">
+            <header class="pane-title"><h2 id="variant-title">版本設定</h2></header>
+            <div class="pane-content">
+              <div class="variant">
+                <div>
+                  <label for="language">語言</label>
+                  <input id="language" name="language" maxlength="40" placeholder="例如：繁體中文" required>
+                </div>
+                <div>
+                  <label for="aspect">畫幅</label>
+                  <select id="aspect" name="aspect" required>
+                    <option value="">選擇畫幅</option>
+                    <option value="16:9">橫式 16:9</option>
+                    <option value="9:16">直式 9:16</option>
+                  </select>
+                </div>
+              </div>
+              <details id="style-panel" class="settings-section">
+                <summary>風格配方</summary>
+                <label class="check-line"><input id="style-enabled" type="checkbox" disabled>使用風格配方</label>
+                <fieldset id="style-fields" class="variant" disabled hidden>
+                  <label>配方起點<select id="style-preset"><option value="">自訂配方</option></select></label>
+                  <label>視覺媒材<select data-style-field="medium"></select></label>
+                  <label>敘事類型<select data-style-field="genre"></select></label>
+                  <label>主情緒<select data-style-field="mood"></select></label>
+                  <label>次情緒<select data-style-field="secondary_mood"><option value="">未選</option></select></label>
+                  <label>世界觀<select data-style-field="world"></select></label>
+                  <label>鏡頭語法<select data-style-field="camera"></select></label>
+                  <label>風格強度意圖（0–100）<input data-style-field="strength" type="number" min="0" max="100" value="60" required></label>
+                  <details>
+                    <summary>進階設定</summary>
+                    <label>色盤<input data-style-field="palette" maxlength="400"></label>
+                    <label>光線<input data-style-field="lighting" maxlength="400"></label>
+                    <label>節奏<input data-style-field="rhythm" maxlength="400"></label>
+                    <label>語音表演<input data-style-field="voice" maxlength="400"></label>
+                    <label>配樂<input data-style-field="music" maxlength="400"></label>
+                    <label>負面限制<input data-style-field="constraints" maxlength="400"></label>
+                    <label>參考素材<input data-style-field="references" maxlength="400"></label>
+                  </details>
+                  <button id="style-preview" class="secondary" type="button" disabled>檢視各階段提示</button>
+                </fieldset>
+                <p id="style-message" class="feedback" role="status"></p>
+              </details>
+              <button class="primary save-button" type="submit">保存單鏡快照</button>
+            </div>
+          </section>
+        </fieldset>
+        <p id="save-feedback" class="feedback save-feedback" role="status" hidden></p>
+        <button id="retry-save" class="secondary" type="button" hidden>重試原保存</button>
+      </form>
+    </div>
+
+    <section class="panel output" aria-labelledby="output-title">
+      <header class="pane-title"><h2 id="output-title" tabindex="-1">輸出狀態</h2></header>
+      <div class="pane-content output-grid">
+        <form id="lookup-form">
+          <label for="operation-id">原操作 ID</label>
+          <div class="lookup">
+            <input id="operation-id" name="operation" spellcheck="false" autocomplete="off"
+                   maxlength="36" placeholder="貼上保存時取得的 ID" required>
+            <button class="secondary" type="submit">查詢收據</button>
+          </div>
+        </form>
+        <div class="status-card">
+          <p id="output-state" class="status-label">尚未查詢</p>
+          <p id="output-message" class="feedback" role="status">保存單鏡後，可從這裡查看收據。</p>
+        </div>
+        <div id="receipt" class="receipt" hidden>
+          <dl>
+            <dt>收據操作 ID</dt>
+            <dd><code id="saved-operation"></code></dd>
+            <dt>故事</dt>
+            <dd id="saved-story"></dd>
+            <dt>鏡頭</dt>
+            <dd id="saved-shot"></dd>
+            <dt>生成提示詞</dt>
+            <dd id="saved-prompt"></dd>
+            <dt id="saved-prompt-format-label" hidden>提示詞格式</dt>
+            <dd id="saved-prompt-format" hidden></dd>
+            <dt>版本</dt>
+            <dd id="saved-variant"></dd>
+            <dt>風格配方</dt>
+            <dd id="saved-style"></dd>
+          </dl>
+          <figure id="saved-reference" class="image-frame" hidden>
+            <img id="saved-image" alt="收據中已保存的鏡頭參考圖">
+            <figcaption id="saved-image-caption" class="image-caption"></figcaption>
+          </figure>
+          <a id="receipt-link">收據連結</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="queue-status" aria-labelledby="queue-status-title">
+      <header class="pane-title"><h2 id="queue-status-title" tabindex="-1">分集狀態（唯讀）</h2></header>
+      <div class="pane-content">
+        <form id="queue-status-form">
+          <label for="queue-status-id">分集原操作 ID</label>
+          <div class="lookup">
+            <input id="queue-status-id" spellcheck="false" autocomplete="off" maxlength="36" required>
+            <button class="secondary" type="submit">查詢狀態</button>
+          </div>
+        </form>
+        <p id="queue-status-state" class="status-label">尚未查詢</p>
+        <p id="queue-status-message" class="feedback" role="status"></p>
+        <dl id="queue-status-summary" hidden></dl>
+      </div>
+    </section>
+    <section class="panel" id="preflight" aria-labelledby="preflight-title">
+      <header class="pane-title"><h2 id="preflight-title" tabindex="-1">產片預檢</h2></header>
+      <div class="pane-content">
+        <form id="preflight-form">
+          <label for="preflight-binding">已綁定分集</label>
+          <div class="lookup">
+            <select id="preflight-binding" required></select>
+            <button class="secondary" type="submit">產片預檢</button>
+          </div>
+        </form>
+        <p id="preflight-state" class="status-label">尚未檢查</p>
+        <p id="preflight-message" class="feedback" role="status"></p>
+        <dl id="preflight-summary" hidden></dl>
+        <ul id="preflight-stages"></ul>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="desktop-launcher" aria-labelledby="desktop-launcher-title">
+    <header class="pane-title">
+      <h2 id="desktop-launcher-title">搜尋工具</h2>
+      <form method="dialog"><button class="quiet" type="submit">關閉</button></form>
+    </header>
+    <div class="pane-content">
+      <label>工具名稱<input id="desktop-search" type="search" placeholder="例：分鏡、素材、費用" autofocus></label>
+      <div id="desktop-search-results"></div>
+      <p id="desktop-search-empty" role="status" hidden>沒有符合的工具</p>
+    </div>
+  </dialog>
+  <dialog id="plan-dialog" aria-labelledby="plan-title">
+    <header class="pane-title">
+      <h2 id="plan-title">單鏡編排預覽</h2>
+      <form method="dialog"><button class="quiet" type="submit" autofocus>關閉</button></form>
+    </header>
+    <div class="pane-content">
+      <div class="plan-summary">
+        <div><strong id="plan-inputs"></strong><span>必填文字</span></div>
+        <div><strong id="plan-image"></strong><span>本次參考圖</span></div>
+        <div><strong id="plan-version"></strong><span>所選版本</span></div>
+      </div>
+      <p class="notice">這是目前草稿的乾跑檢查。保存快照後，輸出狀態以後端收據為準。</p>
+      <table>
+        <thead><tr><th scope="col">步驟</th><th scope="col">前置條件</th><th scope="col">檢查</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">故事與分鏡</th><td>故事、鏡頭描述</td><td id="plan-story-state"></td></tr>
+          <tr><th scope="row">提示詞與素材</th><td>生成提示詞</td><td id="plan-prompt-state"></td></tr>
+          <tr><th scope="row">保存單鏡</th><td>語言、畫幅及必填文字</td><td id="plan-save-state"></td></tr>
+          <tr><th scope="row">影片輸出</th><td>已核准工作流與模型</td><td>等待工作流</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </dialog>
+  <dialog id="episode-dialog" aria-labelledby="episode-title">
+    <header class="pane-title">
+      <h2 id="episode-title">首集分鏡</h2>
+      <form method="dialog"><button class="quiet" type="submit" autofocus>關閉</button></form>
+    </header>
+    <div class="pane-content">
+      <p id="episode-status" role="status"></p>
+      <a id="episode-animatic-link" href="/first-episode/animatic/" hidden>播放 88 秒有聲分鏡草稿</a>
+      <div class="workflow-controls">
+        <button id="episode-open-workflow" class="secondary" type="button">前往 Comfy 製作流程</button>
+        <button id="episode-export-refresh" class="quiet" type="button">查詢舊匯出收據</button>
+      </div>
+      <p class="hint">影片畫面由 Comfy 工作流生成。此處提供分鏡與成片審閱。</p>
+      <p id="episode-export-status" class="feedback" role="status"></p>
+      <details id="episode-batch-panel">
+        <summary>整集素材與批次進度</summary>
+        <button id="episode-batch-refresh" class="quiet" type="button">更新素材清冊</button>
+        <p id="episode-batch-status" role="status"></p>
+        <ul id="episode-batch-rows"></ul>
+        <section id="episode-compose" aria-label="首集整片合成" hidden>
+          <h3>首集整片合成</h3>
+          <p class="hint">選片後先檢查。合成使用原對白，完成後可下載審片稿。</p>
+          <form id="episode-compose-form">
+            <label>首集製作流程原 ID<input name="source" maxlength="36" required autocomplete="off"></label>
+            <ol id="episode-compose-shots"></ol>
+            <button type="submit" class="secondary">檢查選片</button>
+            <button id="episode-compose-submit" type="button" class="secondary" disabled>排入整片合成</button>
+          </form>
+          <form id="episode-compose-lookup">
+            <label>合成原操作 ID<input name="operation" maxlength="36" required autocomplete="off"></label>
+            <button class="quiet" type="submit">查詢合成</button>
+          </form>
+          <p id="episode-compose-status" role="status"></p>
+          <button id="episode-compose-play" class="secondary" type="button" hidden>播放合成 MP4</button>
+          <video id="episode-compose-video" controls playsinline preload="none" aria-label="首集整片合成預覽" hidden></video>
+          <p id="episode-compose-downloads" hidden>
+            <a data-compose-file="ep01-animatic-review.mp4">下載合成 MP4</a>
+            <a data-compose-file="ep01-zh-TW.srt">下載繁中字幕</a>
+            <a data-compose-file="ep01-dialogue.wav">下載獨立配音</a>
+            <a data-compose-file="ep01-effects.wav">下載環境與道具音效</a>
+            <a data-compose-file="ep01-sources.json">下載素材與版本清單</a>
+          </p>
+        </section>
+      </details>
+      <details id="episode-video-review" hidden>
+        <summary>88 秒 MP4 審片草稿</summary>
+        <button id="episode-review-play" class="secondary" type="button">播放 MP4</button>
+        <button id="episode-review-vlc" class="secondary" type="button" disabled>用 VLC 播放</button>
+        <p id="episode-review-vlc-status" class="feedback" role="status"></p>
+        <div id="episode-review-player" hidden>
+          <video id="episode-review-video" controls playsinline preload="none" aria-label="首集 MP4 審片草稿"></video>
+          <label for="episode-review-chapter">跳到鏡頭</label>
+          <select id="episode-review-chapter" disabled></select>
+          <p id="episode-review-message" class="feedback" role="status"></p>
+        </div>
+        <ul>
+          <li id="episode-review-archive" hidden><a data-review-download="ep01-review.zip">下載離線審片包 ZIP</a></li>
+          <li><a data-review-download="ep01-animatic-review.mp4">下載 MP4</a></li>
+          <li><a data-review-download="ep01-zh-TW.srt">下載繁中字幕</a></li>
+          <li><a data-review-download="ep01-dialogue.wav">下載獨立配音</a></li>
+          <li id="episode-review-foley" hidden><a data-review-download="ep01-effects.wav">下載環境與道具音效</a></li>
+          <li id="episode-review-sources" hidden><a data-review-download="ep01-sources.json">下載素材與版本清單</a></li>
+          <li id="episode-review-delivery" hidden><a data-review-download="ep01-delivery-inventory.json">下載使用權與交付清冊</a></li>
+          <li><a data-review-download="manifest.json">下載驗片紀錄</a></li>
+        </ul>
+      </details>
+      <details id="episode-human-review" class="settings-section">
+        <summary>手機與人工審片</summary>
+        <button id="episode-human-refresh" class="quiet" type="button">查詢本版審片</button>
+        <button id="episode-human-retry" class="quiet" type="button" hidden>再次保存原審片</button>
+        <p id="episode-human-status" class="feedback" role="status"></p>
+        <form id="episode-human-form" hidden>
+          <a id="episode-human-download">下載這版 MP4（供手機審片）</a>
+          <p class="hint">版本 <code id="episode-human-version"></code></p>
+          <fieldset id="episode-human-fields">
+            <label>手機型號與播放器<input name="device" type="text" placeholder="例如 Pixel 8／相簿" minlength="2" maxlength="80" required></label>
+            <label>手機播放 <select name="playback" required><option value="">選擇結果</option><option value="PASS">通過</option><option value="ISSUE">待修</option></select></label>
+            <label>人物與道具連貫 <select name="continuity" required><option value="">選擇結果</option><option value="PASS">通過</option><option value="ISSUE">待修</option></select></label>
+            <label>角色聲線與對白 <select name="voice" required><option value="">選擇結果</option><option value="PASS">通過</option><option value="ISSUE">待修</option></select></label>
+            <label>繁中字幕同步與可讀性 <select name="subtitles" required><option value="">選擇結果</option><option value="PASS">通過</option><option value="ISSUE">待修</option></select></label>
+            <label>敘事與結尾 <select name="story" required><option value="">選擇結果</option><option value="PASS">通過</option><option value="ISSUE">待修</option></select></label>
+            <label id="episode-human-issue-time" hidden>待修時間（秒，選填）
+              <input name="issue_seconds" type="number" inputmode="decimal" min="0" max="87.999" step="0.001" disabled>
+            </label>
+            <label>審片備註（有待修項目時必填）<textarea name="notes" maxlength="800" rows="3"></textarea></label>
+            <label class="check-line"><input name="tried_on_phone" type="checkbox" required>我已在實體手機試播這版 MP4</label>
+            <label class="check-line"><input name="watched_on_phone" type="checkbox">我已完整觀看（通過審片時必勾）</label>
+            <button class="primary" type="submit">保存人工審片</button>
+          </fieldset>
+        </form>
+        <form id="episode-human-lookup">
+          <label>審片原 ID<input name="operation_id" maxlength="36" autocomplete="off" required></label>
+          <button type="submit">查詢原審片收據</button>
+          <p id="episode-human-lookup-result" class="feedback" role="status"></p>
+        </form>
+      </details>
+      <details>
+        <summary>素材與連貫要求</summary>
+        <div id="episode-references"></div>
+      </details>
+      <details id="episode-audio-panel" hidden>
+        <summary>首集配音時間軸</summary>
+        <button id="episode-audio-preview" type="button">預檢配音時間軸</button>
+        <ul id="episode-audio-cues"></ul>
+        <label class="check-line"><input id="episode-audio-gaps" type="checkbox">允許缺配音鏡頭暫以靜音呈現</label>
+        <button id="episode-audio-build" type="button" disabled>保存試聽音軌</button>
+        <form id="episode-audio-lookup">
+          <label>音軌操作 ID<input id="episode-audio-id" maxlength="36" required></label>
+          <button type="submit">查詢試聽音軌</button>
+        </form>
+        <p id="episode-audio-status" role="status"></p>
+        <div id="episode-audio-output"></div>
+      </details>
+      <details id="episode-asset-panel" hidden>
+        <summary>匯入首集素材</summary>
+        <form id="episode-asset-form">
+          <fieldset id="episode-asset-fields" disabled>
+            <label>素材欄位<select id="episode-asset-slot" required></select></label>
+            <p id="episode-asset-current" class="hint"></p>
+            <button id="episode-library-open" type="button">查看首集素材庫</button>
+            <p id="episode-library-status" role="status"></p>
+            <div id="episode-library-items"></div>
+            <label>素材檔案<input id="episode-asset-file" type="file" required></label>
+            <label>素材來源<input id="episode-asset-source" maxlength="500" required></label>
+            <div id="episode-image-generation" hidden>
+              <label>參考圖生成工具<select id="episode-image-engine">
+                <option value="">選擇工具</option><option value="Comfy">Comfy（優先）</option><option value="ChatGPT">ChatGPT</option>
+              </select></label>
+              <label>生成紀錄<input id="episode-image-evidence" maxlength="500" placeholder="Comfy 任務 ID 或 ChatGPT 圖片的來源紀錄"></label>
+            </div>
+            <label>使用權說明<input id="episode-asset-rights" maxlength="500" required></label>
+            <label class="check-line"><input id="episode-asset-use" type="checkbox" required>確認可以在本機製作本集</label>
+            <button type="submit">保存素材版本</button>
+          </fieldset>
+        </form>
+        <form id="episode-asset-lookup">
+          <label>素材原操作 ID<input id="episode-asset-id" maxlength="36" required></label>
+          <button type="submit">查詢素材</button>
+        </form>
+        <button id="episode-asset-retry" type="button" hidden>用原操作 ID 重試保存</button>
+        <p id="episode-asset-status" role="status"></p>
+        <div id="episode-asset-preview"></div>
+        <details id="episode-comfy-panel">
+          <summary>查詢並採用 Comfy 候選圖</summary>
+          <label for="episode-comfy-recent">最近的候選圖</label>
+          <select id="episode-comfy-recent" disabled><option value="">展開後讀取候選</option></select>
+          <button id="episode-comfy-refresh" class="quiet" type="button">更新候選清單</button>
+          <form id="episode-comfy-lookup">
+            <label>Comfy 候選原 ID<input id="episode-comfy-id" maxlength="36" required></label>
+            <button type="submit">查詢候選圖</button>
+          </form>
+          <p id="episode-comfy-image-status" role="status"></p>
+          <div id="episode-comfy-image-preview"></div>
+          <form id="episode-comfy-adopt" hidden>
+            <label>候選圖使用權<input id="episode-comfy-rights" maxlength="500" required></label>
+            <label class="check-line"><input id="episode-comfy-reviewed" type="checkbox" required>已檢查角色或場景一致性，確認可用於本集</label>
+            <button type="submit">採用為正式參考圖</button>
+          </form>
+        </details>
+      </details>
+      <details id="episode-vision-panel">
+        <summary>本機圖片驗收與分鏡審片</summary>
+        <form id="episode-vision-batch">
+          <fieldset><legend>選擇候選圖（最多 12 張）</legend><div id="episode-vision-candidates"></div></fieldset>
+          <details>
+            <summary>檢查已驗收影片的影格</summary>
+            <label>影片審片包 SHA-256<input id="episode-vision-bundle" maxlength="64"></label>
+            <button id="episode-vision-current-bundle" class="quiet" type="button">使用目前的 Comfy 審片包</button>
+            <label>影格編號（從 0 開始，以逗號分隔，最多 12 格）<input id="episode-vision-frames" maxlength="120"></label>
+          </details>
+          <label>每張都檢查的條件<input id="episode-vision-check" maxlength="240"
+            placeholder="例如，畫面有木桌嗎？" required></label>
+          <label>預期答案<select id="episode-vision-expect"><option value="yes">是</option><option value="no">否</option></select></label>
+          <label>局部範圍（選填，左、上、右、下的百分比）<input id="episode-vision-crop" maxlength="23"
+            placeholder="例如 20,30,80,90"></label>
+          <label>精查方式<select id="episode-vision-refinement">
+            <option value="auto">初驗有疑點時自動精查</option>
+            <option value="manual">疑難鏡頭，使用 GPU 精查</option>
+            <option value="cpu">疑難鏡頭，使用 CPU 精查</option>
+          </select></label>
+          <button type="submit">開始本機驗收</button>
+        </form>
+        <label>驗收原 ID<input id="episode-vision-id" maxlength="36"></label>
+        <button id="episode-vision-refresh" class="quiet" type="button">查詢驗收收據</button>
+        <button id="episode-vision-retry" class="quiet" type="button" hidden>用原 ID 重送驗收</button>
+        <p id="episode-vision-status" role="status"></p>
+        <ul id="episode-vision-items"></ul>
+      </details>
+      <ul id="episode-shots"></ul>
+    </div>
+  </dialog>
+  <dialog id="style-dialog" aria-labelledby="style-title">
+    <header class="pane-title"><h2 id="style-title">各階段風格提示</h2><form method="dialog"><button class="quiet" type="submit">關閉</button></form></header>
+    <div class="pane-content"><p class="notice"></p><div id="style-stages"></div></div>
+  </dialog>
+
+  <dialog id="assist-review" aria-labelledby="assist-review-title">
+    <form method="dialog" class="pane-content">
+      <h2 id="assist-review-title">確認送出擴寫</h2>
+      <p id="assist-review-summary"></p>
+      <label for="assist-review-text">將送出的文字</label>
+      <textarea id="assist-review-text" rows="6" readonly></textarea>
+      <button class="secondary" value="cancel" autofocus>取消</button>
+      <button id="assist-confirm" class="primary" value="confirm">確認送出</button>
+    </form>
+  </dialog>
+  <dialog id="services-dialog" aria-labelledby="services-title">
+    <header class="pane-title"><h2 id="services-title">服務與費用</h2><form method="dialog"><button class="quiet" type="submit">關閉</button></form></header>
+    <div class="pane-content">
+      <p class="notice">先設定要使用的服務與上限。每次付費執行前會另行預檢。</p>
+      <section class="service-card" aria-labelledby="canvas-handoff-heading">
+        <h3 id="canvas-handoff-heading">無限畫布</h3>
+        <p class="hint">用畫布排分鏡和審片，正式定稿及生成收據保存在拍板。</p>
+        <a href="http://127.0.0.1:18649/" target="_blank" rel="noopener noreferrer">開啟本機畫布</a>
+        <a href="/api/production/first-episode/canvas-board" download>下載首集分鏡包</a>
+      </section>
+      <form id="services-form" autocomplete="off">
+        <fieldset id="service-fields" disabled>
+          <section class="service-card" data-provider="openai">
+            <h3>OpenAI API Key 輔助路線</h3>
+            <label class="check-line"><input data-service-enabled type="checkbox">啟用 OpenAI API Key 輔助路線</label>
+            <label>每次上限（USD）<input data-service-cost type="number" min="0" max="100000" step="0.01" required></label>
+            <p class="hint service-cost-note" data-service-cost-note hidden></p>
+            <label>OpenAI API Key<input data-service-key type="password" maxlength="512" autocomplete="new-password" spellcheck="false"></label>
+            <label class="check-line"><input data-service-clear type="checkbox">移除已存 Key</label>
+            <p class="hint" data-service-status></p>
+          </section>
+          <section class="service-card" data-provider="gemini">
+            <h3>Gemini 文字擴寫</h3>
+            <p class="hint">請使用已啟用 Cloud Billing 的 Google AI Studio 專案金鑰。抵免額與實際費用以 Google 帳單為準。</p>
+            <label class="check-line"><input data-service-enabled type="checkbox">啟用 Gemini 文字擴寫</label>
+            <label>每次上限（USD）<input data-service-cost type="number" min="0" max="100000" step="0.01" required></label>
+            <p class="hint service-cost-note" data-service-cost-note hidden></p>
+            <label>Gemini API Key<input data-service-key type="password" maxlength="512" autocomplete="new-password" spellcheck="false"></label>
+            <label class="check-line"><input id="gemini-paid-confirmation" type="checkbox">我已在 Google AI Studio 確認此金鑰屬於付費專案</label>
+            <label class="check-line"><input data-service-clear type="checkbox">移除已存 Key</label>
+            <p class="hint" data-service-status></p>
+          </section>
+          <section class="service-card" data-provider="comfy">
+            <h3>Comfy 點數影片增強</h3>
+            <label class="check-line"><input data-service-enabled type="checkbox">啟用 Comfy 點數影片增強</label>
+            <label>每次上限（點）<input data-service-cost type="number" min="0" max="10000000" step="1" required></label>
+            <p class="hint service-cost-note" data-service-cost-note hidden></p>
+            <label>Comfy API Key<input data-service-key type="password" maxlength="512" autocomplete="new-password" spellcheck="false"></label>
+            <label class="check-line"><input data-service-clear type="checkbox">移除已存 Key</label>
+            <p class="hint" data-service-status></p>
+          </section>
+          <section class="service-card" data-provider="runcomfy">
+            <h3>RunComfy</h3>
+            <label class="check-line"><input data-service-enabled type="checkbox">啟用 RunComfy 付費路線</label>
+            <label>每次上限（USD）<input data-service-cost type="number" min="0" max="100000" step="0.01" required></label>
+            <p class="hint service-cost-note" data-service-cost-note hidden></p>
+            <label>RunComfy API Key<input data-service-key type="password" maxlength="512" autocomplete="new-password" spellcheck="false"></label>
+            <label class="check-line"><input data-service-clear type="checkbox">移除已存 Key</label>
+            <p class="hint" data-service-status></p>
+          </section>
+          <button class="primary" type="submit">保存服務設定</button>
+        </fieldset>
+        <button id="service-reload" class="secondary" type="button">重載設定</button>
+        <p id="service-feedback" class="feedback" role="status"></p>
+      </form>
+    </div>
+  </dialog>
+  <dialog id="workflow-dialog" aria-labelledby="workflow-title">
+    <header class="pane-title"><h2 id="workflow-title">拼圖流程</h2><form method="dialog"><button class="quiet" type="submit">關閉</button></form></header>
+    <div class="pane-content">
+      <label for="workflow-title-field">模板名稱</label><input id="workflow-title-field" maxlength="120">
+      <div class="workflow-controls">
+        <label for="workflow-kind">能力拼圖</label><select id="workflow-kind"></select>
+        <button class="secondary" data-workflow="add" type="button">新增拼圖</button>
+        <button class="quiet" data-workflow="undo" type="button">撤銷</button>
+        <button class="quiet" data-workflow="redo" type="button">重做</button>
+        <button class="quiet" data-workflow="smaller" type="button" aria-label="縮小拼圖">−</button>
+        <button class="quiet" data-workflow="larger" type="button" aria-label="放大拼圖">＋</button>
+        <button class="quiet" data-workflow="fit" type="button">適合視窗</button>
+        <output id="workflow-zoom" aria-label="畫布縮放">100%</output>
+      </div>
+      <p id="workflow-pan-help" class="hint">拖曳空白處或用方向鍵移動畫布。<span id="workflow-move-help">拖曳標題，或聚焦標題後用方向鍵移動拼圖。</span>接線時選輸出再選輸入，也可拖曳輸出端。</p>
+      <p id="workflow-edge-feedback" role="status" aria-atomic="true"></p>
+      <div id="workflow-edge-locators" hidden>
+        <button class="quiet" type="button" data-locate-port="output">定位輸出端</button>
+        <button class="quiet" type="button" data-locate-port="input">定位輸入端</button>
+      </div>
+      <div id="workflow-viewport" tabindex="0" role="region" aria-label="流程畫布" aria-describedby="workflow-pan-help">
+        <div id="workflow-nodes"><canvas id="workflow-wires" aria-hidden="true"></canvas></div>
+      </div>
+      <div class="workflow-controls">
+        <label for="workflow-source">輸出端</label><select id="workflow-source"></select>
+        <label for="workflow-target">輸入端</label><select id="workflow-target"></select>
+        <button class="secondary" data-workflow="connect" type="button">接線</button>
+      </div>
+      <ol id="workflow-links" aria-label="已接連線"></ol>
+      <div class="workflow-controls">
+        <p id="workflow-style-summary" class="hint"></p>
+        <button class="secondary" data-workflow="apply-style" type="button">套用單鏡草稿配方</button>
+        <button class="quiet" data-workflow="clear-style" type="button">移除流程配方</button>
+      </div>
+      <details id="workflow-style-preview" hidden>
+        <summary>逐拼圖配方預覽</summary>
+        <label>製作來源
+          <select id="workflow-style-preview-source">
+            <option value="general">一般流程</option>
+            <option value="first_episode">首集定稿</option>
+          </select>
+        </label>
+        <ul id="workflow-style-preview-stages"></ul>
+      </details>
+      <div class="workflow-controls">
+        <button class="secondary" data-workflow="check" type="button">檢查流程</button>
+        <button class="primary" data-workflow="save" type="button">保存模板</button>
+        <button class="secondary" data-workflow="find" type="button">查詢原保存</button>
+        <label for="workflow-templates">已存模板</label><select id="workflow-templates"></select>
+        <button class="secondary" data-workflow="load" type="button">載入模板</button>
+        <button class="secondary" data-workflow="pin-template" type="button" disabled>設為常用模板</button>
+      </div>
+      <div class="workflow-controls">
+        <label for="workflow-import">匯入流程 JSON</label><input id="workflow-import" type="file" accept=".json,application/json">
+        <button class="secondary" data-workflow="export" type="button">匯出 JSON</button>
+      </div>
+      <div class="workflow-controls">
+        <label for="workflow-operation-id">保存操作 ID</label>
+        <input id="workflow-operation-id" type="text" autocomplete="off" spellcheck="false" maxlength="36">
+      </div>
+      <p id="workflow-feedback" class="feedback stage-guidance" role="status"></p>
+      <details id="workflow-story" hidden>
+        <summary>短劇文字草稿</summary>
+        <p id="workflow-story-meta"></p>
+        <p id="workflow-story-script"></p>
+        <ul id="workflow-story-assets"></ul>
+        <ol id="workflow-story-shots"></ol>
+      </details>
+      <details id="story-production" class="settings-section">
+        <summary>由已採用草稿建立製作</summary>
+        <div class="workflow-controls">
+          <label for="story-production-id">故事原操作 ID</label><input id="story-production-id" maxlength="36" autocomplete="off" spellcheck="false">
+          <button type="button" id="story-production-check" class="secondary">批次核對素材</button>
+        </div>
+        <p id="story-production-status" class="feedback" role="status"></p>
+        <a id="story-yoko-package" class="secondary" hidden>下載洋子本機交接包</a>
+        <ul id="story-production-issues"></ul>
+        <details id="story-cut" hidden>
+          <summary>整集選片預檢</summary>
+          <button id="story-cut-refresh" type="button" class="secondary">讀取影片候選</button>
+          <p id="story-cut-status" class="feedback" role="status"></p>
+          <ol id="story-cut-shots" aria-label="逐鏡候選"></ol>
+          <button id="story-cut-save" type="button" class="secondary" disabled>保存選片</button>
+          <form id="story-cut-lookup" class="workflow-controls">
+            <label for="story-cut-id">選片原操作 ID</label><input id="story-cut-id" maxlength="36" autocomplete="off" spellcheck="false" required>
+            <button type="submit" class="secondary">查詢選片收據</button>
+          </form>
+          <p id="story-cut-receipt" class="feedback" role="status"></p>
+          <details id="story-review">
+            <summary>播放與下載審片包</summary>
+            <form class="workflow-controls">
+              <label for="story-review-id">審片原操作 ID</label><input id="story-review-id" maxlength="36" autocomplete="off" spellcheck="false" required>
+              <button type="submit" class="secondary">查詢審片包</button>
+            </form>
+            <p id="story-review-status" class="feedback" role="status"></p>
+            <button id="story-review-vlc" class="secondary" type="button" hidden>用 VLC 播放</button>
+            <p id="story-review-vlc-status" class="feedback" role="status"></p>
+            <video id="story-review-video" controls playsinline preload="none" width="288" aria-label="故事審片" hidden></video>
+            <details id="story-review-freezes" hidden>
+              <summary>疑似停格</summary>
+              <ul aria-label="疑似停格時間碼"></ul>
+            </details>
+            <ul id="story-review-files" aria-label="下載審片檔案" hidden></ul>
+            <form id="story-human-review" hidden>
+              <label>驗收裝置<select name="platform"><option value="desktop">電腦</option><option value="phone">實體手機</option></select></label>
+              <label>裝置或播放器<input name="device" required minlength="2" maxlength="80"></label>
+              <div id="story-human-review-checks"></div>
+              <label class="check-line"><input type="checkbox" name="watched">我已在所選裝置完整看片</label>
+              <label>待修時間（秒，選填）<input type="number" name="issue_time" min="0" step="0.001"></label>
+              <label>備註<textarea name="notes" maxlength="800" rows="2"></textarea></label>
+              <button type="submit" class="secondary">保存人工驗收</button>
+              <p id="story-human-review-status" class="feedback" role="status"></p>
+            </form>
+          </details>
+        </details>
+        <form id="story-production-assets" hidden>
+          <label>素材槽位<select name="slot" required></select></label>
+          <label>選用 Comfy 候選<select name="candidate"><option value="">從檔案匯入</option></select></label>
+          <label>參考圖<input name="file" type="file" accept="image/png,image/jpeg" required></label>
+          <label>生成來源<select name="engine"><option>Comfy</option><option>ChatGPT</option></select></label>
+          <label>原任務 ID 或來源紀錄<input name="evidence" maxlength="500" required></label>
+          <label>素材使用權說明<input name="rights" maxlength="500" required></label>
+          <label class="check-line"><input name="confirmed" type="checkbox" required>我確認此圖可用於本機製作</label>
+          <button type="submit" class="secondary">採用素材版本</button>
+        </form>
+        <div class="workflow-controls">
+          <label for="story-asset-operation">素材操作 ID</label><input id="story-asset-operation" maxlength="36" autocomplete="off" spellcheck="false">
+          <button type="button" id="story-asset-lookup" class="secondary">查詢素材收據</button>
+        </div>
+        <p id="story-asset-status" class="feedback" role="status"></p>
+        <img id="story-asset-image" width="240" alt="已採用的故事素材" hidden>
+      </details>
+      <section aria-labelledby="queue-title" class="settings-section">
+        <h3 id="queue-title">製作佇列</h3>
+        <p id="queue-capacity" class="hint"></p>
+        <label class="check-line"><input id="queue-story-source" type="checkbox" disabled>預檢套用已核對的短劇來源</label>
+        <label>試鏡鏡號<select id="queue-story-trial" disabled><option value="">整集</option></select></label>
+        <label id="queue-story-video-option" hidden>單鏡影片模型
+          <select id="queue-story-video">
+            <option value="">LTX‑2.5</option>
+            <option value="ref2va">H3 Flex Ref2VA（多參考）</option>
+            <option value="fl2va">H3 Flex FL2VA（首尾幀）</option>
+          </select>
+        </label>
+        <label id="queue-story-prompt-option" hidden>H3 動作描述
+          <textarea id="queue-story-video-prompt" maxlength="6000" rows="5"></textarea>
+        </label>
+        <div id="queue-h3-suggestion" hidden>
+          <p id="queue-h3-suggestion-status" class="feedback" role="status"></p>
+          <label id="queue-h3-suggestion-preview" hidden>模型提示詞建議
+            <textarea id="queue-h3-suggestion-text" rows="4" readonly></textarea>
+          </label>
+          <button id="queue-h3-apply" type="button" class="secondary" hidden>採用 H3 建議</button>
+          <button id="queue-h3-refresh" type="button" class="secondary">更新 H3 建議</button>
+        </div>
+        <button class="secondary" data-workflow="story-trial-template" type="button">建立單鏡試鏡模板</button>
+        <label class="check-line"><input id="queue-first-episode" type="checkbox" disabled>劇本與分鏡採用首集定稿</label>
+        <label>已保存音軌原 ID（選填）<input id="queue-dialogue-track" type="text" maxlength="36" autocomplete="off" disabled></label>
+        <label id="queue-composition-option" hidden>沿用已驗整片原 ID（選填）<input id="queue-composition-id" type="text" maxlength="36" autocomplete="off" disabled></label>
+        <label id="queue-recompose-option" class="check-line" hidden><input id="queue-recompose" type="checkbox" disabled>用同一批選片重新合成</label>
+        <p id="queue-episode-support" class="hint" hidden>目前服務版本未開放首集定稿與音軌一起排入。</p>
+        <button class="secondary" data-workflow="preview-admission" type="button">排入前預檢</button>
+        <button class="secondary" data-workflow="enqueue" type="button">排入所選模板</button>
+        <div id="queue-admission-preview" hidden>
+          <p id="queue-admission-preview-status" class="feedback" role="status"></p>
+          <ul aria-label="排入前節點條件"></ul>
+        </div>
+        <button class="secondary" data-workflow="reload-queue" type="button">重新讀取佇列</button>
+        <p id="queue-feedback" class="feedback" role="status"></p>
+        <details id="queue-plan-preview">
+          <summary>影片編排預覽</summary>
+          <button class="quiet" type="button" id="queue-plan-refresh">重新查詢編排</button>
+          <p id="queue-plan-status" class="feedback" role="status"></p>
+          <ol id="queue-plan-entries" aria-label="已就緒影片候選"></ol>
+        </details>
+        <form id="queue-lookup" class="workflow-controls">
+          <label for="queue-lookup-id">製作流程原 ID</label>
+          <input id="queue-lookup-id" name="operation_id" maxlength="36" autocomplete="off" spellcheck="false" required>
+          <button class="secondary" type="submit">查詢原流程</button>
+        </form>
+        <div id="queue-lookup-result">
+          <p id="queue-lookup-status" class="feedback" role="status"></p>
+          <button id="queue-track" class="secondary" type="button" hidden>追蹤原流程進度</button>
+          <p id="queue-track-status" class="feedback" role="status"></p>
+          <div id="queue-lookup-attempts"></div>
+        </div>
+        <ol id="queue-entries" aria-label="製作流程狀態"></ol>
+      </section>
+      <section id="control-center-panel" aria-label="控制中心 唯讀總覽">
+        <h3>控制中心（唯讀）</h3>
+        <button id="control-center-refresh" class="secondary" type="button">重新整理服務總覽</button>
+        <p id="control-center-status" class="feedback" role="status"></p>
+        <ul id="control-center-services" aria-label="服務清冊"></ul>
+        <div class="workflow-controls">
+          <label>檢視白名單日誌
+            <select id="control-center-log-id">
+              <option value="studio">studio.log</option>
+              <option value="host_admission">host-admission.log</option>
+              <option value="auto_producer">auto-producer.log</option>
+            </select>
+          </label>
+          <button id="control-center-log-load" class="quiet" type="button">讀取日誌</button>
+        </div>
+        <pre id="control-center-log-output" aria-label="服務日誌內容"></pre>
+      </section>
+      <section id="auto-prod-panel" aria-label="自動化產片中心">
+        <h3>自動化產片中心（零代理 Token）</h3>
+        <form id="auto-prod-form" class="workflow-controls">
+          <label>標題<input id="auto-prod-title" type="text" placeholder="例如：深夜自助洗衣店"></label>
+          <label>主題<input id="auto-prod-topic" type="text" placeholder="例如：橘貓與白襯衫"></label>
+          <label>執行模式
+            <select id="auto-prod-mode">
+              <option value="automated">automated（全本機零付費）</option>
+              <option value="local_ai">local_ai（本機 LLM 輔助）</option>
+              <option value="hybrid_ai">hybrid_ai（混合模式）</option>
+              <option value="cloud_ai">cloud_ai（雲端模式）</option>
+            </select>
+          </label>
+          <label>工作流 ID（選填）<input id="auto-prod-wfid" type="text" maxlength="36"></label>
+          <label>或匯入佇列原 ID（選填）<input id="auto-prod-wid" type="text" maxlength="36"></label>
+          <button class="secondary" type="submit">建立產片任務</button>
+        </form>
+        <button id="auto-prod-refresh" class="quiet" type="button">重新整理產片任務</button>
+        <p id="auto-prod-status" class="feedback" role="status"></p>
+        <ol id="auto-prod-jobs" aria-label="自動化產片任務清冊"></ol>
+        <video id="auto-prod-preview" controls hidden playsinline></video>
+        <form id="managed-schedule-form" class="workflow-controls">
+          <h4>每日排程（08:00–22:00）與 Gemini 自動前製</h4>
+          <p id="managed-sched-status" class="hint">排程狀態讀取中...</p>
+          <label>喚醒時間<input id="ms-wake-time" type="text" value="08:00" maxlength="5"></label>
+          <label>休眠時間<input id="ms-hibernate-time" type="text" value="22:00" maxlength="5"></label>
+          <label>每日產片目標<input id="ms-daily-goal" type="number" min="1" max="20" value="3"></label>
+          <label><input id="ms-auto-enabled" type="checkbox"> 啟用每日自主產片排程</label>
+          <label><input id="ms-gemini-auto" type="checkbox"> 無待辦時啟用 Gemini 自主劇本規劃</label>
+          <button class="secondary" type="submit">保存排程設定</button>
+          <button id="ms-skip-hibernate-btn" class="quiet" type="button">略過今晚休眠</button>
+          <button id="ms-pre-hibernate-btn" class="quiet" type="button">立即執行休眠前保護</button>
+        </form>
+      </section>
+      <section id="provider-hub-panel" aria-label="AI 供應商與六模式中心">
+        <h3>AI 供應商與執行模式中樞</h3>
+        <button id="provider-hub-refresh" class="quiet" type="button">檢查 AI 接口與模式</button>
+        <p id="provider-hub-status" class="feedback" role="status"></p>
+        <ul id="provider-hub-list" aria-label="已接入 AI 接口"></ul>
+        <form id="gemini-adapter-form" class="workflow-controls">
+          <h4>Gemini 前製轉接器設定（圖片 / 修圖 / Lyria 3 配樂）</h4>
+          <label>路由模式
+            <select id="gemini-route-mode">
+              <option value="comfyui">comfyui（預設本機）</option>
+              <option value="comfyui_then_gemini">comfyui_then_gemini</option>
+              <option value="gemini_then_comfyui">gemini_then_comfyui</option>
+              <option value="gemini">gemini</option>
+            </select>
+          </label>
+          <label>圖片模型
+            <select id="gemini-image-model">
+              <option value="gemini-3.1-flash-image-preview">gemini-3.1-flash-image-preview</option>
+              <option value="gemini-3-pro-image-preview">gemini-3-pro-image-preview</option>
+              <option value="gemini-2.5-flash-image">gemini-2.5-flash-image</option>
+            </select>
+          </label>
+          <label>配樂模型
+            <select id="gemini-music-model">
+              <option value="lyria-3-clip-preview">lyria-3-clip-preview</option>
+              <option value="lyria-3-pro-preview">lyria-3-pro-preview</option>
+            </select>
+          </label>
+          <label>畫幅
+            <select id="gemini-aspect-ratio">
+              <option value="9:16">9:16</option>
+              <option value="16:9">16:9</option>
+              <option value="1:1">1:1</option>
+            </select>
+          </label>
+          <label><input id="gemini-music-enabled" type="checkbox"> 缺配樂時啟用 Lyria 3 補件</label>
+          <label><input id="gemini-allow-paid" type="checkbox"> 允許 Gemini 付費 API 呼叫</label>
+          <button class="secondary" type="submit">保存 Gemini 轉接器設定</button>
+          <p id="gemini-adapter-status" class="feedback" role="status"></p>
+        </form>
+        <form id="youtube-publisher-form" class="workflow-controls">
+          <h4>YouTube 最小自動發布設定（僅定時上傳與播放清單）</h4>
+          <p id="yt-pub-auth-status" class="hint">授權頻道：尚未授權</p>
+          <label>每日發布上限<input id="yt-pub-daily-limit" type="number" min="1" max="10" value="3"></label>
+          <label>發布時間（台灣時間，逗號分隔）<input id="yt-pub-times" type="text" value="07:30,12:30,19:30"></label>
+          <label>作品播放清單對照 JSON<input id="yt-pub-playlists" type="text" value="{}"></label>
+          <label><input id="yt-pub-kids" type="checkbox"> 設為兒童向內容（COPPA）</label>
+          <label><input id="yt-pub-synthetic" type="checkbox" checked> 揭露包含 AI 合成／變造內容</label>
+          <label><input id="yt-pub-enabled" type="checkbox"> 啟用自動發布（未勾選即暫停）</label>
+          <button class="secondary" type="submit">保存 YouTube 發布設定</button>
+          <p id="yt-pub-status" class="feedback" role="status"></p>
+        </form>
+        <form id="adaptive-router-form" class="workflow-controls">
+          <h4>自主雲端決策與每日額度硬限制</h4>
+          <label>Gemini 每日額度（cents）<input id="ar-limit-gemini" type="number" min="0" step="1" value="0"></label>
+          <label><input id="ar-auto-cloud" type="checkbox" checked> 複雜場景自動路由至雲端（受每日額度硬限制）</label>
+          <button class="secondary" type="submit">保存每日額度與路由設定</button>
+          <p id="adaptive-router-status" class="feedback" role="status"></p>
+          <p id="adaptive-router-summary" class="hint"></p>
+        </form>
+      </section>
+      <section id="tech-encyclopedia-panel" aria-label="可搜尋技術百科">
+        <h3>可搜尋技術百科</h3>
+        <div class="workflow-controls">
+          <label>關鍵字搜尋<input id="wiki-search-input" type="search" placeholder="輸入名稱、用途、硬體、授權或 ID"></label>
+          <label>狀態篩選
+            <select id="wiki-status-filter">
+              <option value="all">全部狀態</option>
+              <option value="formal">正式（formal）</option>
+              <option value="optional">選用（optional）</option>
+              <option value="experimental">實驗（experimental）</option>
+              <option value="not_integrated">未整合／候選（not_integrated）</option>
+              <option value="retired">已退役（retired）</option>
+              <option value="incompatible">不相容（incompatible）</option>
+            </select>
+          </label>
+          <label>分類篩選
+            <select id="wiki-category-filter">
+              <option value="all">全部分類</option>
+            </select>
+          </label>
+          <button id="wiki-refresh" class="quiet" type="button">重新整理百科</button>
+        </div>
+        <p id="wiki-status" class="feedback" role="status"></p>
+        <ul id="wiki-results" aria-label="技術百科結果清單"></ul>
+      </section>
+    </div>
+  </dialog>
+  <script type="module" src="/about.js"></script>
+</body>
+</html>

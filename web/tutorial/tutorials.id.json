@@ -1,0 +1,279 @@
+{
+  "schema": "ls5-tutorial-v1",
+  "locale": "id",
+  "offline": true,
+  "notice": "Konten disertakan dalam aplikasi; tidak menghubungi jaringan, tidak memanggil model besar, dan tidak memerlukan Blender, ComfyUI, atau API cloud.",
+  "depths": {
+    "quick": {
+      "title": "Mulai cepat",
+      "summary": "Penyiapan awal dan produksi sekali klik",
+      "minutes": 5,
+      "steps": [
+        {
+          "id": "quick-1",
+          "title": "Pilih cara kerja",
+          "body": [
+            "Saat pertama dibuka, pilih sepenuhnya lokal, sepenuhnya cloud, atau hibrida. Langkah ini hanya mencatat pilihan; sebelum dikonfirmasi tidak ada model yang diunduh.",
+            "Jika ragu, mulai dengan hibrida; nanti bisa diubah di Layanan dan biaya."
+          ],
+          "flow": [
+            "Buka 拍板",
+            "Pilih cara kerja",
+            "Lihat rekomendasi",
+            "Konfirmasi"
+          ],
+          "mock": "services"
+        },
+        {
+          "id": "quick-2",
+          "title": "Atur layanan dan biaya",
+          "body": [
+            "Untuk memakai cloud, isi API key dan batas per eksekusi di Layanan dan biaya; jalur lokal boleh melewatinya.",
+            "Setiap eksekusi berbayar tetap melewati pra-pemeriksaan sendiri, jadi menyimpan kunci tidak menagih otomatis."
+          ],
+          "flow": [
+            "Buka Layanan dan biaya",
+            "Pilih layanan",
+            "Isi batas",
+            "Simpan"
+          ],
+          "mock": "services"
+        },
+        {
+          "id": "quick-3",
+          "title": "Isi bidikan tunggal pertama",
+          "body": [
+            "Di Studio bidikan tunggal, isi cerita, bidikan, dan prompt, lalu pilih bahasa dan rasio. Tiga kolom ini isi minimum yang disimpan.",
+            "Mulai dari contoh, lalu ganti dengan teks Anda."
+          ],
+          "flow": [
+            "Cerita",
+            "Bidikan",
+            "Prompt",
+            "Bahasa dan rasio"
+          ],
+          "fill": {
+            "story": "Toko buku di malam hujan; pegawai merapikan tumpukan buku terakhir.",
+            "shot": "Pegawai menaruh buku di rak dan menoleh ke pintu.",
+            "prompt": "Cahaya hangat, 35mm, dorong pelan, suara hujan"
+          }
+        },
+        {
+          "id": "quick-4",
+          "title": "Simpan dan catat ID operasi asli",
+          "body": [
+            "Tekan Simpan bidikan tunggal dan Anda mendapat ID operasi asli; pencarian, rekonsiliasi, dan perbaikan memakai ID yang sama.",
+            "Simpan sebelum membuat, dan jangan kirim ulang isi berbeda dengan ID yang sama."
+          ],
+          "flow": [
+            "Isi",
+            "Simpan bidikan tunggal",
+            "Catat ID operasi asli",
+            "Cari tanda terima"
+          ]
+        },
+        {
+          "id": "quick-5",
+          "title": "Produksi sekali klik",
+          "body": [
+            "Buka kanvas alur kerja, pilih alur yang disetujui, lalu kirim dari bidikan tunggal. Alur Comfy membuat gambarnya; 拍板 menyimpan tanda terima dan versi.",
+            "Setelah selesai, tinjau di papan cerita episode 1; perbaiki masalah dengan ID operasi asli yang sama, jangan buka bidikan baru."
+          ],
+          "flow": [
+            "Pilih alur kerja",
+            "Pra-pemeriksaan produksi",
+            "Kirim",
+            "Tinjau"
+          ],
+          "mock": "workflow"
+        }
+      ]
+    },
+    "standard": {
+      "title": "Standar",
+      "summary": "Alur produksi lengkap dan fitur umum",
+      "minutes": 20,
+      "steps": [
+        {
+          "id": "standard-1",
+          "title": "Perencanaan dan papan cerita",
+          "body": [
+            "Tulis alur cerita dan urutan bidikan dengan jelas sebelum membuat. Papan cerita episode 1 menunjukkan ritme seluruh episode dan bidikan yang kurang.",
+            "Ubah hanya bidikan yang benar-benar perlu; aset dan tanda terima yang sudah diterima tidak dibuat ulang."
+          ],
+          "flow": [
+            "Cerita",
+            "Daftar bidikan",
+            "Draf papan cerita",
+            "Daftar bidikan kurang"
+          ]
+        },
+        {
+          "id": "standard-2",
+          "title": "Aset dan versi karakter",
+          "body": [
+            "Di papan cerita episode 1, impor aset, adopsi versi, dan catat keterangan hak pakai. Setelah adopsi baru ada tanda terima aset yang bisa diperiksa.",
+            "Saat karakter atau latar berganti versi, tanda terima lama disimpan untuk pembandingan dan pengembalian."
+          ],
+          "flow": [
+            "Impor aset",
+            "Catat hak pakai",
+            "Adopsi versi",
+            "Catat ID operasi"
+          ],
+          "mock": "episode"
+        },
+        {
+          "id": "standard-3",
+          "title": "Alur kerja yang disetujui",
+          "body": [
+            "Kanvas alur kerja mengelola kanvas kemampuan: model mana, node mana. Hanya alur yang disetujui yang boleh dikirim.",
+            "Jika model, versi, atau sambungan berubah, jalankan pra-pemeriksaan lagi; jangan pakai persetujuan lama."
+          ],
+          "flow": [
+            "Buat atau pilih alur",
+            "Periksa versi model",
+            "Setujui",
+            "Kirim"
+          ],
+          "mock": "workflow"
+        },
+        {
+          "id": "standard-4",
+          "title": "Pembuatan dan rekonsiliasi",
+          "body": [
+            "Setelah bidikan tunggal dikirim, lihat berhasil atau gagal di antrean produksi. Setiap pekerjaan punya ID operasi asli; jika gagal, periksa pekerjaan asli sebelum memutuskan ulang.",
+            "Jika hasil tidak diketahui, jangan kirim ulang; rekonsiliasi dulu dengan ID operasi asli agar tidak menagih dua kali atau membuat ganda."
+          ],
+          "flow": [
+            "Kirim",
+            "Antrean produksi",
+            "Periksa ID operasi asli",
+            "Ulangi setelah rekonsiliasi"
+          ]
+        },
+        {
+          "id": "standard-5",
+          "title": "Peninjauan dan penyuntingan",
+          "body": [
+            "Papan cerita episode 1 menyediakan tinjauan video, penggabungan film penuh, dan tinjauan di ponsel. Perbaiki yang kurang dengan kembali ke bidikan tunggal, bukan menyunting berkas keluaran.",
+            "Versi penggabungan dan tinjauan sama-sama punya tanda terima; gunakan versi yang sama saat menyerahkan."
+          ],
+          "flow": [
+            "Tinjau",
+            "Pilih bidikan bermasalah",
+            "Perbaiki di bidikan tunggal",
+            "Gabungkan ulang"
+          ],
+          "mock": "episode"
+        },
+        {
+          "id": "standard-6",
+          "title": "Penyerahan dan publikasi",
+          "body": [
+            "Setelah penggabungan film penuh selesai, unduh salinan tinjauan dan periksa subteks, suara, dan rasio.",
+            "Publikasi dan penjadwalan adalah tindakan resmi; jangan publikasikan tanpa otorisasi yang jelas."
+          ],
+          "flow": [
+            "Gabungkan film penuh",
+            "Unduh salinan tinjauan",
+            "Periksa spesifikasi",
+            "Publikasikan setelah otorisasi"
+          ],
+          "mock": "episode"
+        }
+      ]
+    },
+    "advanced": {
+      "title": "Lanjutan",
+      "summary": "Pilihan teknis, sumber daya perangkat keras, dan perbaikan sebagian",
+      "minutes": 30,
+      "steps": [
+        {
+          "id": "advanced-1",
+          "title": "Pilihan teknis",
+          "body": [
+            "Sepenuhnya lokal, sepenuhnya cloud, dan hibrida berbeda pada perangkat keras, lisensi, dan keterulangan. Lihat tahap yang paling berat lebih dulu, lalu tentukan di mana dijalankan.",
+            "Di lokal, perhatikan VRAM dan disk; bila cloud sudah punya kemampuan lengkap, tidak perlu mengunduh model lokal untuk kemampuan yang sama."
+          ],
+          "flow": [
+            "Daftar kebutuhan tahap",
+            "Bandingkan perangkat lokal",
+            "Bandingkan otorisasi cloud",
+            "Pilih konfigurasi terkecil yang efektif"
+          ]
+        },
+        {
+          "id": "advanced-2",
+          "title": "Sumber daya perangkat keras",
+          "body": [
+            "Jalankan hanya satu tugas GPU pada satu waktu; bila VRAM kurang, turunkan setelan atau pindah ke cloud, jangan dipaksakan.",
+            "Sisakan ruang aman di disk dan periksa ruang kosong sebelum mengunduh. Keadaan saat ini terlihat di panel sumber daya."
+          ],
+          "flow": [
+            "Lihat VRAM dan RAM",
+            "Lihat sisa disk",
+            "Antrekan satu tugas GPU",
+            "Sisakan ruang aman"
+          ]
+        },
+        {
+          "id": "advanced-3",
+          "title": "Model dan versi",
+          "body": [
+            "Gunakan hanya model dan versi alur kerja yang disetujui; mengganti versi perlu pra-pemeriksaan dan tidak boleh menimpa versi resmi.",
+            "Aset dan model yang sudah diterima dipakai ulang sebagai salinan yang sama; jangan unduh atau buat ulang."
+          ],
+          "flow": [
+            "Daftar versi",
+            "Versi disetujui",
+            "Pra-pemeriksaan ganti versi",
+            "Simpan tanda terima lama"
+          ]
+        },
+        {
+          "id": "advanced-4",
+          "title": "Klasifikasi kegagalan",
+          "body": [
+            "Pisahkan dulu konfigurasi, sumber daya, sumber, dan tidak diketahui. Untuk pekerjaan tidak diketahui, cukup rekonsiliasi dengan ID operasi asli; jangan kirim ulang.",
+            "Simpan pesan galat apa adanya; sebelum mengulang, pastikan tahap itu belum berhasil."
+          ],
+          "flow": [
+            "Baca galat",
+            "Klasifikasikan",
+            "Periksa ID operasi asli",
+            "Putuskan ulang atau berhenti"
+          ]
+        },
+        {
+          "id": "advanced-5",
+          "title": "Perbaikan sebagian",
+          "body": [
+            "Ulangi hanya bidikan atau tahap yang gagal dan simpan bagian yang sudah selesai; begitulah tanda terima dan versi tetap cocok.",
+            "Setelah perbaikan, periksa apakah tanda terima dengan ID operasi asli yang sama diperbarui, bukan membuat ID baru."
+          ],
+          "flow": [
+            "Temukan tahap gagal",
+            "Ulangi tahap itu saja",
+            "Periksa ID yang sama",
+            "Perbarui versi penyerahan"
+          ]
+        },
+        {
+          "id": "advanced-6",
+          "title": "Daftar dan pengembalian",
+          "body": [
+            "Sebelum menyerahkan, pastikan di katalog apakah setiap kemampuan resmi, opsional, eksperimental, atau purnatugas; jangan perlakukan riset sebagai kemampuan resmi.",
+            "Saat mengembalikan, simpan versi asli, tanda terima, dan data; tentukan versi tujuan sebelum bertindak."
+          ],
+          "flow": [
+            "Lihat status katalog",
+            "Catat versi saat ini",
+            "Simpan tanda terima",
+            "Verifikasi ulang setelah kembali"
+          ]
+        }
+      ]
+    }
+  }
+}

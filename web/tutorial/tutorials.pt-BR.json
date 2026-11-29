@@ -1,0 +1,279 @@
+{
+  "schema": "ls5-tutorial-v1",
+  "locale": "pt-BR",
+  "offline": true,
+  "notice": "O conteúdo vem com o aplicativo; não se conecta à rede, não chama modelo grande e não precisa de Blender, ComfyUI ou API de nuvem.",
+  "depths": {
+    "quick": {
+      "title": "Início rápido",
+      "summary": "Configuração inicial e produção com um clique",
+      "minutes": 5,
+      "steps": [
+        {
+          "id": "quick-1",
+          "title": "Escolha como trabalhar",
+          "body": [
+            "Na primeira abertura, escolha totalmente local, totalmente na nuvem ou híbrido. Esta etapa só registra a escolha; nada é baixado antes da confirmação.",
+            "Se estiver em dúvida, comece com híbrido; dá para mudar depois em Serviços e custos."
+          ],
+          "flow": [
+            "Abrir o 拍板",
+            "Escolher como trabalhar",
+            "Ver a recomendação",
+            "Confirmar"
+          ],
+          "mock": "services"
+        },
+        {
+          "id": "quick-2",
+          "title": "Configure serviços e custos",
+          "body": [
+            "Para usar a nuvem, informe a chave de API e o limite por execução em Serviços e custos; a rota local pode pular.",
+            "Toda execução paga passa por uma pré-verificação própria, então guardar a chave não cobra nada sozinho."
+          ],
+          "flow": [
+            "Abrir Serviços e custos",
+            "Escolher o serviço",
+            "Informar o limite",
+            "Salvar"
+          ],
+          "mock": "services"
+        },
+        {
+          "id": "quick-3",
+          "title": "Preencha o primeiro plano único",
+          "body": [
+            "No Estúdio de plano único, preencha a história, o plano e o prompt e escolha o idioma e o formato. Esses três campos são o mínimo que um salvamento guarda.",
+            "Comece pelo exemplo e substitua pelo seu texto."
+          ],
+          "flow": [
+            "História",
+            "Plano",
+            "Prompt",
+            "Idioma e formato"
+          ],
+          "fill": {
+            "story": "Uma livraria numa noite de chuva; o atendente organiza a última pilha de livros.",
+            "shot": "O atendente põe um livro na estante e olha para a porta.",
+            "prompt": "Luz quente, 35mm, aproximação lenta, som de chuva"
+          }
+        },
+        {
+          "id": "quick-4",
+          "title": "Salve e anote o ID da operação original",
+          "body": [
+            "Ao pressionar Salvar plano único você recebe o ID da operação original; consultas, conciliação e reparo usam esse mesmo ID.",
+            "Salve antes de gerar e nunca reenvie conteúdo diferente com o mesmo ID."
+          ],
+          "flow": [
+            "Preencher",
+            "Salvar plano único",
+            "Anotar o ID da operação original",
+            "Consultar o recibo"
+          ]
+        },
+        {
+          "id": "quick-5",
+          "title": "Produção com um clique",
+          "body": [
+            "Vá ao canva de fluxo de trabalho, escolha um fluxo aprovado e envie a partir do plano único. O fluxo Comfy gera a imagem; o 拍板 guarda recibos e versões.",
+            "Ao terminar, revise no storyboard do episódio 1; corrija problemas com o mesmo ID de operação original, sem abrir um novo plano."
+          ],
+          "flow": [
+            "Escolher um fluxo",
+            "Pré-verificação de produção",
+            "Enviar",
+            "Revisar"
+          ],
+          "mock": "workflow"
+        }
+      ]
+    },
+    "standard": {
+      "title": "Padrão",
+      "summary": "O fluxo completo de produção e os recursos comuns",
+      "minutes": 20,
+      "steps": [
+        {
+          "id": "standard-1",
+          "title": "Planejamento e storyboard",
+          "body": [
+            "Escreva claramente a linha da história e a ordem dos planos antes de gerar. O storyboard do episódio 1 mostra o ritmo do episódio inteiro e qual plano falta.",
+            "Mude apenas os planos que realmente precisam; ativos e recibos aceitos não são refeitos."
+          ],
+          "flow": [
+            "História",
+            "Lista de planos",
+            "Rascunho do storyboard",
+            "Lista de planos faltantes"
+          ]
+        },
+        {
+          "id": "standard-2",
+          "title": "Ativos e versões de personagem",
+          "body": [
+            "No storyboard do episódio 1, importe ativos, adote versões e registre os direitos de uso. Só depois da adoção existe um recibo de ativo verificável.",
+            "Quando o personagem ou a cena muda de versão, o recibo antigo é mantido para comparação e retorno."
+          ],
+          "flow": [
+            "Importar ativos",
+            "Registrar direitos",
+            "Adotar versão",
+            "Anotar o ID da operação"
+          ],
+          "mock": "episode"
+        },
+        {
+          "id": "standard-3",
+          "title": "Fluxos aprovados",
+          "body": [
+            "O canva de fluxo gerencia o canva de capacidades: qual modelo, quais nós. Só fluxos aprovados podem ser despachados.",
+            "Se o modelo, a versão ou a ligação mudar, refaça a pré-verificação em vez de reutilizar a aprovação antiga."
+          ],
+          "flow": [
+            "Criar ou escolher fluxo",
+            "Conferir versões de modelo",
+            "Aprovar",
+            "Despachar"
+          ],
+          "mock": "workflow"
+        },
+        {
+          "id": "standard-4",
+          "title": "Geração e conciliação",
+          "body": [
+            "Depois de enviar um plano único, veja sucesso ou falha na fila de produção. Cada trabalho tem um ID de operação original; em caso de falha, confira o trabalho original antes de decidir repetir.",
+            "Quando o resultado é desconhecido, não reenvie; concilie primeiro pelo ID de operação original para evitar cobrança dupla ou geração duplicada."
+          ],
+          "flow": [
+            "Enviar",
+            "Fila de produção",
+            "Conferir o ID de operação original",
+            "Repetir só após conciliar"
+          ]
+        },
+        {
+          "id": "standard-5",
+          "title": "Revisão e edição",
+          "body": [
+            "O storyboard do episódio 1 oferece revisão de vídeo, montagem do filme completo e revisão no celular. Corrija o que não funcionar voltando ao plano único, não editando o arquivo de saída.",
+            "Versões de montagem e de revisão têm recibos; entregue a mesma versão."
+          ],
+          "flow": [
+            "Revisar",
+            "Escolher os planos com problema",
+            "Corrigir no plano único",
+            "Montar de novo"
+          ],
+          "mock": "episode"
+        },
+        {
+          "id": "standard-6",
+          "title": "Entrega e publicação",
+          "body": [
+            "Terminada a montagem completa, baixe a cópia de revisão e confira legendas, som e proporção.",
+            "Publicação e agendamento são ações formais; não publique sem autorização explícita."
+          ],
+          "flow": [
+            "Montagem completa",
+            "Baixar a cópia de revisão",
+            "Conferir a especificação",
+            "Publicar após autorização"
+          ],
+          "mock": "episode"
+        }
+      ]
+    },
+    "advanced": {
+      "title": "Avançado",
+      "summary": "Escolhas técnicas, recursos de hardware e reparo parcial",
+      "minutes": 30,
+      "steps": [
+        {
+          "id": "advanced-1",
+          "title": "Escolhas técnicas",
+          "body": [
+            "Totalmente local, totalmente na nuvem e híbrido diferem em hardware, licença e reprodutibilidade. Veja primeiro a etapa mais exigente e decida onde ela roda.",
+            "No local, observe VRAM e disco; quando a nuvem já tem a capacidade completa, não baixe modelo local só por isso."
+          ],
+          "flow": [
+            "Listar as exigências das etapas",
+            "Comparar o hardware local",
+            "Comparar a autorização da nuvem",
+            "Escolher a menor configuração eficaz"
+          ]
+        },
+        {
+          "id": "advanced-2",
+          "title": "Recursos de hardware",
+          "body": [
+            "Rode apenas um trabalho de GPU por vez; com VRAM curta, reduza a configuração ou vá para a nuvem em vez de forçar.",
+            "Mantenha margem de segurança no disco e confira o espaço livre antes de baixar. O painel de recursos mostra o estado atual."
+          ],
+          "flow": [
+            "Ver VRAM e RAM",
+            "Ver o disco livre",
+            "Enfileirar um trabalho de GPU",
+            "Manter margem de segurança"
+          ]
+        },
+        {
+          "id": "advanced-3",
+          "title": "Modelos e versões",
+          "body": [
+            "Use apenas modelos e versões de fluxo aprovados; trocar a versão exige nova pré-verificação e não pode sobrescrever a versão formal.",
+            "Ativos e modelos aceitos são reaproveitados como a mesma cópia; não baixe nem gere de novo."
+          ],
+          "flow": [
+            "Lista de versões",
+            "Versão aprovada",
+            "Pré-verificação na troca",
+            "Manter o recibo antigo"
+          ]
+        },
+        {
+          "id": "advanced-4",
+          "title": "Classificar falhas",
+          "body": [
+            "Primeiro separe configuração, recursos, origem e desconhecido. Para trabalho desconhecido, concilie apenas pelo ID de operação original; não reenvie.",
+            "Guarde a mensagem de erro como está; antes de repetir, confirme se aquela etapa já deu certo."
+          ],
+          "flow": [
+            "Ler o erro",
+            "Classificar",
+            "Conferir o ID de operação original",
+            "Decidir repetir ou parar"
+          ]
+        },
+        {
+          "id": "advanced-5",
+          "title": "Reparo parcial",
+          "body": [
+            "Refaça apenas o plano ou a etapa que falhou e mantenha o que já terminou; só assim recibos e versões batem.",
+            "Depois do reparo, confira se o recibo do mesmo ID de operação original foi atualizado, em vez de criar um novo ID."
+          ],
+          "flow": [
+            "Localizar a etapa falha",
+            "Rodar só essa etapa",
+            "Conferir o mesmo ID",
+            "Atualizar a versão entregue"
+          ]
+        },
+        {
+          "id": "advanced-6",
+          "title": "Inventário e retorno",
+          "body": [
+            "Antes de entregar, use o catálogo para confirmar se cada capacidade é formal, opcional, experimental ou descontinuada; nunca trate pesquisa como capacidade formal.",
+            "No retorno, mantenha a versão original, os recibos e os dados; decida para qual versão voltar antes de agir."
+          ],
+          "flow": [
+            "Ver o status do catálogo",
+            "Anotar a versão atual",
+            "Manter os recibos",
+            "Verificar de novo após voltar"
+          ]
+        }
+      ]
+    }
+  }
+}

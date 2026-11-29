@@ -1,0 +1,39 @@
+Copyright © 2026 林宏達 (Lin Hong-Da)
+
+Clapperboard (拍板) — LS5
+
+Original software
+=================
+Copyright © 2026 林宏達. Original code that the copyright holder is entitled to
+license is released under the GNU General Public License, version 3 only
+(GPL-3.0-only). The complete license text is in LICENSE.
+
+This repository is the public source export for the 2.1.0 release. The
+application source in it corresponds to the application tree inside the
+released package. Build-machine paths were replaced with release-environment
+lookups; private production pipelines, story canon, media, model weights and
+channel data are not part of this source distribution.
+
+Historical grant
+================
+Releases up to and including v2.0.2 were published under the MIT license. That
+grant is not revoked for the material it covered. The original notice is kept
+verbatim in LICENSES/LS5-through-v2.0.2-MIT.txt.
+
+Third-party material
+====================
+Adapted or incorporated third-party source keeps its own license and notices.
+See THIRD_PARTY_NOTICES.md, THIRD_PARTY_LICENSES.json and LICENSES/.
+
+Content and identity
+====================
+Characters, stories, scripts, story canon, voice recordings, footage, music,
+LoRA weights, model weights and channel identities are not licensed by this
+file. They are not part of this repository or its releases, or are provided
+separately under their own terms.
+
+No warranty
+===========
+This software is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE. See the GNU General Public License for details.

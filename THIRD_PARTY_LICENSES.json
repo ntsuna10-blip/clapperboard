@@ -1,0 +1,817 @@
+{
+  "schema": "clapperboard-third-party-licenses/1",
+  "generated_for": "Clapperboard 2.1.0 public source repository and release package",
+  "sources": {
+    "lock": "requirements-lock.txt (release base)",
+    "wheelhouse": "locked wheelhouse (byte-identical to the lock resolution)",
+    "method": "wheel METADATA (License-Expression / License field / license classifiers)"
+  },
+  "distributed_adapted_source": [
+    {
+      "component": "comfyui-auto-drama",
+      "spdx": "MIT",
+      "copyright": "Copyright (c) 2026 comfyui-project contributors",
+      "source": "https://github.com/qiukaihui/comfyui-auto-drama",
+      "used_in": [
+        "app/production/failure_codes.py",
+        "app/production/assemble_comfy.py"
+      ],
+      "license_file": "LICENSES/comfyui-auto-drama-MIT.txt",
+      "distributed": true
+    }
+  ],
+  "historical_license": {
+    "component": "Clapperboard / LS5 through v2.0.2",
+    "spdx": "MIT",
+    "holder": "林宏達 (historical notice kept verbatim in the license file)",
+    "license_file": "LICENSES/LS5-through-v2.0.2-MIT.txt",
+    "note": "historical grant kept verbatim in LICENSES/LS5-through-v2.0.2-MIT.txt; it is not revoked by the later GPL-3.0-only release"
+  },
+  "not_distributed_third_party_source": [
+    {
+      "component": "ComfyUI-StoryboardEditor",
+      "spdx": "MIT",
+      "copyright": "Copyright (c) 2026 joshua1688",
+      "source": "https://github.com/joshua1688/ComfyUI-StoryboardEditor",
+      "adapted_base": "fbec86406b56eb88f1db47648927bd452fc951c3",
+      "distributed": false,
+      "note": "adapted integration lives in the source repository only, not in this package"
+    }
+  ],
+  "declared_python_dependencies": [
+    {
+      "name": "annotated-types",
+      "version": "0.8.0",
+      "license": "MIT",
+      "license_classifiers": [
+        "License :: OSI Approved :: MIT License"
+      ],
+      "homepage": "https://github.com/annotated-types/annotated-types",
+      "wheel": "annotated_types-0.8.0-py3-none-any.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "anyio",
+      "version": "4.16.0",
+      "license": "MIT",
+      "license_classifiers": [],
+      "homepage": "",
+      "wheel": "anyio-4.16.0-py3-none-any.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "attrs",
+      "version": "26.1.0",
+      "license": "MIT",
+      "license_classifiers": [],
+      "homepage": "",
+      "wheel": "attrs-26.1.0-py3-none-any.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "cffi",
+      "version": "2.1.1",
+      "license": "MIT-0",
+      "license_classifiers": [],
+      "homepage": "",
+      "wheel": "cffi-2.1.1-cp314-cp314-win_amd64.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "click",
+      "version": "8.5.1",
+      "license": "BSD-3-Clause",
+      "license_classifiers": [],
+      "homepage": "https://github.com/pallets/click/",
+      "wheel": "click-8.5.1-py3-none-any.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "colorama",
+      "version": "0.4.6",
+      "license": "",
+      "license_classifiers": [
+        "License :: OSI Approved :: BSD License"
+      ],
+      "homepage": "https://github.com/tartley/colorama",
+      "wheel": "colorama-0.4.6-py2.py3-none-any.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "cryptography",
+      "version": "50.0.2",
+      "license": "Apache-2.0 OR BSD-3-Clause",
+      "license_classifiers": [],
+      "homepage": "https://github.com/pyca/cryptography",
+      "wheel": "cryptography-50.0.2-cp311-abi3-win_amd64.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "greenlet",
+      "version": "3.5.6",
+      "license": "MIT AND PSF-2.0",
+      "license_classifiers": [],
+      "homepage": "https://greenlet.readthedocs.io",
+      "wheel": "greenlet-3.5.6-cp314-cp314-win_amd64.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "h11",
+      "version": "0.16.0",
+      "license": "MIT",
+      "license_classifiers": [
+        "License :: OSI Approved :: MIT License"
+      ],
+      "homepage": "https://github.com/python-hyper/h11",
+      "wheel": "h11-0.16.0-py3-none-any.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "httpcore2",
+      "version": "2.16.2",
+      "license": "BSD-3-Clause",
+      "license_classifiers": [
+        "License :: OSI Approved :: BSD License"
+      ],
+      "homepage": "https://github.com/pydantic/httpx2",
+      "wheel": "httpcore2-2.16.2-py3-none-any.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "httpx2",
+      "version": "2.16.2",
+      "license": "BSD-3-Clause",
+      "license_classifiers": [
+        "License :: OSI Approved :: BSD License"
+      ],
+      "homepage": "https://github.com/pydantic/httpx2",
+      "wheel": "httpx2-2.16.2-py3-none-any.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "idna",
+      "version": "3.20",
+      "license": "BSD-3-Clause",
+      "license_classifiers": [],
+      "homepage": "https://github.com/kjd/idna",
+      "wheel": "idna-3.20-py3-none-any.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "iniconfig",
+      "version": "2.3.1",
+      "license": "MIT",
+      "license_classifiers": [],
+      "homepage": "https://github.com/pytest-dev/iniconfig",
+      "wheel": "iniconfig-2.3.1-py3-none-any.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "jsonschema",
+      "version": "4.26.0",
+      "license": "MIT",
+      "license_classifiers": [],
+      "homepage": "https://github.com/python-jsonschema/jsonschema",
+      "wheel": "jsonschema-4.26.0-py3-none-any.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "jsonschema-specifications",
+      "version": "2025.9.1",
+      "license": "MIT",
+      "license_classifiers": [],
+      "homepage": "https://github.com/python-jsonschema/jsonschema-specifications",
+      "wheel": "jsonschema_specifications-2025.9.1-py3-none-any.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "mcp",
+      "version": "2.3.0",
+      "license": "MIT",
+      "license_classifiers": [
+        "License :: OSI Approved :: MIT License"
+      ],
+      "homepage": "https://modelcontextprotocol.io",
+      "wheel": "mcp-2.3.0-py3-none-any.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "mcp-types",
+      "version": "2.3.0",
+      "license": "MIT",
+      "license_classifiers": [
+        "License :: OSI Approved :: MIT License"
+      ],
+      "homepage": "https://modelcontextprotocol.io",
+      "wheel": "mcp_types-2.3.0-py3-none-any.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "opentelemetry-api",
+      "version": "1.45.2",
+      "license": "Apache-2.0",
+      "license_classifiers": [],
+      "homepage": "https://github.com/open-telemetry/opentelemetry-python/tree/main/opentelemetry-api",
+      "wheel": "opentelemetry_api-1.45.2-py3-none-any.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "packaging",
+      "version": "26.3",
+      "license": "Apache-2.0 OR BSD-2-Clause",
+      "license_classifiers": [],
+      "homepage": "https://github.com/pypa/packaging",
+      "wheel": "packaging-26.3-py3-none-any.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "pillow",
+      "version": "13.0.0",
+      "license": "MIT-CMU",
+      "license_classifiers": [],
+      "homepage": "https://python-pillow.org",
+      "wheel": "pillow-13.0.0-cp314-cp314-win_amd64.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "playwright",
+      "version": "1.65.2",
+      "license": "Apache-2.0",
+      "license_classifiers": [],
+      "homepage": "https://github.com/Microsoft/playwright-python",
+      "wheel": "playwright-1.65.2-py3-none-any.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "pluggy",
+      "version": "1.7.0",
+      "license": "MIT",
+      "license_classifiers": [
+        "License :: OSI Approved :: MIT License"
+      ],
+      "homepage": "https://github.com/pytest-dev/pluggy",
+      "wheel": "pluggy-1.7.0-py3-none-any.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "pycparser",
+      "version": "3.12",
+      "license": "BSD-3-Clause",
+      "license_classifiers": [],
+      "homepage": "https://github.com/eliben/pycparser",
+      "wheel": "pycparser-3.12-py3-none-any.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "pydantic",
+      "version": "2.14.3",
+      "license": "MIT",
+      "license_classifiers": [],
+      "homepage": "https://github.com/pydantic/pydantic",
+      "wheel": "pydantic-2.14.3-py3-none-any.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "pydantic_core",
+      "version": "2.50.4",
+      "license": "MIT",
+      "license_classifiers": [],
+      "homepage": "https://github.com/pydantic/pydantic",
+      "wheel": "pydantic_core-2.50.4-cp314-cp314-win_amd64.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "Pygments",
+      "version": "2.21.0",
+      "license": "BSD-2-Clause",
+      "license_classifiers": [],
+      "homepage": "https://pygments.org",
+      "wheel": "pygments-2.21.0-py3-none-any.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "PyJWT",
+      "version": "2.15.1",
+      "license": "MIT",
+      "license_classifiers": [],
+      "homepage": "https://github.com/jpadilla/pyjwt",
+      "wheel": "pyjwt-2.15.1-py3-none-any.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "pytest",
+      "version": "9.2.0",
+      "license": "MIT",
+      "license_classifiers": [],
+      "homepage": "https://docs.pytest.org/en/latest/",
+      "wheel": "pytest-9.2.0-py3-none-any.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "python-multipart",
+      "version": "0.0.34",
+      "license": "Apache-2.0",
+      "license_classifiers": [
+        "License :: OSI Approved :: Apache Software License"
+      ],
+      "homepage": "https://github.com/Kludex/python-multipart",
+      "wheel": "python_multipart-0.0.34-py3-none-any.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "pywin32",
+      "version": "312",
+      "license": "PSF",
+      "license_classifiers": [
+        "License :: OSI Approved :: Python Software Foundation License"
+      ],
+      "homepage": "https://github.com/mhammond/pywin32",
+      "wheel": "pywin32-312-cp314-cp314-win_amd64.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "PyYAML",
+      "version": "6.0.3",
+      "license": "MIT",
+      "license_classifiers": [
+        "License :: OSI Approved :: MIT License"
+      ],
+      "homepage": "https://pyyaml.org/",
+      "wheel": "pyyaml-6.0.3-cp314-cp314-win_amd64.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "referencing",
+      "version": "0.37.0",
+      "license": "MIT",
+      "license_classifiers": [],
+      "homepage": "https://github.com/python-jsonschema/referencing",
+      "wheel": "referencing-0.37.0-py3-none-any.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "rpds-py",
+      "version": "2026.9.1",
+      "license": "MIT",
+      "license_classifiers": [],
+      "homepage": "https://github.com/crate-py/rpds",
+      "wheel": "rpds_py-2026.9.1-cp314-cp314-win_amd64.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "ruff",
+      "version": "0.17.5",
+      "license": "MIT",
+      "license_classifiers": [],
+      "homepage": "https://docs.astral.sh/ruff",
+      "wheel": "ruff-0.17.5-py3-none-win_amd64.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "sse-starlette",
+      "version": "3.7.0",
+      "license": "BSD-3-Clause",
+      "license_classifiers": [],
+      "homepage": "https://github.com/sysid/sse-starlette",
+      "wheel": "sse_starlette-3.7.0-py3-none-any.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "starlette",
+      "version": "1.10.0",
+      "license": "BSD-3-Clause",
+      "license_classifiers": [],
+      "homepage": "https://github.com/Kludex/starlette",
+      "wheel": "starlette-1.10.0-py3-none-any.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "truststore",
+      "version": "0.10.5",
+      "license": "MIT",
+      "license_classifiers": [],
+      "homepage": "https://github.com/sethmlarson/truststore",
+      "wheel": "truststore-0.10.5-py3-none-any.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "typing-inspection",
+      "version": "0.4.5",
+      "license": "MIT",
+      "license_classifiers": [],
+      "homepage": "https://github.com/pydantic/typing-inspection",
+      "wheel": "typing_inspection-0.4.5-py3-none-any.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "typing_extensions",
+      "version": "4.16.0",
+      "license": "PSF-2.0",
+      "license_classifiers": [],
+      "homepage": "https://github.com/python/typing_extensions",
+      "wheel": "typing_extensions-4.16.0-py3-none-any.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    },
+    {
+      "name": "uvicorn",
+      "version": "0.54.0",
+      "license": "BSD-3-Clause",
+      "license_classifiers": [],
+      "homepage": "https://uvicorn.dev/",
+      "wheel": "uvicorn-0.54.0-py3-none-any.whl",
+      "distributed": false,
+      "note": "declared for development or optional use; not bundled in this package"
+    }
+  ],
+  "external_not_distributed": [
+    {
+      "component": "CPython 3.14",
+      "spdx": "PSF-2.0",
+      "source": "https://docs.python.org/3.14/license.html",
+      "distributed": true,
+      "note": "bundled in runtime/; the exact files, SHA-256, source and license are recorded in runtime/manifest.json"
+    },
+    {
+      "component": "FFmpeg / FFprobe",
+      "spdx": "LGPL-2.1-or-later (build dependent)",
+      "source": "https://ffmpeg.org/legal.html",
+      "distributed": true,
+      "note": "bundled in runtime/; the exact files, SHA-256, source and license are recorded in runtime/manifest.json"
+    },
+    {
+      "component": "SQLite",
+      "spdx": "Public domain",
+      "source": "https://www.sqlite.org/copyright.html"
+    },
+    {
+      "component": "ComfyUI",
+      "spdx": "GPL-3.0-or-later",
+      "source": "https://github.com/Comfy-Org/ComfyUI"
+    },
+    {
+      "component": "Playwright browsers",
+      "spdx": "Apache-2.0 (library); browser builds have separate terms",
+      "source": "https://github.com/microsoft/playwright-python"
+    },
+    {
+      "component": "AI STUDIO Yoko",
+      "spdx": "separate proprietary application",
+      "source": "maintainer's local installation"
+    },
+    {
+      "component": "Model weights (MOSS-Image, FLUX, Qwen, VoxCPM2, ...)",
+      "spdx": "per model publisher",
+      "source": "upstream model publishers"
+    },
+    {
+      "component": "Microsoft JhengHei fonts",
+      "spdx": "Microsoft font license",
+      "source": "Microsoft"
+    }
+  ],
+  "bundled_runtime": {
+    "note": "release package only: the runtime below is redistributed inside the release ZIP; every file is listed with SHA-256, source and license in the package runtime/manifest.json",
+    "python": {
+      "implementation": "CPython",
+      "version": "3.14.10",
+      "bits": 64,
+      "url": "https://www.python.org/ftp/python/3.14.10/python-3.14.10-embed-amd64.zip",
+      "archive": "python-3.14.10-embed-amd64.zip",
+      "archive_sha256": "90905e64a840557d8c1bc4f5b74db3d7ee85e3ffb217611cac1c7813acea4159",
+      "license": "PSF-2.0",
+      "license_file": "python/LICENSE.txt",
+      "files": 36,
+      "layout_note": "python*._pth removed so sys.path resolves from the runtime root (Lib/site-packages is found; -E/-s keep the interpreter isolated)"
+    },
+    "ffmpeg": {
+      "version": "n9.0.2-49-gc179411bbb",
+      "build": "win64-gpl-shared-9.0",
+      "commit": "c179411bbb",
+      "configure": "--enable-gpl --enable-version3 (shared, Win64)",
+      "source": "https://github.com/FFmpeg/FFmpeg",
+      "license": "GPL-3.0-or-later",
+      "files": 10
+    },
+    "python_wheels": [
+      {
+        "name": "RECORD",
+        "version": "2.3.0",
+        "license": "MIT",
+        "homepage": "//modelcontextprotocol.io",
+        "wheel": "mcp-2.3.0-py3-none-any.whl",
+        "sha256": "dd0c44c089d16453e8ae31a3877a0054d7a2314caaa81f5e0541b9b1734b2377",
+        "license_dir": "LICENSES/wheels/record"
+      },
+      {
+        "name": "RECORD",
+        "version": "2.3.0",
+        "license": "MIT",
+        "homepage": "//modelcontextprotocol.io",
+        "wheel": "mcp_types-2.3.0-py3-none-any.whl",
+        "sha256": "968efdbdaedfab06adae40d378a34395f1090c5921d4be3c9cde283aaf76d91d",
+        "license_dir": "LICENSES/wheels/record"
+      },
+      {
+        "name": "RECORD",
+        "version": "2.14.3",
+        "license": "MIT",
+        "homepage": "//github.com/pydantic/pydantic",
+        "wheel": "pydantic-2.14.3-py3-none-any.whl",
+        "sha256": "3f7b347782ab7e4cf4c798496ae3a82787d9f21ec12676a9c564355eeef8daa8",
+        "license_dir": "LICENSES/wheels/record"
+      },
+      {
+        "name": "RECORD",
+        "version": "2.50.4",
+        "license": "MIT",
+        "homepage": "//github.com/pydantic",
+        "wheel": "pydantic_core-2.50.4-cp314-cp314-win_amd64.whl",
+        "sha256": "b0cdb655fbd1562c2dfc9986f9103a106f7058cd0915afc6e656d4b1d73f3387",
+        "license_dir": "LICENSES/wheels/record"
+      },
+      {
+        "name": "RECORD",
+        "version": "0.8.0",
+        "license": "MIT",
+        "homepage": "//github.com/annotated-types/annotated-types",
+        "wheel": "annotated_types-0.8.0-py3-none-any.whl",
+        "sha256": "f072f4d804ea359e4eaf198b1af7a8b0943881a87f31bb764f8bf219bb9419e0",
+        "license_dir": "LICENSES/wheels/record"
+      },
+      {
+        "name": "RECORD",
+        "version": "4.16.0",
+        "license": "PSF-2.0",
+        "homepage": "",
+        "wheel": "typing_extensions-4.16.0-py3-none-any.whl",
+        "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",
+        "license_dir": "LICENSES/wheels/record"
+      },
+      {
+        "name": "RECORD",
+        "version": "0.4.5",
+        "license": "MIT",
+        "homepage": "//github.com/pydantic/typing-inspection",
+        "wheel": "typing_inspection-0.4.5-py3-none-any.whl",
+        "sha256": "bc210535442b39e1bf2805e0c7a17dfd6a4ace760c84c7f7d16245d23a6b1c39",
+        "license_dir": "LICENSES/wheels/record"
+      },
+      {
+        "name": "RECORD",
+        "version": "312",
+        "license": "PSF",
+        "homepage": "//github.com/mhammond/pywin32",
+        "wheel": "pywin32-312-cp314-cp314-win_amd64.whl",
+        "sha256": "a4dd3a848290ef724347b19f301045831d8e802fa4464f491b98b1e0a081432e",
+        "license_dir": "LICENSES/wheels/record"
+      },
+      {
+        "name": "pillow-13.0.0.cdx.json",
+        "version": "13.0.0",
+        "license": "MIT-CMU",
+        "homepage": "//python-pillow.org",
+        "wheel": "pillow-13.0.0-cp314-cp314-win_amd64.whl",
+        "sha256": "f7cbb7a64e7ec664775195e4f81923bc8a93d9451b963f844e59118f63147a7a",
+        "license_dir": "LICENSES/wheels/pillow_13.0.0.cdx.json"
+      },
+      {
+        "name": "RECORD",
+        "version": "4.26.0",
+        "license": "MIT",
+        "homepage": "//github.com/python-jsonschema/jsonschema",
+        "wheel": "jsonschema-4.26.0-py3-none-any.whl",
+        "sha256": "d489f15263b8d200f8387e64b4c3a75f06629559fb73deb8fdfb525f2dab50ce",
+        "license_dir": "LICENSES/wheels/record"
+      },
+      {
+        "name": "RECORD",
+        "version": "2025.9.1",
+        "license": "MIT",
+        "homepage": "//github.com/python-jsonschema/jsonschema-specifications",
+        "wheel": "jsonschema_specifications-2025.9.1-py3-none-any.whl",
+        "sha256": "98802fee3a11ee76ecaca44429fda8a41bff98b00a0f2838151b113f210cc6fe",
+        "license_dir": "LICENSES/wheels/record"
+      },
+      {
+        "name": "RECORD",
+        "version": "0.37.0",
+        "license": "MIT",
+        "homepage": "//github.com/python-jsonschema/referencing",
+        "wheel": "referencing-0.37.0-py3-none-any.whl",
+        "sha256": "381329a9f99628c9069361716891d34ad94af76e461dcb0335825aecc7692231",
+        "license_dir": "LICENSES/wheels/record"
+      },
+      {
+        "name": "RECORD",
+        "version": "2026.9.1",
+        "license": "MIT",
+        "homepage": "//github.com/crate-py/rpds",
+        "wheel": "rpds_py-2026.9.1-cp314-cp314-win_amd64.whl",
+        "sha256": "837c6b305e26fe0f75b15c92cf3b2ba29e0ae19dc40b1c557b026cb426347d0c",
+        "license_dir": "LICENSES/wheels/record"
+      },
+      {
+        "name": "RECORD",
+        "version": "26.1.0",
+        "license": "MIT",
+        "homepage": "",
+        "wheel": "attrs-26.1.0-py3-none-any.whl",
+        "sha256": "c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309",
+        "license_dir": "LICENSES/wheels/record"
+      },
+      {
+        "name": "RECORD",
+        "version": "4.16.0",
+        "license": "MIT",
+        "homepage": "",
+        "wheel": "anyio-4.16.0-py3-none-any.whl",
+        "sha256": "c66ae634e0b8228396b801741beb3294326d4b6102f7bba4041c0dfb58c29026",
+        "license_dir": "LICENSES/wheels/record"
+      },
+      {
+        "name": "RECORD",
+        "version": "3.20",
+        "license": "BSD-3-Clause",
+        "homepage": "",
+        "wheel": "idna-3.20-py3-none-any.whl",
+        "sha256": "ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c",
+        "license_dir": "LICENSES/wheels/record"
+      },
+      {
+        "name": "RECORD",
+        "version": "2.16.2",
+        "license": "BSD-3-Clause",
+        "homepage": "//github.com/pydantic/httpx2",
+        "wheel": "httpx2-2.16.2-py3-none-any.whl",
+        "sha256": "f05c13aade4c45dbf1c9060647a1058f0acad62398fad96e741269edb33d46f5",
+        "license_dir": "LICENSES/wheels/record"
+      },
+      {
+        "name": "RECORD",
+        "version": "2.16.2",
+        "license": "BSD-3-Clause",
+        "homepage": "//github.com/pydantic/httpx2",
+        "wheel": "httpcore2-2.16.2-py3-none-any.whl",
+        "sha256": "16051ae2a42f776007543f32de9349a317b23d2cbb4e1456b4bac0e88b87419a",
+        "license_dir": "LICENSES/wheels/record"
+      },
+      {
+        "name": "RECORD",
+        "version": "0.16.0",
+        "license": "MIT",
+        "homepage": "https://github.com/python-hyper/h11",
+        "wheel": "h11-0.16.0-py3-none-any.whl",
+        "sha256": "63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86",
+        "license_dir": "LICENSES/wheels/record"
+      },
+      {
+        "name": "RECORD",
+        "version": "0.10.5",
+        "license": "MIT",
+        "homepage": "",
+        "wheel": "truststore-0.10.5-py3-none-any.whl",
+        "sha256": "9aaaedaefaf06d8b206278cf8b5012bc897f485a874503501e12d776df78951c",
+        "license_dir": "LICENSES/wheels/record"
+      },
+      {
+        "name": "RECORD",
+        "version": "2.15.1",
+        "license": "MIT",
+        "homepage": "//github.com/jpadilla/pyjwt",
+        "wheel": "pyjwt-2.15.1-py3-none-any.whl",
+        "sha256": "42d59d631f7768a1028a64c7ff581a9bf7519804daf91fc5b6c56e30eec5e193",
+        "license_dir": "LICENSES/wheels/record"
+      },
+      {
+        "name": "RECORD",
+        "version": "50.0.2",
+        "license": "Apache-2.0 OR BSD-3-Clause",
+        "homepage": "//github.com/pyca/cryptography",
+        "wheel": "cryptography-50.0.2-cp311-abi3-win_amd64.whl",
+        "sha256": "7afa5a6602a9f29af1f3a2965f831bae7c9d5d597b7cbb716d41ab3b7d89879c",
+        "license_dir": "LICENSES/wheels/record"
+      },
+      {
+        "name": "RECORD",
+        "version": "2.1.1",
+        "license": "MIT-0",
+        "homepage": "",
+        "wheel": "cffi-2.1.1-cp314-cp314-win_amd64.whl",
+        "sha256": "3222ba5d678f80a030e6afbcc33dc1ae5cb45facabb61cee2c7016b8432fde48",
+        "license_dir": "LICENSES/wheels/record"
+      },
+      {
+        "name": "RECORD",
+        "version": "3.12",
+        "license": "BSD-3-Clause",
+        "homepage": "//github.com/eliben/pycparser",
+        "wheel": "pycparser-3.12-py3-none-any.whl",
+        "sha256": "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e",
+        "license_dir": "LICENSES/wheels/record"
+      },
+      {
+        "name": "RECORD",
+        "version": "1.10.0",
+        "license": "BSD-3-Clause",
+        "homepage": "//github.com/Kludex/starlette",
+        "wheel": "starlette-1.10.0-py3-none-any.whl",
+        "sha256": "478c0ab3b4ced6e82719849c118fa406f0278a3499c1a898cd15cd31bdc38ce4",
+        "license_dir": "LICENSES/wheels/record"
+      },
+      {
+        "name": "RECORD",
+        "version": "3.7.0",
+        "license": "BSD-3-Clause",
+        "homepage": "//github.com/sysid/sse-starlette",
+        "wheel": "sse_starlette-3.7.0-py3-none-any.whl",
+        "sha256": "f1d3136caa12d129284fca3d2ded79bc9af943320b6472712955fea52a6d3eea",
+        "license_dir": "LICENSES/wheels/record"
+      },
+      {
+        "name": "RECORD",
+        "version": "0.54.0",
+        "license": "BSD-3-Clause",
+        "homepage": "//uvicorn.dev/",
+        "wheel": "uvicorn-0.54.0-py3-none-any.whl",
+        "sha256": "505bdb0f318731d45f1f712071fc781a8981f6847a31c902c9f5e652d4f67faf",
+        "license_dir": "LICENSES/wheels/record"
+      },
+      {
+        "name": "RECORD",
+        "version": "8.5.1",
+        "license": "BSD-3-Clause",
+        "homepage": "",
+        "wheel": "click-8.5.1-py3-none-any.whl",
+        "sha256": "8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37",
+        "license_dir": "LICENSES/wheels/record"
+      },
+      {
+        "name": "RECORD",
+        "version": "26.3",
+        "license": "Apache-2.0 OR BSD-2-Clause",
+        "homepage": "",
+        "wheel": "packaging-26.3-py3-none-any.whl",
+        "sha256": "d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c",
+        "license_dir": "LICENSES/wheels/record"
+      },
+      {
+        "name": "RECORD",
+        "version": "1.45.2",
+        "license": "Apache-2.0",
+        "homepage": "//github.com/open-telemetry/opentelemetry-python/tree/main/opentelemetry-api",
+        "wheel": "opentelemetry_api-1.45.2-py3-none-any.whl",
+        "sha256": "2cbd737377e710ee740d261c94e93fa0f08e6d037c18f17513cc0a2d94479a34",
+        "license_dir": "LICENSES/wheels/record"
+      },
+      {
+        "name": "RECORD",
+        "version": "0.0.34",
+        "license": "Apache-2.0",
+        "homepage": "//github.com/Kludex/python-multipart",
+        "wheel": "python_multipart-0.0.34-py3-none-any.whl",
+        "sha256": "ebacd224bd686eee2f9aa1066a657affe07435a185834e05e5235e2e59173e91",
+        "license_dir": "LICENSES/wheels/record"
+      }
+    ]
+  },
+  "distribution_model": "The 2.1.0 release package is a self-contained per-user ZIP with bundled CPython, pinned wheels and an FFmpeg subset under runtime/; this public repository distributes the application source and license texts only. ComfyUI, llama.cpp, model weights, fonts and media are not distributed."
+}
