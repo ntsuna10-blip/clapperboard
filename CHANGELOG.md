@@ -2,6 +2,16 @@
 
 本檔記錄公開發行與公開原始碼的變更。發行包的建置證據另見 RELEASE-EVIDENCE.md 與 GitHub Release notes。
 
+## 2.1.2 後續原始碼更新 — creative-provider integration（source-only；來源 commit d8f9aa5）
+
+發行二進位不變（仍為 2.1.2-release-20261201i）。本節記錄 host HEAD d8f9aa5（faf4b05 + d8f9aa5）的 source-only 更新：
+
+- tools/new_work_production.py 新增 --generate-provider openai|gemini，沿用既有 Studio provider settings／WritingAssistance；tools/daily_production.py 為每日 runner（未建立或啟用排程）。
+- 目前 dry-run 誠實為 CREATIVE_BLOCKED：provider max_cost=0、本機儲存的 OpenAI 金鑰無效（HTTP 401）；無費用、未建立排程。
+- 解鎖條件：有效且授權的 OpenAI/Gemini 金鑰 + max_cost 高於單次執行估價；CREATIVE 為 prepared（仍 blocked），AUTONOMY 為 prepared（runner 不建立排程）。
+- 證據 development/CREATIVE-PROVIDER-EVIDENCE.md；provider 路徑的 focused tests 通過（34 passed）。
+- 每日 runner 已文件化指令：python tools/daily_production.py --run-root <daily-run-dir>（可加 --provider/--provider-db）。
+
 ## 2.1.2 後續原始碼更新 — 2026-12-01（source-only；來源 commit 33613d3）
 
 目前發行二進位不變：仍為 2.1.2-release-20261201i（建置來源 d5ad780）。本節只記錄公開原始碼自 d5ad780 之後的 source/docs/tests 更新（host HEAD 33613d3）：

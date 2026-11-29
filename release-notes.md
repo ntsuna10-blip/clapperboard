@@ -13,6 +13,18 @@
 
 IMPORTANT: earlier candidates must NOT be published. Candidate e (2.1.0-release-20261201e) contained the private channel label; candidate f (…-f) had the release-blocking F09/F10 empty-first-episode defect; candidate g (…-g) had the release-blocking I05 uninstall→immediate-reinstall defect; candidate h (2.1.1-release-20261201h) is **superseded by this release for the locked-file uninstall edge case**. Candidate i is the only publishable build.
 
+## Source-only update after the 2.1.2 release (creative-provider integration, d8f9aa5)
+
+The binary release is unchanged: the current release asset remains 2.1.2-release-20261201i (ZIP bytes/sha above, built from d5ad780). This public source tree was refreshed to host HEAD d8f9aa5 (commits faf4b05 + d8f9aa5).
+
+- Creative text generation now has a prepared provider path: tools/new_work_production.py --generate-provider openai|gemini reuses the existing Studio provider settings / WritingAssistance; tools/daily_production.py is a prepared daily runner. No Windows scheduled task is created or enabled.
+- Prepared daily runner command (documented, not scheduled):
+      python tools/daily_production.py --run-root <daily-run-dir>
+      python tools/daily_production.py --provider gemini --run-root R --provider-db DB
+- Current dry-run status is honestly CREATIVE_BLOCKED: provider max_cost is 0 and the locally stored OpenAI key is invalid (HTTP 401); no request cost was incurred and no schedule was created.
+- Unlock conditions: a valid, authorized OpenAI or Gemini key plus max_cost set above the quoted single-run estimate; CREATIVE is prepared but still blocked, AUTONOMY is prepared (the runner does not create schedules).
+- Evidence: development/CREATIVE-PROVIDER-EVIDENCE.md; focused tests for the provider path pass.
+
 ## Source-only update after the 2.1.2 release (public source 33613d3)
 
 The binary release is unchanged: the current release asset remains 2.1.2-release-20261201i (ZIP bytes/sha above, built from d5ad780). This public source tree was refreshed to host HEAD 33613d3, which adds only source/docs/tests:

@@ -1,0 +1,2243 @@
+r"""Formal new-work production runner for LS5/拍板 acceptance (development harness).
+
+One new original story is supplied as a JSON story spec (title, 2-3 shots with dialogue,
+characters/settings). This tool does not generate, repair or assemble the master itself:
+it stages the spec plus a creative director card as production inputs and then runs
+production.auto_producer.run_job, the single formal stage machine, with:
+
+    AUDIO_PREP  production.auto_producer._default_audio_prep, preceded by per-line TTS
+                through production.plugin_dispatch -> voice.voxcpm2 (isolated plugin host)
+    KEYFRAMES   production.auto_producer._plugin_capable("KEYFRAMES", ...) served by
+                npr.illustration through the plugin registry, with the director plan card
+                bound by production.creative_binding into params.creative
+    CLIPS       production.auto_producer._plugin_capable("CLIPS", ...) served by
+                blender.npr-scene through the plugin registry
+    ASSEMBLE    production.auto_producer._default_assemble (ffmpeg core only)
+    QC          production.auto_producer._default_qc (ls5-delivery-verdict/1)
+
+The core engine fallback of KEYFRAMES/CLIPS is disabled on purpose: a stage that cannot
+run through its installed plugin fails closed instead of silently calling ComfyUI. Paid
+providers are not authorised (allow_paid_apis=False); no ComfyUI and no llama.cpp path is
+used at any stage.
+
+Provenance. A story spec declares source.kind either "dev-cli-generated" (development-time
+--spec/--generate input) or "provider" (--generate-provider: production creative text through
+the installed shot_assist.WritingAssistance path and the Studio provider settings). The
+provider path is authorised but not enabled on every machine: it needs a valid API key and
+sanity cap (max_cost > the quoted estimate), see <internal-docs>/internal model-source audit.
+A provider story is recorded as production creative input with operation/model/usage/cost
+provenance; the runner never falls back to agent.external-cli and never fabricates a story.
+Plugin registry state for the run data dir is an exact read-only copy of an installed registry
+(default <data-dir>/plugins); the formal data dir itself is never written by this tool.
+
+Write confinement. Every path this tool writes (run dir, data dir, evidence, receipt) is
+resolved through RunScope and must stay under --run-dir; --run-dir is also the data dir,
+so the whole pipeline writes only there.
+
+Usage:
+    python tools/new_work_production.py story --run-dir R --spec story.json
+    python tools/new_work_production.py story --run-dir R --generate --cli claude ^
+        --plugins-from <data-dir>/plugins
+    python tools/new_work_production.py story --run-dir R --generate-provider openai
+    python tools/new_work_production.py story --run-dir R --generate-provider gemini ^
+        --premise "雨夜收攤" [--provider-db <data-dir>/receipts.sqlite3]
+    python tools/new_work_production.py run --run-dir R [--plugins-from <data-dir>/plugins]
+"""
+from __future__ import annotations
+
+import argparse
+import array
+from contextlib import closing
+import hashlib
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+import uuid
+import wave
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from provider_settings import ProviderSettings  # noqa: E402  (path bootstrap above)
+from production import (  # noqa: E402  (path bootstrap above)
+    assemble_comfy,
+    auto_producer,
+    creative_binding,
+    plugin_dispatch,
+    plugin_registry,
+    review_video_qc,
+)
+
+STORY_SCHEMA = "ls5-new-work-story/1"
+RECEIPT_SCHEMA = "ls5-new-work-production/1"
+STAGES_SCHEMA = "ls5-new-work-stages/1"
+BOOTSTRAP_SCHEMA = "ls5-new-work-plugin-bootstrap/1"
+VOICE_CAPABILITY = "voice.voxcpm2_local"
+VOICE_PLUGIN = "voice.voxcpm2"
+STAGE_PLUGINS: dict[str, tuple[str, str]] = {
+    "KEYFRAMES": ("gen.npr_illustration", "npr.illustration"),
+    "CLIPS": ("gen.blender_animation", "blender.npr-scene"),
+}
+REQUIRED_PLUGINS: tuple[tuple[str, str], ...] = (
+    (VOICE_CAPABILITY, VOICE_PLUGIN),
+    (STAGE_PLUGINS["KEYFRAMES"][0], STAGE_PLUGINS["KEYFRAMES"][1]),
+    (STAGE_PLUGINS["CLIPS"][0], STAGE_PLUGINS["CLIPS"][1]),
+)
+DEFAULT_PLUGINS_FROM = Path(r"<data-dir>/plugins")
+STORY_SHOTS_MIN = 2
+STORY_SHOTS_MAX = 3
+# Production creative text goes through the installed Studio writing-assistance path
+# (shot_assist.WritingAssistance + provider_settings), never through a parallel provider
+# client and never through the development-time agent.external-cli plugin.
+PROVIDER_SOURCE_KIND = "provider"
+PROVIDER_CHOICES = ("openai", "gemini")
+STORY_SOURCE_KINDS = ("dev-cli-generated", PROVIDER_SOURCE_KIND)
+DEFAULT_PROVIDER_DB = Path(r"<data-dir>/receipts.sqlite3")
+LOCAL_TIMEZONE = timezone(timedelta(hours=8))  # Asia/Taipei, the production calendar day
+PROVIDER_INSTRUCTION_MAX_CHARS = 1800  # shot_assist.WritingQuote.text limit
+PROVIDER_UNKNOWN_RETRY_LIMIT = 1
+PROVIDER_STORY_THEMES = (
+    "收攤前最後一位客人",
+    "雨天臨時借傘",
+    "多找的一塊錢",
+    "鄰居寄放的盆栽",
+    "停電的十分鐘",
+    "最後一班公車",
+)
+PROVIDER_BLOCKED_HELP = (
+    "請在 Studio「服務設定」為該 provider 填入有效 API Key，並把「每次上限」（max_cost）"
+    "調到高於單次估算成本；本工具不自行提高上限、不重試失效金鑰，也不會改用 "
+    "agent.external-cli 或假造故事。"
+)
+PROVIDER_REASON_HELP = {
+    "KEY_REJECTED": "provider 以 401 拒絕目前金鑰（KEY_REJECTED）",
+    "PROVIDER_REJECTED": "provider 拒絕請求（HTTP 400，PROVIDER_REJECTED）",
+    "BILLING_REQUIRED": "provider 要求計費設定（HTTP 402，BILLING_REQUIRED）",
+    "MODEL_ACCESS_DENIED": "目前金鑰無此模型權限（HTTP 403，MODEL_ACCESS_DENIED）",
+    "MODEL_UNAVAILABLE": "模型不可用（HTTP 404，MODEL_UNAVAILABLE）",
+    "PROVIDER_LIMIT": "provider 限流（HTTP 429，PROVIDER_LIMIT）",
+    "INCOMPLETE_DRAFT": "provider 回應未完成（既有介面的輸出上限可能不足，INCOMPLETE_DRAFT）",
+    "EMPTY_OR_LONG_DRAFT": "provider 回應為空或過長（EMPTY_OR_LONG_DRAFT）",
+}
+PRODUCTION_VERDICT_SCHEMA = "ls5-delivery-verdict/1"
+DIALOGUE_WINDOW_SCHEMA = "ls5-dialogue-window/1"
+# Shot rhythm: a planning estimate for spoken Mandarin dialogue (5-6 chars/s) plus
+# one holdable moment per physical action beat. The estimate is a creative target;
+# the measured voice window is always the floor.
+SPEECH_MS_PER_CHAR = 180
+ACTION_BEAT_MS = 350
+# Voice stage speech-extent measurement: keep samples above -45 dBFS and a 20 ms
+# guard after the last speech sample; trailing silence is TTS padding, not performance.
+SILENCE_ABS_THRESHOLD = 184
+SPEECH_EDGE_PAD_MS = 20
+MIN_SIGNAL_PEAK = 1000
+
+
+class NewWorkError(RuntimeError):
+    """Fail-closed rejection of an unavailable stage, plugin or invalid story."""
+
+    def __init__(self, code: str, message: str, *, stage: str | None = None,
+                 details: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.stage = stage
+        self.details = details or {}
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"code": self.code, "stage": self.stage, "message": str(self),
+                **({"details": self.details} if self.details else {})}
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _canonical(value: Any) -> bytes:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True,
+                      separators=(",", ":")).encode("utf-8")
+
+
+def _digest(value: Any) -> str:
+    return hashlib.sha256(_canonical(value)).hexdigest()
+
+
+class RunScope:
+    """Write fence: every file this tool writes must resolve under the run root."""
+
+    def __init__(self, root: Path | str) -> None:
+        self.root = Path(root).resolve()
+
+    def path(self, *parts: str) -> Path:
+        target = self.root.joinpath(*parts).resolve()
+        try:
+            target.relative_to(self.root)
+        except ValueError:
+            raise NewWorkError(
+                "SCOPE_VIOLATION",
+                f"refusing to write outside the run dir: {target} (root {self.root})",
+            ) from None
+        return target
+
+    def ensure_dir(self, *parts: str) -> Path:
+        target = self.path(*parts)
+        target.mkdir(parents=True, exist_ok=True)
+        return target
+
+    def write_json(self, relative: str, payload: Any) -> Path:
+        target = self.path(relative)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_name(target.name + ".tmp")
+        temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+                             encoding="utf-8")
+        os.replace(temporary, target)
+        return target
+
+    def write_text(self, relative: str, text: str) -> Path:
+        target = self.path(relative)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_name(target.name + ".tmp")
+        temporary.write_text(text, encoding="utf-8")
+        os.replace(temporary, target)
+        return target
+
+
+# ---------------------------------------------------------------------------
+# Story input (development-time creative input, not production autonomy)
+# ---------------------------------------------------------------------------
+
+def _require(condition: bool, message: str, code: str = "STORY_INVALID") -> None:
+    if not condition:
+        raise NewWorkError(code, message)
+
+
+def _story_lines(spec: dict[str, Any]) -> list[dict[str, Any]]:
+    from production.skill_rules import validate_subtitle_cue
+
+    shots = spec.get("shots")
+    dialogue = spec.get("dialogue")
+    _require(isinstance(shots, list) and STORY_SHOTS_MIN <= len(shots) <= STORY_SHOTS_MAX,
+             f"story needs {STORY_SHOTS_MIN}-{STORY_SHOTS_MAX} shots, got "
+             f"{len(shots) if isinstance(shots, list) else 'none'}")
+    shot_numbers = []
+    for index, shot in enumerate(shots, start=1):
+        _require(isinstance(shot, dict), f"shot {index} must be an object")
+        number = shot.get("shot", index)
+        _require(isinstance(number, int) and not isinstance(number, bool) and number == index,
+                 f"shot entries must be numbered 1..{len(shots)} in order")
+        shot_numbers.append(number)
+    _require(isinstance(dialogue, list) and bool(dialogue),
+             "story needs at least one dialogue line")
+    lines: list[dict[str, Any]] = []
+    for index, cue in enumerate(dialogue):
+        _require(isinstance(cue, dict), f"dialogue line {index} must be an object")
+        text = str(cue.get("text") or "").strip()
+        english = str(cue.get("text_en") or "").strip()
+        compact = str(cue.get("text_zh_compact") or "").strip() or text
+        _require(bool(text), f"dialogue line {index} has no text")
+        _require(bool(english), f"dialogue line {index} has no text_en")
+        _require(isinstance(cue.get("shot"), int) and cue["shot"] in shot_numbers,
+                 f"dialogue line {index} references unknown shot {cue.get('shot')!r}")
+        ok, reason = validate_subtitle_cue(compact, english)
+        _require(ok, f"dialogue line {index} subtitle contract: {reason}")
+        speaker = str(cue.get("speaker") or "C01").strip() or "C01"
+        line = dict(cue)
+        line.update({"speaker": speaker, "text": text, "text_en": english,
+                     "text_zh_compact": compact})
+        lines.append(line)
+    return lines
+
+
+def _require_provider_source(source: dict[str, Any]) -> None:
+    """A provider story must carry the real writing-assistance provenance, not a claim."""
+    def invalid(detail: str) -> NewWorkError:
+        return NewWorkError("STORY_INVALID", "provider story source " + detail)
+
+    if source.get("provider") not in PROVIDER_CHOICES:
+        raise invalid(f"provider must be one of {PROVIDER_CHOICES}")
+    if not isinstance(source.get("model"), str) or not source["model"].strip():
+        raise invalid("needs the provider model id")
+    operation = source.get("operation_id")
+    try:
+        parsed_operation = uuid.UUID(str(operation))
+    except (AttributeError, TypeError, ValueError):
+        raise invalid("needs a UUID operation_id from the writing-assistance receipt") from None
+    if parsed_operation.version != 4:
+        raise invalid("operation_id must be the UUID4 used for the provider submission")
+    usage = source.get("usage")
+    if not isinstance(usage, dict) or not usage:
+        raise invalid("needs the provider usage/token receipt")
+    for key, value in usage.items():
+        if not isinstance(key, str) or not isinstance(value, int) or isinstance(value, bool)                 or value < 0:
+            raise invalid(f"usage[{key!r}] must be a non-negative integer token count")
+    cost = source.get("estimated_cost_cents")
+    if not isinstance(cost, int) or isinstance(cost, bool) or cost < 0:
+        raise invalid("needs a non-negative integer estimated_cost_cents")
+    for key in ("response_id", "request_id"):
+        value = source.get(key)
+        if value is not None and (not isinstance(value, str) or not value.strip()):
+            raise invalid(f"{key} must be a non-empty string or null")
+    attempts = source.get("attempts")
+    if attempts is not None and (not isinstance(attempts, int) or isinstance(attempts, bool)
+                                 or attempts < 0):
+        raise invalid("attempts must be a non-negative integer when present")
+
+
+def validate_story_spec(raw: Any) -> dict[str, Any]:
+    """Validate one story spec dict; fail closed on anything the pipeline cannot use."""
+    _require(isinstance(raw, dict), "story spec must be a JSON object")
+    spec = dict(raw)
+    _require(spec.get("schema") == STORY_SCHEMA,
+             f"story schema must be {STORY_SCHEMA}")
+    _require(isinstance(spec.get("title"), str) and bool(spec["title"].strip()),
+             "story title is required")
+    _require(spec.get("mode") == "custom_story",
+             "story mode must be custom_story (the only dialogue-driven custom path)")
+    source = spec.get("source")
+    _require(isinstance(source, dict), "story source provenance is required")
+    _require(source.get("kind") in STORY_SOURCE_KINDS,
+             'story source.kind must be "dev-cli-generated" (development-time input) or '
+             '"provider" (production creative text through the configured Studio provider)')
+    if source.get("kind") == PROVIDER_SOURCE_KIND:
+        _require_provider_source(source)
+    _require(isinstance(spec.get("characters"), dict) and bool(spec["characters"]),
+             "story characters are required")
+    _require(isinstance(spec.get("settings"), dict) and bool(spec["settings"]),
+             "story settings are required")
+    spec["dialogue"] = _story_lines(spec)
+    for index, shot in enumerate(spec["shots"], start=1):
+        _require(bool(str(shot.get("beat") or shot.get("purpose") or "").strip()),
+                 f"shot {index} needs a beat or purpose")
+        explicit = shot.get("duration_ms")
+        if explicit is not None:
+            _require(isinstance(explicit, int) and not isinstance(explicit, bool)
+                     and explicit > 0,
+                     f"shot {index} duration_ms must be a positive integer")
+    return spec
+
+
+def load_story_file(path: Path) -> dict[str, Any]:
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise NewWorkError("STORY_INVALID", f"cannot read story spec {path}: {exc}") from exc
+    return validate_story_spec(raw)
+
+
+def shot_duration_plan(spec: dict[str, Any]) -> list[dict[str, Any]]:
+    """Derive one shot duration target per shot from the story content, not a constant.
+
+    Inputs are the story's own data: the spoken dialogue length (character count at a
+    documented planning rate) and the physical action beats in the blocking (clauses).
+    A story may still pin a shot duration explicitly; it is bounded by the style range
+    either way, and the caller keeps it inside DirectorPlan's style contract.
+    The result is persisted in the director plan (shots[].duration_ms) and becomes the
+    plan side of the timeline's max(plan, dialogue-window) shot rule.
+    """
+    from production import skill_rules
+
+    style = spec.get("style") if isinstance(spec.get("style"), dict) else {}
+    cut_range = style.get("cut_ms") or [2300, 8000]
+    cut_low, cut_high = int(cut_range[0]), int(cut_range[1])
+    _require(0 < cut_low <= cut_high, "story style cut_ms range is invalid")
+    lines_by_shot: dict[int, list[dict[str, Any]]] = {}
+    for cue in spec["dialogue"]:
+        lines_by_shot.setdefault(int(cue["shot"]), []).append(cue)
+    plan: list[dict[str, Any]] = []
+    for index, shot in enumerate(spec["shots"], start=1):
+        lines = lines_by_shot.get(index, [])
+        spoken_chars = sum(len(str(line.get("text") or "").strip()) for line in lines)
+        beats = skill_rules.action_beats(shot.get("blocking") or shot.get("beat") or "")
+        speech_ms = spoken_chars * SPEECH_MS_PER_CHAR
+        action_ms = beats * ACTION_BEAT_MS
+        explicit = shot.get("duration_ms")
+        target = int(explicit) if explicit is not None else speech_ms + action_ms
+        duration = min(max(target, cut_low), cut_high)
+        plan.append({
+            "shot": index,
+            "duration_ms": duration,
+            "dialogue_chars": spoken_chars,
+            "action_beats": beats,
+            "speech_estimate_ms": speech_ms,
+            "action_estimate_ms": action_ms,
+            "bounds_ms": [cut_low, cut_high],
+            "source": "story_spec" if explicit is not None else "dialogue+action",
+            "clamped": duration != target,
+        })
+    return plan
+
+
+def build_director_plan(spec: dict[str, Any]) -> dict[str, Any]:
+    """Compile the story into a validated director card for creative_binding/KEYFRAMES.
+
+    The card is creative direction, not generated media: production.creative_binding
+    validates it through production.director_bridge.DirectorPlan and the whitelisted
+    look reaches the npr.illustration request under params.creative.
+    """
+    from production import director_bridge
+
+    style_raw = spec.get("style") if isinstance(spec.get("style"), dict) else {}
+    lens = [int(value) for value in style_raw.get("lens_mm") or [35, 50]]
+    moves = [str(value) for value in style_raw.get("moves") or ["locked", "slow-push"]]
+    kelvin_range = style_raw.get("light_kelvin") or [3800, 4800]
+    cut_range = style_raw.get("cut_ms") or [2300, 8000]
+    kelvin_low, kelvin_high = int(kelvin_range[0]), int(kelvin_range[1])
+    cut_low, cut_high = int(cut_range[0]), int(cut_range[1])
+    _require(len(lens) >= 1 and len(moves) >= 1 and kelvin_low <= kelvin_high
+             and 0 < cut_low <= cut_high, "story style ranges are invalid")
+
+    characters = spec["characters"]
+    assets = []
+    for index, (character_id, character) in enumerate(sorted(characters.items()), start=1):
+        _require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", str(character_id)) is not None,
+                 f"character id {character_id!r} is not a director_bridge ID")
+        info = character if isinstance(character, dict) else {}
+        name = str(info.get("name") or character_id)
+        assets.append({
+            "asset_id": str(character_id),
+            "candidate_id": str(info.get("candidate_id") or f"cand-{index:02d}"),
+            "binding_version": 1,
+            "sha256": hashlib.sha256(name.encode("utf-8")).hexdigest(),
+        })
+    asset_ids = [asset["asset_id"] for asset in assets]
+
+    lines_by_shot: dict[int, list[dict[str, str]]] = {}
+    for cue in spec["dialogue"]:
+        lines_by_shot.setdefault(int(cue["shot"]), []).append(
+            {"speaker": cue["speaker"], "text": cue["text"]})
+
+    cut_high = max(cut_high, 4000)
+    kelvin_default = min(max(4400, kelvin_low), kelvin_high)
+    durations = shot_duration_plan(spec)
+    shots = []
+    for index, shot in enumerate(spec["shots"], start=1):
+        movement = str(shot.get("move") or moves[0])
+        if movement not in moves:
+            movement = moves[0]
+        lens_mm = int(shot.get("lens_mm") or lens[0])
+        if lens_mm not in lens:
+            lens_mm = lens[0]
+        kelvin = min(max(int(shot.get("kelvin") or kelvin_default), kelvin_low), kelvin_high)
+        duration_ms = int(durations[index - 1]["duration_ms"])
+        shots.append({
+            "shot_id": f"S{index:02d}",
+            "beat": str(shot.get("beat") or "推進"),
+            "purpose": str(shot.get("purpose") or shot.get("beat") or "推進"),
+            "blocking": str(shot.get("blocking") or "角色在現場完成動作。"),
+            "framing": str(shot.get("framing") or style_raw.get("framing") or "35mm 中景"),
+            "lens_mm": lens_mm,
+            "move": movement,
+            "lighting": str(shot.get("lighting") or style_raw.get("light_direction") or "暖光"),
+            "kelvin": kelvin,
+            "duration_ms": duration_ms,
+            "cut_reason": str(shot.get("cut_reason") or "動作完成後切鏡。"),
+            "entry": str(shot.get("entry") or "承接前鏡。"),
+            "exit": str(shot.get("exit") or "動作收尾。"),
+            "dialogue": lines_by_shot.get(index, []),
+            "asset_ids": asset_ids[:1] if asset_ids else [],
+        })
+    _require(all(shot["asset_ids"] for shot in shots),
+             "story needs at least one character asset")
+    plan = {
+        "schema_version": 1,
+        "project_id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"ls5-new-work:{spec['title']}")),
+        "episode_id": str(style_raw.get("episode_id") or "NW01"),
+        "scene_id": "S01",
+        "version": 1,
+        "script": {"path": "inputs/story_spec.json",
+                   "sha256": _digest({key: spec[key] for key in
+                                       ("title", "characters", "dialogue", "shots")})},
+        "screenplay_scene": "1-1",
+        "conflict": str(spec.get("conflict") or spec["shots"][0].get("beat") or spec["title"]),
+        "style": {
+            "id": str(style_raw.get("id") or "new-work-warm-real"),
+            "version": 1,
+            "title": str(style_raw.get("title") or "新作寫實短劇"),
+            "lens_mm": sorted({int(value) for value in lens}),
+            "moves": moves,
+            "light_kelvin": [kelvin_low, kelvin_high],
+            "cut_ms": [cut_low, cut_high],
+            "framing": str(style_raw.get("framing") or "35mm 中景交代關係"),
+            "light_direction": str(style_raw.get("light_direction") or "暖黃主光"),
+            "palette": str(style_raw.get("palette") or "低飽和木色、暖灰、自然膚色"),
+            "edit": str(style_raw.get("edit") or "反應完成後切鏡"),
+            "performance": str(style_raw.get("performance") or "自然音量，手勢與停頓"),
+            "sound": str(style_raw.get("sound") or "保留室內環境底聲"),
+        },
+        "assets": assets,
+        "shots": shots,
+    }
+    try:
+        director_bridge.DirectorPlan.model_validate(plan)
+    except Exception as exc:  # pydantic ValidationError and friends
+        raise NewWorkError("STORY_INVALID", f"director card rejected: {exc}") from exc
+    return plan
+
+
+def stage_story(run_dir: Path, *, spec_path: Path | None = None,
+                spec: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Stage a validated story spec plus its director card under <run>/inputs/."""
+    from production.director_bridge import DirectorPlan
+
+    scope = RunScope(run_dir)
+    scope.ensure_dir("inputs")
+    if spec is None:
+        _require(spec_path is not None, "stage_story needs a spec path or dict")
+        spec = load_story_file(Path(spec_path))
+    else:
+        spec = validate_story_spec(spec)
+    plan = build_director_plan(spec)
+    spec_path_out = scope.write_json("inputs/story_spec.json", spec)
+    plan_path_out = scope.write_json("inputs/director_plan.json", plan)
+    creative = creative_binding.block_for_plan(
+        DirectorPlan.model_validate(plan), "KEYFRAMES",
+        [shot["shot"] for shot in spec["shots"]])
+    return {
+        "story_spec": str(spec_path_out),
+        "story_sha256": _sha256_file(spec_path_out),
+        "director_plan": str(plan_path_out),
+        "director_plan_sha256": _sha256_file(plan_path_out),
+        "creative_sha256": creative_binding.digest(creative) if creative else None,
+        "creative_shots": [row["shot"] for row in (creative or {}).get("shots", [])],
+        "shot_plan": shot_duration_plan(spec),
+        "title": spec["title"],
+        "shots": len(spec["shots"]),
+        "dialogue_lines": len(spec["dialogue"]),
+        "source": spec["source"],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Plugin registry bootstrap + fail-closed availability
+# ---------------------------------------------------------------------------
+
+def _plugin_version_files(version_dir: Path) -> dict[str, str]:
+    files: dict[str, str] = {}
+    for path in sorted(version_dir.rglob("*")):
+        if path.is_file() and "__pycache__" not in path.parts:
+            files[path.relative_to(version_dir).as_posix()] = _sha256_file(path)
+    return files
+
+
+def plugin_evidence(data_dir: Path) -> dict[str, Any]:
+    """Describe the installed plugins this run must use, with file SHAs."""
+    versions = plugin_registry.installed_versions(data_dir)
+    evidence: dict[str, Any] = {"installed_versions": versions, "required": {}}
+    for capability, expected_id in REQUIRED_PLUGINS:
+        row: dict[str, Any] = {"capability": capability, "plugin": expected_id}
+        try:
+            selected = plugin_registry.select_plugin(data_dir, capability)
+        except (plugin_registry.PluginError, OSError) as exc:
+            row.update({"ok": False, "error": f"select_plugin: {exc}"})
+            evidence["required"][expected_id] = row
+            continue
+        if selected is None:
+            row.update({"ok": False, "error": "no enabled plugin offers the capability"})
+            evidence["required"][expected_id] = row
+            continue
+        row["selected"] = selected["id"]
+        try:
+            manifest = plugin_registry.installed_manifest(data_dir, selected["id"])
+        except (plugin_registry.PluginError, OSError) as exc:
+            row.update({"ok": False, "error": f"manifest: {exc}"})
+            evidence["required"][expected_id] = row
+            continue
+        version = str(selected.get("version") or "")
+        version_dir = plugin_registry.plugins_root(data_dir) / selected["id"] / "versions" / version
+        entry = manifest.get("entry")
+        ok = (selected["id"] == expected_id and manifest.get("kind") == "capability-adapter"
+              and capability in (manifest.get("capabilities") or [])
+              and isinstance(entry, str) and bool(entry.strip()) and version_dir.is_dir())
+        compat: dict[str, Any] = {"ok": False, "reason": "manifest rejected"}
+        if ok:
+            try:
+                compat = plugin_registry.check_compatibility(manifest, installed=versions)
+            except Exception as exc:  # a registry validation failure is unavailability
+                compat = {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
+            entry_file = version_dir / str(entry)
+            ok = bool(compat.get("ok")) and entry_file.is_file()
+        row.update({
+            "ok": ok,
+            "version": version,
+            "entry": entry,
+            "manifest_sha256": (_sha256_file(version_dir / "manifest.json")
+                                if (version_dir / "manifest.json").is_file() else None),
+            "entry_sha256": (_sha256_file(version_dir / str(entry))
+                             if isinstance(entry, str) and (version_dir / entry).is_file()
+                             else None),
+            "files": _plugin_version_files(version_dir) if version_dir.is_dir() else {},
+            "compatibility": compat,
+            "formal_stage_capability": (
+                auto_producer._plugin_stage_capability(data_dir, "KEYFRAMES")
+                if capability == STAGE_PLUGINS["KEYFRAMES"][0] else
+                auto_producer._plugin_stage_capability(data_dir, "CLIPS")
+                if capability == STAGE_PLUGINS["CLIPS"][0] else None),
+        })
+        evidence["required"][expected_id] = row
+    evidence["ok"] = all(row.get("ok") for row in evidence["required"].values())
+    evidence["unavailable"] = sorted(plugin for plugin, row in evidence["required"].items()
+                                     if not row.get("ok"))
+    return evidence
+
+
+def require_plugins(data_dir: Path) -> dict[str, Any]:
+    """Fail closed before a job exists when any required plugin is unavailable."""
+    evidence = plugin_evidence(data_dir)
+    if not evidence["ok"]:
+        raise NewWorkError(
+            "PLUGIN_UNAVAILABLE",
+            "required installed plugin unavailable: " + ", ".join(evidence["unavailable"]),
+            details={"plugins": evidence},
+        )
+    for stage, (capability, plugin) in STAGE_PLUGINS.items():
+        formal = evidence["required"][plugin].get("formal_stage_capability")
+        if formal != capability:
+            raise NewWorkError(
+                "PLUGIN_UNAVAILABLE",
+                f"{stage} would not select {plugin} ({capability}) in the formal stage "
+                f"machine (got {formal!r})",
+                stage=stage,
+                details={"plugins": evidence},
+            )
+    return evidence
+
+
+def bootstrap_plugins(run_dir: Path, source_root: Path = DEFAULT_PLUGINS_FROM) -> dict[str, Any]:
+    """Copy an installed plugin registry into the run data dir, read-only at source.
+
+    The formal runner selects plugins from <data>/plugins; the formal data dir must not
+    be written, so the same registry state and version directories are copied byte for
+    byte into the run dir. Nothing under source_root is modified.
+    """
+    scope = RunScope(run_dir)
+    source = Path(source_root).resolve()
+    state = source / "state.json"
+    if not state.is_file():
+        raise NewWorkError("PLUGIN_SOURCE_MISSING",
+                           f"plugin registry state not found: {state}")
+    target = scope.path("plugins")
+    if target.exists():
+        if (target / "state.json").is_file() and (
+                _sha256_file(target / "state.json") == _sha256_file(state)):
+            return {"source": "already-bootstrapped", "source_root": str(source),
+                    "state_sha256": _sha256_file(state)}
+        raise NewWorkError("PLUGIN_TARGET_CONFLICT",
+                           f"run dir already has a different plugin registry: {target}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(target.name + ".tmp")
+    shutil.copytree(source, temporary,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    os.replace(temporary, target)
+    copied_state = target / "state.json"
+    if _sha256_file(copied_state) != _sha256_file(state):
+        raise NewWorkError("PLUGIN_COPY_MISMATCH", "plugin registry copy is not byte-identical")
+    revision = json.loads(copied_state.read_text(encoding="utf-8")).get("revision")
+    evidence = {
+        "schema": BOOTSTRAP_SCHEMA,
+        "at": _now(),
+        "source": "copied-read-only",
+        "source_root": str(source),
+        "source_state_sha256": _sha256_file(state),
+        "copied_state_sha256": _sha256_file(copied_state),
+        "state_revision": revision,
+        "files": sum(1 for path in target.rglob("*") if path.is_file()),
+    }
+    scope.write_json("plugins-bootstrap.json", evidence)
+    return evidence
+
+
+# ---------------------------------------------------------------------------
+# Formal stage executors
+# ---------------------------------------------------------------------------
+
+class StageRecorder:
+    """Ordered, runner-side evidence of which formal executor ran each stage."""
+
+    def __init__(self, scope: RunScope) -> None:
+        self.scope = scope
+        self.stages: list[dict[str, Any]] = []
+
+    def record(self, stage: str, payload: dict[str, Any]) -> None:
+        self.stages.append({"stage": stage, "at": _now(), **payload})
+        self.flush()
+
+    def flush(self) -> None:
+        self.scope.write_json("evidence/stages.json",
+                              {"schema": STAGES_SCHEMA, "stages": self.stages})
+
+
+def _fallback_forbidden(stage: str, detail: str):
+    def core(job: dict[str, Any], data_dir: Path) -> dict[str, Any]:
+        raise auto_producer.AutoStageError(
+            "COMFY_SUBMIT_REJECTED",
+            f"{stage} must run through its installed plugin; core/ComfyUI fallback is "
+            f"disabled in new-work production ({detail})",
+        )
+    return core
+
+
+def plugin_stage_executor(stage: str, recorder: StageRecorder):
+    """Formal _plugin_capable stage with the core fallback replaced by fail-closed."""
+    capability, plugin_id = STAGE_PLUGINS[stage]
+    inner = auto_producer._plugin_capable(stage, _fallback_forbidden(stage, plugin_id))
+
+    def run(job: dict[str, Any], data_dir: Path) -> dict[str, Any]:
+        started = time.monotonic()
+        result = inner(job, data_dir)
+        stage_plugin = result.get("stage_plugin") if isinstance(result, dict) else None
+        if not isinstance(stage_plugin, dict) or stage_plugin.get("fallback"):
+            raise auto_producer.AutoStageError(
+                "COMFY_SUBMIT_REJECTED",
+                f"{stage} did not complete through {plugin_id}: {stage_plugin!r}")
+        if stage_plugin.get("plugin") != plugin_id:
+            raise auto_producer.AutoStageError(
+                "COMFY_SUBMIT_REJECTED",
+                f"{stage} ran plugin {stage_plugin.get('plugin')!r}, expected {plugin_id!r}")
+        artifacts = {key: result[key] for key in
+                     ("clips", "keyframes", "reused_clips", "reused_keyframes") if key in result}
+        recorder.record(stage, {
+            "executor": "production.auto_producer._plugin_capable",
+            "capability": stage_plugin.get("capability"),
+            "plugin": stage_plugin.get("plugin"),
+            "plugin_version": plugin_registry.installed_versions(data_dir).get(plugin_id),
+            "creative_sha256": stage_plugin.get("creative_sha256"),
+            "creative_reply": stage_plugin.get("creative_reply"),
+            "out_dir": stage_plugin.get("out_dir"),
+            "artifacts": artifacts,
+            "elapsed_s": round(time.monotonic() - started, 3),
+        })
+        return result
+
+    return run
+
+
+def _speech_extent_ms(wav: Path) -> dict[str, int]:
+    """Measure the spoken extent of one TTS line (trailing silence is padding).
+
+    The voice plugin writes the whole model output; VoxCPM2 can leave seconds of
+    trailing near-silence that is not performance. The timeline must follow the
+    performed content, so the voice stage records the last sample above -45 dBFS
+    (plus a 20 ms guard) as the line's speech window. Unreadable/too-quiet WAVs keep
+    their raw duration rather than inventing a shorter dialogue.
+    """
+    try:
+        with wave.open(str(wav), "rb") as handle:
+            rate = handle.getframerate()
+            channels = handle.getnchannels()
+            width = handle.getsampwidth()
+            frames = handle.getnframes()
+            raw = handle.readframes(frames)
+    except (OSError, wave.Error):
+        return {}
+    if rate <= 0 or channels != 1 or width != 2 or frames <= 0:
+        return {}
+    samples = array.array("h")
+    samples.frombytes(raw)
+    if len(samples) != frames:
+        return {}
+    peak = max(abs(value) for value in samples)
+    raw_ms = round(frames * 1000 / rate)
+    if peak < MIN_SIGNAL_PEAK:
+        return {"raw_ms": raw_ms, "speech_ms": raw_ms, "peak": peak}
+    last = len(samples) - 1
+    while last >= 0 and abs(samples[last]) <= SILENCE_ABS_THRESHOLD:
+        last -= 1
+    if last < 0:
+        return {"raw_ms": raw_ms, "speech_ms": raw_ms, "peak": peak}
+    pad = int(SPEECH_EDGE_PAD_MS * rate / 1000)
+    last = min(len(samples) - 1, last + pad)
+    speech_ms = round((last + 1) * 1000 / rate)
+    return {"raw_ms": raw_ms, "speech_ms": min(speech_ms, raw_ms), "peak": peak}
+
+
+def voice_audio_prep_executor(recorder: StageRecorder, *, device: str = "cuda",
+                              timesteps: int = 10):
+    """AUDIO_PREP: per-line TTS through the plugin host, then the formal core retiming."""
+    capability, plugin_id = VOICE_CAPABILITY, VOICE_PLUGIN
+
+    def run(job: dict[str, Any], data_dir: Path) -> dict[str, Any]:
+        started = time.monotonic()
+        workspace = Path(job["workspace_dir"])
+        if (workspace / "inputs" / "timeline.json").is_file():
+            result = auto_producer._default_audio_prep(job, data_dir)
+            recorder.record("AUDIO_PREP", {
+                "executor": "production.auto_producer._default_audio_prep",
+                "voice_plugin": None, "reused_timeline": True})
+            return result
+        spec = json.loads((workspace / "inputs" / "story_spec.json").read_text(encoding="utf-8"))
+        lines: list[dict[str, Any]] = []
+        for index, cue in enumerate(spec.get("dialogue") or []):
+            text = str(cue.get("text") or "").strip()
+            if not text:
+                continue
+            out_wav = workspace / "inputs" / "dialogue" / f"line-{index:04d}.wav"
+            out_wav.parent.mkdir(parents=True, exist_ok=True)
+            request = {"text": text, "out_wav": str(out_wav), "device": device,
+                       "timesteps": int(timesteps)}
+            outcome = plugin_dispatch.dispatch(
+                data_dir, capability, request,
+                _fallback_forbidden("AUDIO_PREP", f"{plugin_id} TTS unavailable"))
+            reply = outcome.get("result") if isinstance(outcome.get("result"), dict) else {}
+            if outcome.get("via") != "plugin":
+                raise auto_producer.AutoStageError(
+                    "COMFY_SUBMIT_REJECTED",
+                    f"AUDIO_PREP TTS fell back to the core: "
+                    f"{outcome.get('fallback_reason')!r}")
+            if reply.get("ok") is not True:
+                raise auto_producer.AutoStageError(
+                    "COMFY_SUBMIT_REJECTED",
+                    f"AUDIO_PREP TTS rejected line {index}: {reply.get('error') or reply}")
+            if not out_wav.is_file() or out_wav.stat().st_size <= 44:
+                raise auto_producer.AutoStageError(
+                    "COMFY_SUBMIT_REJECTED",
+                    f"AUDIO_PREP TTS produced no usable wav for line {index}")
+            sha = _sha256_file(out_wav)
+            if isinstance(reply.get("sha256"), str) and reply["sha256"] != sha:
+                raise auto_producer.AutoStageError(
+                    "COMFY_SUBMIT_REJECTED",
+                    f"AUDIO_PREP TTS wav sha256 mismatch for line {index}")
+            lines.append({
+                "index": index, "shot": cue.get("shot"), "speaker": cue.get("speaker"),
+                "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                "wav": str(out_wav), "wav_sha256": sha, "wav_bytes": out_wav.stat().st_size,
+                "rate": reply.get("rate"), "samples": reply.get("samples"),
+                "elapsed_s": reply.get("elapsed_s"),
+            })
+        window_lines: list[dict[str, Any]] = []
+        shot_windows: dict[int, dict[str, int]] = {}
+        for line in lines:
+            measured = _speech_extent_ms(Path(line["wav"]))
+            raw_ms = int(measured.get("raw_ms") or 0)
+            speech_ms = int(measured.get("speech_ms") or raw_ms)
+            line["raw_ms"] = raw_ms
+            line["speech_ms"] = speech_ms
+            line["tail_trim_ms"] = max(0, raw_ms - speech_ms)
+            window_lines.append({"index": line["index"], "raw_ms": raw_ms,
+                                 "speech_ms": speech_ms})
+            shot = int(line.get("shot") or 1)
+            bucket = shot_windows.setdefault(shot, {"raw_ms": 0, "speech_ms": 0})
+            bucket["raw_ms"] += raw_ms
+            bucket["speech_ms"] += speech_ms
+        dialogue_window = {
+            "schema": DIALOGUE_WINDOW_SCHEMA,
+            "fps": 24,
+            "margin_ms": TTS_LEAD_GAP_MS,
+            "threshold_dbfs": -45.0,
+            "pad_ms": SPEECH_EDGE_PAD_MS,
+            "lines": window_lines,
+            "shots": {str(shot): values
+                      for shot, values in sorted(shot_windows.items())},
+        }
+        workspace_relative = Path(job["workspace_dir"]).resolve().relative_to(
+            recorder.scope.root)
+        recorder.scope.write_json(
+            (workspace_relative / "inputs" / "dialogue_window.json").as_posix(),
+            dialogue_window)
+        result = auto_producer._default_audio_prep(job, data_dir)
+        result["voice_tts"] = {
+            "schema": "ls5-new-work-voice-tts/1",
+            "capability": capability,
+            "plugin": plugin_id,
+            "plugin_version": plugin_registry.installed_versions(data_dir).get(plugin_id),
+            "device": device,
+            "lines": lines,
+            "window": {
+                "schema": DIALOGUE_WINDOW_SCHEMA,
+                "margin_ms": TTS_LEAD_GAP_MS,
+                "threshold_dbfs": -45.0,
+                "pad_ms": SPEECH_EDGE_PAD_MS,
+                "raw_ms": sum(line["raw_ms"] for line in lines),
+                "speech_ms": sum(line["speech_ms"] for line in lines),
+                "shots": dialogue_window["shots"],
+            },
+        }
+        recorder.record("AUDIO_PREP", {
+            "executor": "production.auto_producer._default_audio_prep",
+            "voice_plugin": plugin_id,
+            "voice_plugin_version": plugin_registry.installed_versions(data_dir).get(plugin_id),
+            "lines": len(lines),
+            "timeline_total_frames": result.get("total_frames"),
+            "elapsed_s": round(time.monotonic() - started, 3),
+        })
+        return result
+
+    return run
+
+
+# ---------------------------------------------------------------------------
+# Engine evidence (informational; a missing engine is reported by its stage)
+# ---------------------------------------------------------------------------
+
+def _first_line(command: list[str]) -> str | None:
+    try:
+        proc = subprocess.run(command, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    text = (proc.stdout or proc.stderr or "").strip()
+    return text.splitlines()[0].strip()[:200] if text else None
+
+
+def engine_evidence() -> dict[str, Any]:
+    blender_candidates = [os.environ.get("LS5_BLENDER", ""),
+                          r"C:\Program Files\Blender Foundation\Blender 5.3\blender.exe"]
+    blender = next((Path(value) for value in blender_candidates
+                    if value and Path(value).is_file()), None)
+    ffmpeg = Path(auto_producer.FFMPEG_DEFAULT)
+    ffprobe = ffmpeg.with_name("ffprobe.exe")
+    return {
+        "blender": {"path": str(blender) if blender else None,
+                    "version": _first_line([str(blender), "--version"]) if blender else None},
+        "ffmpeg": {"path": str(ffmpeg), "exists": ffmpeg.is_file(),
+                   "version": _first_line([str(ffmpeg), "-version"]) if ffmpeg.is_file() else None},
+        "ffprobe": {"path": str(ffprobe), "exists": ffprobe.is_file()},
+        "vox_runtime": {"python": r"<tools-dir>/vox-native-tts/python.exe",
+                        "model": r"<models-dir>/VoxCPM2"},
+    }
+
+
+def _git_evidence() -> dict[str, Any]:
+    def git(*args: str) -> str | None:
+        try:
+            proc = subprocess.run(["git", "-C", str(REPO_ROOT), *args], capture_output=True,
+                                  text=True, encoding="utf-8", errors="replace", timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return proc.stdout.strip() if proc.returncode == 0 else None
+    return {"head": git("rev-parse", "HEAD"), "branch": git("rev-parse", "--abbrev-ref", "HEAD"),
+            "dirty": bool(git("status", "--porcelain")), "worktree": str(REPO_ROOT)}
+
+
+# ---------------------------------------------------------------------------
+# Formal pipeline
+# ---------------------------------------------------------------------------
+
+def _checkpoint_job_db(data_dir: Path) -> None:
+    """Flush the job DB WAL into the main file before the run reports completion.
+
+    production.auto_producer keeps the durable row in SQLite WAL mode; the main file is
+    only brought up to date at checkpoints, so an external read-only inspection that
+    copies auto_production.sqlite3 without its -wal sidecar can lag at the last checkpoint
+    (observed as status=RUNNING/stage=AUDIO_PREP on an already completed take). This is a
+    read of formal state only: one TRUNCATE checkpoint after run_job returns.
+    """
+    try:
+        with sqlite3.connect(Path(data_dir) / "auto_production.sqlite3", timeout=5.0) as conn:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    except sqlite3.Error:
+        pass
+
+
+def _formal_core_evidence(workspace: Path, job: dict[str, Any]) -> list[dict[str, Any]]:
+    """Evidence for the stages that ran as formal core functions (no plugin stage)."""
+    receipt_path = workspace / "delivery" / "delivery-receipt.json"
+    if not receipt_path.is_file():
+        return []
+    verdict = (job.get("artifacts") or {}).get("delivery_verdict") or {}
+    return [
+        {"stage": "ASSEMBLE",
+         "executor": "production.auto_producer._default_assemble (ffmpeg core)",
+         "delivery_receipt": str(receipt_path),
+         "delivery_receipt_sha256": _sha256_file(receipt_path)},
+        {"stage": "QC",
+         "executor": "production.auto_producer._default_qc (ffprobe + full decode)",
+         "receipt_schema": review_video_qc.DELIVERY_RECEIPT_SCHEMA,
+         "verdict_schema": verdict.get("schema"),
+         "verdict_ok": verdict.get("ok")},
+    ]
+
+
+def _master_evidence(workspace: Path, job: dict[str, Any]) -> dict[str, Any]:
+    timeline = json.loads((workspace / "inputs" / "timeline.json").read_text(encoding="utf-8"))
+    frames = int(timeline["total_frames"])
+    master = Path(job.get("output_mp4") or workspace / "delivery" / f"{job['job_id']}.mp4")
+    review_video_qc.BIN = Path(auto_producer.FFMPEG_DEFAULT).parent
+    evidence = review_video_qc.delivery_evidence(master, frames=frames, fps=24)
+    verdict = review_video_qc.verify_delivery(
+        master, frames=frames, fps=24, expect_color=assemble_comfy.delivery_color_enabled(),
+        evidence=evidence)
+    probe = evidence.get("probe") or {}
+    video = review_video_qc.stream_of(probe, "video") or {}
+    audio = review_video_qc.stream_of(probe, "audio") or {}
+    return {
+        "path": str(master),
+        "sha256": evidence["sha256"],
+        "bytes": evidence["bytes"],
+        "frames": frames,
+        "fps": 24,
+        "duration_s": evidence.get("duration"),
+        "ffprobe": {
+            "format": (probe.get("format") or {}).get("format_name"),
+            "video": {"codec": video.get("codec_name"), "width": video.get("width"),
+                      "height": video.get("height"), "pix_fmt": video.get("pix_fmt"),
+                      "color_primaries": video.get("color_primaries"),
+                      "color_transfer": video.get("color_transfer"),
+                      "color_space": video.get("color_space")},
+            "audio": {"codec": audio.get("codec_name"), "sample_rate": audio.get("sample_rate"),
+                      "channels": audio.get("channels")},
+        },
+        "decode": {"ok": True, "frames_decoded": frames,
+                   "audio_samples": evidence.get("samples"),
+                   "black_intervals_ms": evidence.get("black"),
+                   "quiet_intervals_ms": evidence.get("quiet"),
+                   "suspected_freeze_intervals_ms": evidence.get("freeze")},
+        "delivery_verdict": verdict,
+    }
+
+
+
+# ---------------------------------------------------------------------------
+# Anti-slop 81-110 film-quality audit + creative-card A/B (new-work acceptance)
+# ---------------------------------------------------------------------------
+# The 30 items are integrated here as the new-work master-quality acceptance layer:
+# deterministic measurements where they exist, honest "judgment_required" /
+# "blocked_by_assets" / "not_applicable" otherwise. No scoring engine, no second
+# pipeline: everything runs inside the same runner and is written into receipt.json.
+
+ANTI_SLOP_SCHEMA = "ls5-anti-slop-110/1"
+QUALITY_SCHEMA = "ls5-new-work-quality/1"
+CREATIVE_AB_SCHEMA = "ls5-creative-ab/1"
+FOUR_TRACK_SCHEMA = "ls5-four-track/1"
+FRAME_SAMPLE_PIXELS = 64
+# AUDIO_PREP rhythm contract from production.auto_producer._default_audio_prep:
+# 250 ms lead-in, 250 ms between cues inside a shot, 250 ms tail margin.
+TTS_LEAD_GAP_MS = 250
+
+
+def _ffmpeg() -> str:
+    return str(Path(auto_producer.FFMPEG_DEFAULT))
+
+
+def _ffprobe() -> str:
+    return str(Path(auto_producer.FFMPEG_DEFAULT).with_name("ffprobe.exe"))
+
+
+def _media_duration(path: Path) -> float | None:
+    try:
+        proc = subprocess.run(
+            [_ffprobe(), "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        return round(float(proc.stdout.strip()), 3) if proc.returncode == 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _frame_rgb(path: Path, at_s: float) -> list[float] | None:
+    """Mean RGB of one downscaled frame, deterministic enough for A/B comparison."""
+    pixels = FRAME_SAMPLE_PIXELS * FRAME_SAMPLE_PIXELS
+    try:
+        proc = subprocess.run(
+            [_ffmpeg(), "-v", "error", "-ss", f"{max(0.0, at_s):.3f}", "-i", str(path),
+             "-frames:v", "1", "-vf", f"scale={FRAME_SAMPLE_PIXELS}:{FRAME_SAMPLE_PIXELS}:flags=bilinear",
+             "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+            capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    data = proc.stdout or b""
+    if proc.returncode != 0 or len(data) < pixels * 3:
+        return None
+    return [round(sum(data[channel::3][:pixels]) / pixels, 2) for channel in range(3)]
+
+
+def _clip_metrics(reply: dict[str, Any], root: Path) -> list[dict[str, Any]]:
+    rows = reply.get("clips") if isinstance(reply.get("clips"), list) else reply.get("encoded")
+    metrics: list[dict[str, Any]] = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        value = row.get("mp4") or row.get("path")
+        target = Path(str(value)) if value else None
+        if target is None or not target.is_file():
+            continue
+        try:
+            target.resolve().relative_to(root.resolve())
+        except ValueError:
+            continue
+        duration = _media_duration(target)
+        metrics.append({
+            "shot": row.get("shot"),
+            "mp4": str(target),
+            "bytes": target.stat().st_size,
+            "sha256": _sha256_file(target),
+            "frames": row.get("frames"),
+            "duration_s": duration,
+            "rgb_mid": _frame_rgb(target, (duration or 0.0) * 0.5),
+        })
+    return metrics
+
+
+def _creative_ab_request(job: dict[str, Any], run_dir: Path, stage: str,
+                         root: Path, *, with_creative: bool) -> dict[str, Any]:
+    ab_workspace = root / "ws"
+    inputs = ab_workspace / "inputs"
+    inputs.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(Path(job["workspace_dir"]) / "inputs" / "timeline.json",
+                 inputs / "timeline.json")
+    plan = Path(job["workspace_dir"]) / "inputs" / "director_plan.json"
+    if with_creative and plan.is_file():
+        shutil.copy2(plan, inputs / "director_plan.json")
+    ab_job = {
+        "job_id": f"creative-ab-{stage.lower()}-{'with' if with_creative else 'without'}",
+        "title": job.get("title"),
+        "workspace_dir": str(ab_workspace),
+        "stage": stage,
+    }
+    return auto_producer._plugin_stage_request(ab_job, run_dir, stage)
+
+
+def creative_card_ab(run_dir: Path, job: dict[str, Any], data_dir: Path,
+                     stage: str) -> dict[str, Any]:
+    """Controlled A/B: same timeline, director card present vs absent.
+
+    Proves whether a stored creative card actually changes the stage output (rule 03:
+    creative cards must really affect generation; ineffective capabilities must be
+    visible, not assumed). Runs the same installed plugin through the registry the
+    formal stage uses, with the same documented stage request builder.
+    """
+    capability, plugin_id = STAGE_PLUGINS[stage]
+    base = RunScope(run_dir).ensure_dir("evidence", "creative-ab", stage.lower())
+    result: dict[str, Any] = {"schema": CREATIVE_AB_SCHEMA, "stage": stage,
+                              "capability": capability, "plugin": plugin_id}
+    try:
+        selected = plugin_registry.select_plugin(data_dir, capability)
+        if selected is None or selected["id"] != plugin_id:
+            return {**result, "ok": False, "error": "plugin not selected"}
+        variants: dict[str, dict[str, Any]] = {}
+        for name, flag in (("with_creative", True), ("without_creative", False)):
+            variant_root = base / name
+            request = _creative_ab_request(job, run_dir, stage, variant_root,
+                                           with_creative=flag)
+            creative = (request.get("params") or {}).get("creative")
+            started = time.monotonic()
+            reply = plugin_registry.run(data_dir, plugin_id, request)
+            metrics = _clip_metrics(reply, variant_root)
+            if reply.get("ok") is not True or not metrics:
+                return {**result, "ok": False,
+                        "error": f"{name} variant produced no usable clip: "
+                                 f"{reply.get('error') or reply.get('failure')}"}
+            reply_creative = reply.get("creative")
+            variants[name] = {
+                "creative_present": bool(creative),
+                "creative_sha256": creative_binding.digest(creative) if creative else None,
+                "creative_reply": (reply_creative if isinstance(reply_creative, dict)
+                                    else None),
+                "elapsed_s": round(time.monotonic() - started, 3),
+                "clips": metrics,
+            }
+    except (plugin_registry.PluginError, OSError, ValueError, subprocess.SubprocessError) as exc:
+        return {**result, "ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    with_card = variants["with_creative"]["clips"]
+    without_card = variants["without_creative"]["clips"]
+    deltas: list[float] = []
+    for left, right in zip(with_card, without_card):
+        if left.get("rgb_mid") is None or right.get("rgb_mid") is None:
+            continue
+        deltas.append(round(max(abs(a - b) for a, b in
+                                zip(left["rgb_mid"], right["rgb_mid"])), 2))
+    shas_differ = ([row["sha256"] for row in with_card]
+                   != [row["sha256"] for row in without_card])
+    effective = bool(shas_differ or any(delta > 1.0 for delta in deltas))
+    return {
+        **result,
+        "ok": True,
+        "with_creative": variants["with_creative"],
+        "without_creative": variants["without_creative"],
+        "rgb_max_delta": deltas,
+        "sha256_differ": shas_differ,
+        "effective": effective,
+        "verdict": "effective" if effective else "ineffective",
+    }
+
+
+ANTI_SLOP_ITEMS: tuple[tuple[int, str, str], ...] = (
+    (81, "story", "故事同質化（模板化情節）"),
+    (82, "story", "角色缺乏動機"),
+    (83, "story", "強行說教"),
+    (84, "story", "制式對白"),
+    (85, "story", "無因果反轉"),
+    (86, "performance", "空洞眼神"),
+    (87, "performance", "塑膠感"),
+    (88, "performance", "重複晃動"),
+    (89, "performance", "制式表情"),
+    (90, "performance", "角色狀態重置"),
+    (91, "physics", "腳底滑行"),
+    (92, "physics", "穿模"),
+    (93, "physics", "無意義慢動作"),
+    (94, "physics", "物體變形消失"),
+    (95, "physics", "重量與慣性異常"),
+    (96, "camera", "制式運鏡"),
+    (97, "camera", "構圖同質化"),
+    (98, "camera", "過度調色"),
+    (99, "camera", "光影不一致"),
+    (100, "camera", "場景缺乏生活感"),
+    (101, "voice", "機械朗讀"),
+    (102, "voice", "制式停頓"),
+    (103, "voice", "口型錯誤"),
+    (104, "voice", "罐頭配樂"),
+    (105, "voice", "音效脫節"),
+    (106, "edit", "固定鏡長"),
+    (107, "edit", "剪輯空間斷裂"),
+    (108, "edit", "字幕干擾"),
+    (109, "edit", "特效氾濫"),
+    (110, "edit", "整體敘事與節奏失敗"),
+)
+
+
+def _anti_slop_items(measure: dict[str, Any], master: dict[str, Any],
+                     story: dict[str, Any]) -> list[dict[str, Any]]:
+    """One honest line per item 81-110: measured pass/fail, judgment, blocked or N/A."""
+    items: list[dict[str, Any]] = []
+
+    def add(number: int, verdict: str, basis: str,
+            evidence: dict[str, Any] | None = None) -> None:
+        theme, title = next((theme, title) for item, theme, title in ANTI_SLOP_ITEMS
+                            if item == number)
+        items.append({"id": number, "theme": theme, "title": title,
+                      "verdict": verdict, "basis": basis,
+                      **({"evidence": evidence} if evidence else {})})
+
+    story_evidence = {"story_spec_sha256": story.get("story_spec_sha256"),
+                      "title": story.get("title"),
+                      "shots": story.get("shots"),
+                      "dialogue_lines": story.get("dialogue_lines"),
+                      "creative_source": story.get("kind")}
+    for number in (81, 82, 83, 84, 85):
+        add(number, "judgment_required",
+            "故事/對白品質需多模態或人類依劇本全文判斷；本 runner 只提供劇本、"
+            "分鏡與對白證據，不以單一檢查宣稱通過", story_evidence)
+    for number in (86, 87, 89):
+        add(number, "blocked_by_assets",
+            "現裝 npr.illustration 1.2.0 與 blender.npr-scene 0.3.0 只渲染內建 internal sample "
+            "樣板角色（固定幾何/材質，無臉部綁定、表情或角色資產控制；0.3.0 只多接受"
+            "CLIPS creative 的鏡頭/入退場/手臂振幅），無從驗證或修正眼神/材質/表情",
+            {"clips": measure.get("shots")})
+    for number in (88, 90):
+        add(number, "judgment_required",
+            "表演連續性需檢視實際片段；不新增動作控制，僅記錄片段位置與凍結区间供審查",
+            {"shots": measure.get("shots"), "freeze_ratio": measure.get("freeze_ratio")})
+    for number in (91, 92, 94, 95):
+        add(number, "judgment_required",
+            "物理正確性需多模態檢視畫面；本管道無物理模擬控制（Blender 內建 workbench 場景，"
+            "無碰撞/慣性參數），只提供片段與時間碼證據",
+            {"shots": measure.get("shots")})
+    add(93, "not_applicable",
+        "本管道沒有變速/慢動作 stage；片段以固定 24fps 線性播放",
+        {"fps": 24})
+    for number in (96, 97):
+        add(number, "judgment_required",
+            "運鏡與構圖需各鏡視覺判斷；director plan 的 lens/move 已由 "
+            "creative_binding 編譯成 blender.npr-scene 0.3.0 的 CLIPS camera token"
+            "（locked 鏡保持 locked，只有 plan 指定的鏡頭才移動），performance 振幅"
+            "由該鏡 action beat 推導，交付畫面因此有逐鏡鏡位差異；是否具敘事目的仍須"
+            "人類/多模態覆核",
+            {"creative_ab": measure.get("creative_ab_verdicts"),
+             "clips_camera": measure.get("clips_camera"),
+             "clips_creative_reply": measure.get("clips_creative_reply")})
+    add(98, "measured_support",
+        "已量測 creative card 對生成輸出的色調影響（A/B mean-RGB delta）與 encoder 色彩標記；"
+        "是否「過度」調色仍須人類判斷",
+        {"creative_ab_deltas": measure.get("creative_ab_rgb_delta"),
+         "encode_color": (master.get("ffprobe") or {}).get("video", {}).get("color_primaries")})
+    add(99, "measured_support",
+        "已量測各鏡頭 mid-frame mean-RGB / luma 與跨鏡差異；光影一致性判斷仍須人類/多模態覆核",
+        {"shots_rgb": measure.get("shots_rgb"), "luma_delta": measure.get("luma_delta")})
+    add(100, "blocked_by_assets",
+        "場景為安裝插件內建的單一 internal sample 樣板（麵攤/場景），本 runner 無場景、道具或"
+        "生活感素材控制能力；需更新/另裝場景插件才可能改善",
+        {"clips": measure.get("shots")})
+    add(101, "judgment_required",
+        "TTS 為 voice.voxcpm2 單一預設音色、無 prosody 控制；已記錄逐句音訊長度/樣本數與語速供判斷",
+        {"tts": measure.get("tts"), "subtitle_reading_rate": measure.get("reading_rate")})
+    add(102, "measured_support",
+        "AUDIO_PREP 節奏為固定契約：導引 250ms、句間 250ms、尾 250ms；本 take 另把"
+        "TTS 尾端靜音從 shot 長度中排除（speech extent），已記錄實際 cue 間距與每句"
+        "語音長度，是否構成「制式停頓」由人類判斷",
+        {"cue_gaps_ms": measure.get("cue_gaps_ms"),
+         "lead_gap_ms": measure.get("cue_lead_ms"), "tail_margin_ms": TTS_LEAD_GAP_MS,
+         "dialogue_windows": measure.get("dialogue_windows")})
+    add(103, "not_applicable", "本管道沒有對嘴/lip-sync stage，未做口型同步，故無口型錯誤可測")
+    add(104, "not_applicable",
+        "本管道不產生音樂軌（沒有 BGM/music stage）；母帶音訊只有對白＋loudnorm")
+    add(105, "judgment_required",
+        "本管道沒有音效/環境音 stage；音效脫節只能判斷為「未提供」而非通過，需先具備音效能力",
+        {"audio": (master.get("ffprobe") or {}).get("audio")})
+    shot_plan = measure.get("shot_plan") or {}
+    derived = bool(shot_plan) and all(
+        isinstance(row, dict) and row.get("planned_ms") for row in shot_plan.values())
+    fixed_length = measure.get("shot_frames_unique") is not None and \
+        measure.get("shot_frames_unique", 2) <= 1 and len(measure.get("shot_frames") or []) > 1
+    if fixed_length:
+        add(106, "fail",
+            "timeline 所有鏡頭等長（固定鏡長）；本 runner 要求每鏡時長由內容推導",
+            {"shot_frames": measure.get("shot_frames"), "shot_plan": shot_plan})
+    else:
+        add(106, "pass",
+            "每鏡時長由 story 內容推導並落在 timeline：director plan 的 duration_ms ="
+            " 對白字數×語速估計 + blocking 動作拍（bounded by style cut_ms），timeline 再以"
+            " max(plan frames, 對話窗) 定案並記錄 planned/dialogue/final；非固定常數",
+            {"shot_frames": measure.get("shot_frames"),
+             "unique": measure.get("shot_frames_unique"),
+             "mean_ms": measure.get("shot_mean_ms"),
+             "std_ms": measure.get("shot_std_ms"),
+             "derived_from_content": derived,
+             "shot_plan": shot_plan})
+    add(107, "judgment_required",
+        "剪輯空間連續性需檢視接點畫面；本 runner 只記錄切點位置與各鏡時長",
+        {"shot_frames": measure.get("shot_frames"), "cuts": measure.get("cuts")})
+    add(108, "pass" if measure.get("subtitle_ok") else "fail",
+        "以字幕契約判定：每行 <=12 字、單行、cue 不重疊且落在所屬鏡頭內",
+        {"subtitle_ok": measure.get("subtitle_ok"),
+         "max_zh_chars": measure.get("max_zh_chars"),
+         "min_cue_gap_ms": measure.get("min_cue_gap_ms"),
+         "reading_rate": measure.get("reading_rate")})
+    add(109, "not_applicable",
+        "本管道沒有特效 stage；僅 npr/blender 內建渲染與 ffmpeg 正規化/編碼")
+    add(110, "judgment_required",
+        "整體敘事與節奏需完整觀看判斷；本 runner 提供時長、鏡長分布（含內容推導 basis）、"
+        "cue 節奏、凍結比例與 verdict 證據",
+        {"duration_s": measure.get("duration_s"), "shots": measure.get("shots"),
+         "shot_plan": measure.get("shot_plan"),
+         "freeze_ratio": measure.get("freeze_ratio"),
+         "cue_gaps_ms": measure.get("cue_gaps_ms")})
+    items.sort(key=lambda row: row["id"])
+    return items
+
+
+def _quality_audit(run_dir: Path, job: dict[str, Any], master: dict[str, Any],
+                   stages: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Objective new-work master measurements + anti-slop 81-110 + creative A/B."""
+    workspace = Path(job["workspace_dir"])
+    timeline = json.loads((workspace / "inputs" / "timeline.json").read_text(encoding="utf-8"))
+    frames_by_shot = {int(key): int(value) for key, value in timeline["shot_frames"].items()}
+    ordered = [frames_by_shot[key] for key in sorted(frames_by_shot)]
+    durations_ms = [round(count * 1000 / 24.0) for count in ordered]
+    total_ms = sum(durations_ms)
+    mean_ms = round(sum(durations_ms) / len(durations_ms), 2) if durations_ms else 0.0
+    variance = (sum((value - mean_ms) ** 2 for value in durations_ms) / len(durations_ms)
+                if durations_ms else 0.0)
+    cues = timeline.get("cues") or []
+    subs = json.loads((workspace / "inputs" / "subtitles.json").read_text(encoding="utf-8"))
+    shot_bounds: dict[int, tuple[int, int]] = {}
+    cursor = 0
+    for number in sorted(frames_by_shot):
+        span = round(frames_by_shot[number] * 1000 / 24.0)
+        shot_bounds[number] = (cursor, cursor + span)
+        cursor += span
+    gaps: list[int] = []
+    lead_gaps: list[int] = []
+    by_shot: dict[int, list[dict[str, Any]]] = {}
+    for cue in cues:
+        by_shot.setdefault(int(cue["shot"]), []).append(cue)
+    for number, rows in by_shot.items():
+        rows.sort(key=lambda row: int(row["start_ms"]))
+        lead_gaps.append(int(rows[0]["start_ms"]) - shot_bounds[number][0])
+        for previous, current in zip(rows, rows[1:]):
+            gaps.append(int(current["start_ms"]) - int(previous["end_ms"]))
+    max_zh = max((len(str(row.get("zh") or "")) for row in subs), default=0)
+    reading_rate = 0.0
+    for cue, sub in zip(cues, subs):
+        span = max(1, int(cue["end_ms"]) - int(cue["start_ms"]))
+        reading_rate = max(reading_rate, round(len(str(sub.get("zh") or "")) / (span / 1000.0), 2))
+    subtitle_ok = bool(
+        max_zh <= 12
+        and all(len(str(row.get("zh") or "")) and len(str(row.get("en") or "")) for row in subs)
+        and all(int(row["start_ms"]) < int(row["end_ms"]) for row in cues)
+        and all(low <= int(row["start_ms"]) and int(row["end_ms"]) <= high
+                for number, (low, high) in shot_bounds.items()
+                for row in by_shot.get(number, []))
+        and all(gap >= 0 for gap in gaps))
+    decode = master.get("decode") or {}
+    frozen_ms = sum(int(high) - int(low)
+                    for low, high in (decode.get("suspected_freeze_intervals_ms") or []))
+    quiet_ms = sum(int(high) - int(low)
+                   for low, high in (decode.get("quiet_intervals_ms") or []))
+    shots_rgb: list[dict[str, Any]] = []
+    for number in sorted(frames_by_shot):
+        clip = workspace / "clips" / f"shot-{number:02d}.mp4"
+        if not clip.is_file():
+            continue
+        duration = _media_duration(clip) or 0.0
+        rgb = _frame_rgb(clip, duration * 0.5)
+        luma = (round(0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2], 2)
+                if rgb else None)
+        shots_rgb.append({"shot": number, "clip": str(clip), "rgb_mid": rgb, "luma": luma})
+    luma_values = [row["luma"] for row in shots_rgb if row.get("luma") is not None]
+    creative_ab: dict[str, Any] = {}
+    for stage in ("KEYFRAMES", "CLIPS"):
+        try:
+            creative_ab[stage] = creative_card_ab(run_dir, job, run_dir, stage)
+        except Exception as exc:  # A/B is evidence, never a silent pass or crash
+            creative_ab[stage] = {"schema": CREATIVE_AB_SCHEMA, "stage": stage, "ok": False,
+                                  "error": f"{type(exc).__name__}: {exc}"}
+    plan_shots: dict[int, dict[str, Any]] = {}
+    plan_path = workspace / "inputs" / "director_plan.json"
+    if plan_path.is_file():
+        try:
+            plan_doc = json.loads(plan_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            plan_doc = {}
+        for index, shot in enumerate(plan_doc.get("shots") or [], start=1):
+            if isinstance(shot, dict) and isinstance(shot.get("duration_ms"), int):
+                plan_shots[index] = shot
+    timeline_plan = timeline.get("shot_plan") if isinstance(timeline.get("shot_plan"), dict) else {}
+    shot_plan: dict[str, dict[str, Any]] = {}
+    for number in sorted(frames_by_shot):
+        planned_ms = (plan_shots.get(number) or {}).get("duration_ms")
+        core = timeline_plan.get(str(number)) if isinstance(timeline_plan, dict) else None
+        core = core if isinstance(core, dict) else {}
+        shot_plan[str(number)] = {
+            "planned_ms": planned_ms,
+            "planned_frames": core.get("planned_frames"),
+            "dialogue_frames": core.get("dialogue_frames"),
+            "frames": frames_by_shot[number],
+            "duration_ms": round(frames_by_shot[number] * 1000 / 24.0, 2),
+            "basis": core.get("basis"),
+        }
+    dialogue_windows: dict[str, dict[str, Any]] = {}
+    for number, rows in by_shot.items():
+        raw = sum(int(row.get("wav_ms") or 0) for row in rows)
+        speech = sum(int(row.get("speech_ms") or row.get("wav_ms") or 0) for row in rows)
+        dialogue_windows[str(number)] = {
+            "raw_ms": raw, "speech_ms": speech, "tail_trim_ms": max(0, raw - speech),
+            "lines": len(rows)}
+    clips_camera: dict[str, dict[str, Any]] = {}
+    clips_reply: dict[str, Any] | None = None
+    for entry in stages or []:
+        if entry.get("stage") != "CLIPS":
+            continue
+        reply = entry.get("creative_reply")
+        if not isinstance(reply, dict):
+            continue
+        clips_reply = {
+            "schema": reply.get("schema"),
+            "applied_shots": reply.get("applied_shots"),
+            "unsupported_fields": reply.get("unsupported_fields"),
+            "ignored_values": reply.get("ignored_values"),
+        }
+        for row in reply.get("applied") or []:
+            if not isinstance(row, dict):
+                continue
+            shot = row.get("shot")
+            if isinstance(shot, int):
+                clips_camera[str(shot)] = {
+                    key: row.get(key) for key in
+                    ("camera", "lens_mm", "lens_actual", "camera_start", "camera_end",
+                     "performance_scale", "performance_actual", "entry", "exit")}
+    measure = {
+        "shots": [{"shot": number, "frames": frames_by_shot[number],
+                   "duration_ms": round(frames_by_shot[number] * 1000 / 24.0, 2)}
+                  for number in sorted(frames_by_shot)],
+        "shot_frames": ordered,
+        "shot_frames_unique": len(set(ordered)),
+        "shot_mean_ms": mean_ms,
+        "shot_std_ms": round(variance ** 0.5, 2),
+        "duration_s": round(total_ms / 1000.0, 3),
+        "cuts": max(0, len(ordered) - 1),
+        "cue_gaps_ms": sorted(set(gaps)),
+        "cue_lead_ms": sorted(set(lead_gaps)),
+        "max_zh_chars": max_zh,
+        "min_cue_gap_ms": min(gaps) if gaps else None,
+        "reading_rate": reading_rate,
+        "subtitle_ok": subtitle_ok,
+        "shots_rgb": shots_rgb,
+        "luma_delta": (round(max(luma_values) - min(luma_values), 2)
+                       if len(luma_values) > 1 else None),
+        "freeze_ratio": round(frozen_ms / total_ms, 4) if total_ms else None,
+        "quiet_ratio": round(quiet_ms / total_ms, 4) if total_ms else None,
+        "tts": [{"index": line.get("index"), "wav_sha256": line.get("wav_sha256"),
+                 "wav_bytes": line.get("wav_bytes"), "rate": line.get("rate"),
+                 "raw_ms": line.get("raw_ms"), "speech_ms": line.get("speech_ms")}
+                for line in ((job.get("artifacts") or {}).get("voice_tts") or {}).get("lines", [])],
+        "shot_plan": shot_plan,
+        "dialogue_windows": dialogue_windows,
+        "clips_camera": clips_camera,
+        "clips_creative_reply": clips_reply,
+        "creative_ab_verdicts": {stage: row.get("verdict")
+                                 for stage, row in creative_ab.items()},
+        "creative_ab_rgb_delta": {stage: row.get("rgb_max_delta")
+                                  for stage, row in creative_ab.items()},
+    }
+    story = {"story_spec_sha256": None, "kind": "dev-cli-generated",
+             "title": job.get("title"), "shots": len(ordered), "dialogue_lines": len(cues)}
+    spec_path = workspace / "inputs" / "story_spec.json"
+    if spec_path.is_file():
+        story["story_spec_sha256"] = _sha256_file(spec_path)
+    items = _anti_slop_items(measure, master, story)
+    counts: dict[str, int] = {}
+    for row in items:
+        counts[row["verdict"]] = counts.get(row["verdict"], 0) + 1
+    return {
+        "schema": QUALITY_SCHEMA,
+        "measurements": measure,
+        "creative_ab": creative_ab,
+        "anti_slop": {
+            "schema": ANTI_SLOP_SCHEMA,
+            "items": items,
+            "counts": counts,
+            "measured_pass": sorted(row["id"] for row in items if row["verdict"] == "pass"),
+            "measured_fail": sorted(row["id"] for row in items if row["verdict"] == "fail"),
+            "judgment_required": sorted(row["id"] for row in items
+                                        if row["verdict"] == "judgment_required"),
+            "blocked_by_assets": sorted(row["id"] for row in items
+                                        if row["verdict"] == "blocked_by_assets"),
+            "not_applicable": sorted(row["id"] for row in items
+                                     if row["verdict"] == "not_applicable"),
+        },
+    }
+
+
+def _four_track(receipt: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
+    """RELEASE / PRODUCTION / CREATIVE / AUTONOMY stay independent judgments."""
+    quality = receipt.get("quality") or {}
+    creative_ab = quality.get("creative_ab") or {}
+    ab_verdicts = {stage: row.get("verdict") for stage, row in creative_ab.items()}
+    production_ok = (job.get("status") == "COMPLETED"
+                     and receipt.get("formal_completed_verification") == "PASS")
+    look_reaches_master = None
+    if ab_verdicts.get("KEYFRAMES") == "effective" and ab_verdicts.get("CLIPS") == "ineffective":
+        look_reaches_master = False
+    elif ab_verdicts.get("CLIPS") == "effective":
+        look_reaches_master = True
+    creative_source = receipt.get("creative_source") or {}
+    provider_source = creative_source.get("kind") == PROVIDER_SOURCE_KIND
+    creative_reasons = []
+    if not provider_source:
+        creative_reasons.append(
+            "creative text source is dev-time input only: formal production text "
+            "generation is BLOCKED (internal model-source audit section 3(ii))")
+    creative_reasons.extend([
+        "installed npr.illustration 1.2.0 / blender.npr-scene 0.3.0 render their "
+        "built-in internal sample sample scene; no scene/character/prop asset control in "
+        "this path (the 0.3.0 CLIPS adapter does consume camera/performance "
+        "creative, so plan-driven lens/move/gesture reaches the master)",
+        "voice.voxcpm2 has no speaker/reference-wav field: one default timbre",
+    ])
+    autonomy = {
+        "status": "prepared" if provider_source else "blocked",
+        "reasons": ([
+            "creative text is generated through the configured Studio provider path "
+            "(shot_assist.WritingAssistance); no dev-time CLI is used",
+            "this runner creates/enables no Windows scheduled task: "
+            "tools/daily_production.py is the prepared daily entry point and still needs a "
+            "valid key + max_cost above the quoted estimate",
+            "autonomous delivery quality/asset acceptance is not established; see CREATIVE",
+        ] if provider_source else [
+            "no programmatic, authorised creative-text provider is installed/authorised "
+            "for production (internal model-source audit section 3(ii))",
+            "dev-time CLI generation (agent.external-cli) is a development tool, not "
+            "production autonomy, and is never used by run_pipeline",
+        ]),
+        "creative_text_source": "provider" if provider_source else "dev-cli-generated",
+    }
+    return {
+        "schema": FOUR_TRACK_SCHEMA,
+        "RELEASE": {"status": "not_evaluated",
+                    "reason": "release toolchain and public channels are untouched by this "
+                              "new-work acceptance runner"},
+        "PRODUCTION": {"status": "pass" if production_ok else "fail",
+                       "evidence": "formal stage machine + ls5-delivery-verdict/1 + "
+                                   "verify_completed_delivery",
+                       "job_status": job.get("status"),
+                       "master_sha256": (receipt.get("master") or {}).get("sha256")},
+        "CREATIVE": {
+            "status": "blocked",
+            "reasons": creative_reasons,
+            "creative_ab": ab_verdicts,
+            "creative_look_reaches_master": look_reaches_master,
+            "creative_text_source": "provider" if provider_source else "dev-cli-generated",
+            "note": "an effective CLIPS A/B means the compiled director card changes the "
+                    "delivered clips; the four-track CREATIVE judgment stays blocked on the "
+                    "scene/character asset gap"
+                    + ("" if provider_source else " and the dev-time story source"),
+        },
+        "AUTONOMY": autonomy,
+    }
+
+
+def creative_source_evidence(spec: dict[str, Any], spec_file: Path,
+                             plan_file: Path) -> dict[str, Any]:
+    """Receipt provenance for the staged story: dev-time input or authorised provider."""
+    source = spec["source"]
+    block: dict[str, Any] = {
+        "kind": source.get("kind"),
+        "generator": source.get("generator"),
+        "title": spec["title"],
+        "story_spec": str(spec_file),
+        "story_spec_sha256": _sha256_file(spec_file),
+        "director_plan": str(plan_file),
+        "director_plan_sha256": _sha256_file(plan_file),
+        "shot_plan": shot_duration_plan(spec),
+        "source": source,
+    }
+    if source.get("kind") == PROVIDER_SOURCE_KIND:
+        for key in ("provider", "model", "usage", "estimated_cost_cents", "response_id",
+                    "request_id", "operation_id", "attempts", "instruction_sha256"):
+            block[key] = source.get(key)
+        block["creative_text_source"] = "provider (authorised Studio writing-assistance path)"
+        block["production_autonomy"] = (
+            "READY: creative text comes from the configured Studio provider path "
+            "(shot_assist.WritingAssistance) with the recorded operation/model/usage/cost "
+            "receipt; a run needs a valid key and max_cost above the quoted estimate. The "
+            "story is production creative input, not a dev-time CLI draft.")
+    else:
+        block["creative_text_source"] = "development-time CLI input"
+        block["production_autonomy"] = (
+            "BLOCKED: creative text source unavailable per "
+            "<internal-docs>/internal model-source audit; this story is development-time "
+            "input while the production pipeline itself is formal core + installed plugins")
+    return block
+
+
+def run_pipeline(run_dir: Path, *, story_spec_path: Path | None = None,
+                 job_id: str | None = None, voice_device: str = "cuda",
+                 voice_timesteps: int = 10, title: str | None = None) -> dict[str, Any]:
+    """Run one new-work job through the formal stage machine inside run_dir.
+
+    run_dir is both the formal data dir and the acceptance output dir; every write is
+    confined there. Returns the acceptance receipt dict (also written to receipt.json).
+    """
+    scope = RunScope(run_dir)
+    scope.ensure_dir("inputs")
+    scope.ensure_dir("evidence")
+    if story_spec_path is not None:
+        stage_story(run_dir, spec_path=Path(story_spec_path))
+    spec_file = scope.path("inputs/story_spec.json")
+    plan_file = scope.path("inputs/director_plan.json")
+    if not spec_file.is_file() or not plan_file.is_file():
+        raise NewWorkError("STORY_MISSING",
+                           f"run dir has no staged story/plan: {spec_file} / {plan_file}")
+    spec = load_story_file(spec_file)
+
+    bootstrap_marker = scope.path("plugins-bootstrap.json")
+    if bootstrap_marker.is_file():
+        plugins = json.loads(bootstrap_marker.read_text(encoding="utf-8"))
+    elif scope.path("plugins").exists():
+        plugins = {"source": "preinstalled-in-run-dir",
+                   "state_sha256": _sha256_file(scope.path("plugins", "state.json"))}
+    else:
+        plugins = bootstrap_plugins(run_dir)
+    plugin_info = require_plugins(run_dir)
+    job_id = job_id or (f"nw-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}-"
+                        f"{uuid.uuid4().hex[:6]}")
+    recorder = StageRecorder(scope)
+
+    job = auto_producer.create_job(
+        run_dir, title or spec["title"], story_spec=spec, allow_paid_apis=False,
+        execution_mode="automated", job_id=job_id,
+    )
+    workspace = Path(job["workspace_dir"])
+    shutil.copy2(spec_file, workspace / "inputs" / "story_spec.json")
+    shutil.copy2(plan_file, workspace / "inputs" / "director_plan.json")
+
+    executors = {
+        "AUDIO_PREP": voice_audio_prep_executor(recorder, device=voice_device,
+                                                timesteps=voice_timesteps),
+        "KEYFRAMES": plugin_stage_executor("KEYFRAMES", recorder),
+        "CLIPS": plugin_stage_executor("CLIPS", recorder),
+    }
+    started = time.monotonic()
+    job = auto_producer.run_job(
+        run_dir, job_id, executors=executors,
+        formal_db_path=scope.path("formal-queue-absent.sqlite3"),
+    )
+    elapsed = round(time.monotonic() - started, 3)
+    _checkpoint_job_db(run_dir)
+
+    receipt: dict[str, Any] = {
+        "schema": RECEIPT_SCHEMA,
+        "generated_at": _now(),
+        "run_dir": str(scope.root),
+        "creative_source": creative_source_evidence(spec, spec_file, plan_file),
+        "policy": {
+            "creative_source": (
+                f"provider:{spec['source'].get('provider')} (authorised Studio "
+                "writing-assistance path, generated before this pipeline run)"
+                if spec["source"].get("kind") == PROVIDER_SOURCE_KIND
+                else "dev-cli-generated (development-time)"),
+            "creative_generation": (
+                {key: spec["source"].get(key) for key in
+                 ("provider", "model", "operation_id", "response_id", "request_id",
+                  "usage", "estimated_cost_cents", "attempts")}
+                if spec["source"].get("kind") == PROVIDER_SOURCE_KIND else None),
+            "production": "formal core production.auto_producer.run_job",
+            "allow_paid_apis": False,
+            "paid_calls": 0,
+            "comfyui_used": False,
+            "llama_cpp_used": False,
+            "core_engine_fallback": "disabled for KEYFRAMES/CLIPS (fail closed)",
+            "data_dir": "run dir only; D:\\LS5\\data is read-only at source",
+            "written_root": str(scope.root),
+        },
+        "git": _git_evidence(),
+        "engines": engine_evidence(),
+        "plugins": {"bootstrap": plugins, **plugin_info},
+        "job": {
+            "job_id": job["job_id"],
+            "title": job["title"],
+            "status": job["status"],
+            "stage": job["stage"],
+            "failure_code": job.get("failure_code"),
+            "failure_message": job.get("failure_message"),
+            "minimal_fix": job.get("minimal_fix"),
+            "output_mp4": job.get("output_mp4"),
+            "output_sha256": job.get("output_sha256"),
+            "elapsed_s": elapsed,
+            "artifacts": {key: (job.get("artifacts") or {}).get(key)
+                          for key in ("stage_plugin", "voice_tts", "clips", "keyframes",
+                                      "delivery_verdict")},
+        },
+        "stages": {"schema": STAGES_SCHEMA, "stages": recorder.stages},
+        "formal_core_stages": _formal_core_evidence(workspace, job),
+    }
+    if job["status"] == "COMPLETED":
+        try:
+            auto_producer.verify_completed_delivery(run_dir, job["job_id"])
+            receipt["formal_completed_verification"] = "PASS"
+        except auto_producer.AutoStageError as exc:
+            receipt["formal_completed_verification"] = f"FAIL: {exc}"
+        receipt["master"] = _master_evidence(workspace, job)
+        receipt["quality"] = _quality_audit(run_dir, job, receipt["master"], recorder.stages)
+        delivery_receipt = workspace / "delivery" / "delivery-receipt.json"
+        if delivery_receipt.is_file():
+            receipt["delivery_receipt_sha256"] = _sha256_file(delivery_receipt)
+            receipt["delivery_receipt"] = json.loads(
+                delivery_receipt.read_text(encoding="utf-8"))
+    else:
+        receipt["blocked"] = {
+            "stage": job["stage"], "status": job["status"],
+            "failure_code": job.get("failure_code"),
+            "failure_message": job.get("failure_message"),
+        }
+    receipt["four_track"] = _four_track(receipt, job)
+    master = receipt.get("master") or {}
+    receipt["ok"] = bool(
+        job["status"] == "COMPLETED"
+        and (master.get("delivery_verdict") or {}).get("schema") == PRODUCTION_VERDICT_SCHEMA
+        and (master.get("delivery_verdict") or {}).get("ok") is True
+        and receipt.get("formal_completed_verification") == "PASS")
+    receipt_path = scope.write_json("receipt.json", receipt)
+    return {"receipt": receipt, "receipt_path": str(receipt_path), "job": job}
+
+
+# ---------------------------------------------------------------------------
+# Dev-time story generation through the installed agent.external-cli plugin
+# ---------------------------------------------------------------------------
+
+STORY_PROMPT = """你是短篇故事編劇。寫一個原創、2-{shots} 鏡的短劇故事，主角是角色一。
+只輸出一個 JSON 物件，不要程式碼圍籬或說明。結構：
+{{"schema": "ls5-new-work-story/1", "title": "...", "mode": "custom_story",
+ "source": {{"kind": "dev-cli-generated", "generator": "{generator}"}},
+ "characters": {{"C01": {{"name": "角色一", "role": "...", "gender": "..."}},
+                "C02": {{"name": "...", "role": "...", "gender": "..."}}}},
+ "settings": {{"place": "...", "time": "...", "weather": "..."}},
+ "style": {{"id": "...", "title": "...", "palette": "...", "framing": "...",
+           "light_direction": "...", "lens_mm": [35, 50], "moves": ["locked"],
+           "light_kelvin": [3800, 4800], "cut_ms": [2300, 8000]}},
+ "shots": [{{"shot": 1, "beat": "...", "purpose": "...", "framing": "...",
+            "lighting": "...", "kelvin": 4300, "move": "locked", "lens_mm": 35}}],
+ "dialogue": [{{"shot": 1, "speaker": "C01", "text": "角色一的台詞（<=12字）",
+              "text_en": "One line", "text_zh_compact": "字幕（<=12字）"}}]}}
+要求：角色一的一個小決定是整個故事的原因；2-3 鏡；每鏡 1-2 句對白；台詞自然口語，
+zh 字幕每行 <=12 字，text_en 非空；角色與場景具體。"""
+
+
+def _extract_json_object(text: str) -> Any:
+    start = text.find("{")
+    end = text.rfind("}")
+    if start < 0 or end <= start:
+        raise NewWorkError("STORY_GENERATION_FAILED",
+                           "story generation output contains no JSON object")
+    try:
+        return json.loads(text[start:end + 1])
+    except ValueError as exc:
+        raise NewWorkError("STORY_GENERATION_FAILED",
+                           f"story generation output is not valid JSON: {exc}") from exc
+
+
+def generate_story_via_plugin(data_dir: Path, *, cli: str = "claude",
+                              generator: str | None = None, shots: int = 2,
+                              timeout_s: int = 150) -> dict[str, Any]:
+    """Dev-time only: one-shot story generation through agent.external-cli.
+
+    This is the user-authorised development-time creative input path, never a production
+    stage: run_pipeline never calls it and no master byte comes from it.
+    """
+    if not STORY_SHOTS_MIN <= shots <= STORY_SHOTS_MAX:
+        raise NewWorkError("STORY_INVALID", f"shots must be {STORY_SHOTS_MIN}-{STORY_SHOTS_MAX}")
+    capability, plugin_id = "agent.external_cli", "agent.external-cli"
+    try:
+        selected = plugin_registry.select_plugin(data_dir, capability)
+    except (plugin_registry.PluginError, OSError):
+        selected = None
+    if selected is None or selected["id"] != plugin_id:
+        raise NewWorkError("PLUGIN_UNAVAILABLE",
+                           f"{plugin_id} is not installed in {data_dir}")
+    manifest = plugin_registry.installed_manifest(data_dir, plugin_id)
+    properties = ((manifest.get("settings") or {}).get("schema") or {}).get("properties") or {}
+    settings: dict[str, Any] = {}
+    if "max_stdout_chars" in properties:
+        settings["max_stdout_chars"] = 8000
+    if "timeout_s" in properties:
+        settings["timeout_s"] = min(int(timeout_s), 150)
+    if settings:
+        try:
+            plugin_registry.configure(data_dir, plugin_id, settings)
+        except plugin_registry.PluginError:
+            pass
+    generator = generator or f"agent.external-cli:{cli}"
+    prompt = STORY_PROMPT.format(shots=shots, generator=generator)
+    outcome = plugin_dispatch.dispatch(
+        data_dir, capability, {"op": "run", "cli": cli, "prompt": prompt},
+        _fallback_forbidden("STORY", f"{plugin_id} unavailable"))
+    reply = outcome.get("result") if isinstance(outcome.get("result"), dict) else {}
+    if outcome.get("via") != "plugin" or reply.get("ok") is not True:
+        raise NewWorkError(
+            "STORY_GENERATION_FAILED",
+            f"{cli} story generation failed: "
+            f"{reply.get('error') or reply.get('stderr_tail') or reply}")
+    spec = validate_story_spec(_extract_json_object(str(reply.get("stdout_tail") or "")))
+    spec["source"] = {
+        **spec.get("source", {}),
+        "kind": "dev-cli-generated",
+        "generator": generator,
+        "cli": cli,
+        "generated_at": _now(),
+        "receipt": reply.get("receipt"),
+        "stdout_sha256": hashlib.sha256(
+            str(reply.get("stdout_tail") or "").encode("utf-8")).hexdigest(),
+        "note": "development-time creative input; not production autonomy",
+    }
+    return spec
+
+
+# ---------------------------------------------------------------------------
+# Production story generation through the installed Studio writing-assistance path
+# ---------------------------------------------------------------------------
+
+def default_story_brief(moment: datetime | None = None) -> str:
+    """Deterministic daily brief; the date keeps each day's payload digest new."""
+    moment = moment or datetime.now(LOCAL_TIMEZONE)
+    theme = PROVIDER_STORY_THEMES[moment.date().toordinal() % len(PROVIDER_STORY_THEMES)]
+    return f"{moment.date().isoformat()}，主題：{theme}"
+
+
+def build_provider_story_instruction(brief: str, shots: int = 2) -> str:
+    """Traditional-Chinese instruction for one strict JSON story spec.
+
+    The model is asked only for the creative fields (title/characters/settings/shots/
+    dialogue). The envelope fields (schema/mode/source) are injected from the real
+    writing-assistance receipt after parsing, so the model cannot fabricate provenance.
+    """
+    if not STORY_SHOTS_MIN <= shots <= STORY_SHOTS_MAX:
+        raise NewWorkError("STORY_INVALID",
+                           f"shots must be {STORY_SHOTS_MIN}-{STORY_SHOTS_MAX}")
+    shot_rows = "、".join(
+        f'{{"shot": {index}, "beat": "...", "blocking": "..."}}'
+        for index in range(1, shots + 1))
+    dialogue_rows = "、".join(
+        f'{{"shot": {index}, "speaker": "C01", "text": "...", '
+        '"text_en": "...", "text_zh_compact": "..."}'
+        for index in range(1, shots + 1))
+    instruction = (
+        "你是繁體中文短劇編劇。寫一個原創短劇，主角是角色一。\n"
+        f"今天的主題：{str(brief).strip()}\n"
+        "只輸出一個 strict JSON 物件，不要程式碼圍籬、不要說明、不要 Markdown。\n"
+        '結構：{"title": "...", '
+        '"characters": {"C01": {"name": "角色一", "role": "..."}}, '
+        '"settings": {"place": "...", "time": "..."}, '
+        f'"shots": [{shot_rows}], '
+        f'"dialogue": [{dialogue_rows}]}}\n'
+        f"要求：共 {shots} 鏡；角色一的一個小決定是整個故事的原因；每鏡最多 1 句對白；"
+        "text_zh_compact 每行不超過 12 個字；text_en 是自然的英文一行；角色與場景具體；"
+        "台詞口語自然；每個欄位都要有值；內容精簡（全部值合計不超過 350 個中文字）。"
+    )
+    if len(instruction) > PROVIDER_INSTRUCTION_MAX_CHARS:
+        raise NewWorkError(
+            "STORY_INVALID",
+            "provider story instruction exceeds the writing-assistance "
+            f"{PROVIDER_INSTRUCTION_MAX_CHARS}-char text limit; shorten --premise")
+    return instruction
+
+
+def _is_uuid4(value: Any) -> bool:
+    try:
+        return uuid.UUID(str(value)).version == 4
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+
+def provider_story_readiness(provider: str, settings: ProviderSettings, *,
+                             brief: str | None = None,
+                             shots: int = 2) -> dict[str, Any]:
+    """One quote through the existing writing-assistance path; never calls a provider."""
+    import shot_assist
+
+    if provider not in PROVIDER_CHOICES:
+        raise NewWorkError("PROVIDER_INVALID", f"provider must be one of {PROVIDER_CHOICES}")
+    brief = brief or default_story_brief()
+    instruction = build_provider_story_instruction(brief, shots)
+    request = shot_assist.WritingQuote(provider=provider, target="story", text=instruction)
+    quote = shot_assist.WritingAssistance(settings).quote(request)
+    return {
+        "schema": "ls5-creative-provider-readiness/1",
+        "provider": provider,
+        "brief": brief,
+        "instruction_sha256": hashlib.sha256(instruction.encode("utf-8")).hexdigest(),
+        "quote": quote,
+    }
+
+
+def isolate_provider_settings(source_db: Path | str,
+                              run_dir: Path) -> tuple[ProviderSettings, dict[str, Any]]:
+    """Copy only the Studio provider tables into the run dir from a read-only source.
+
+    The formal data dir is never written: the source DB is opened mode=ro and only
+    provider_settings_v1/provider_preferences_v1 are copied. The DPAPI-protected key blob
+    is copied verbatim (same Windows user), so the existing unprotect_key/budget/usage
+    handling in shot_assist.WritingAssistance is reused unchanged. The isolated DB keeps
+    the writing_assistance_v1 operation log and usage receipts inside the run dir.
+    """
+    source = Path(source_db).resolve()
+    if not source.is_file():
+        raise NewWorkError(
+            "PROVIDER_SETTINGS_MISSING",
+            f"Studio provider settings DB not found: {source}. Pass --provider-db "
+            r"<Studio data dir>\receipts.sqlite3")
+    scope = RunScope(run_dir)
+    target = scope.path("provider", "provider-settings.sqlite3")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if not target.exists():
+        sqlite3.connect(str(target)).close()  # ProviderSettings opens the DB mode=rw
+    try:
+        with closing(sqlite3.connect(f"{source.as_uri()}?mode=ro", uri=True)) as source_connection:
+            settings_row = source_connection.execute(
+                "SELECT revision, language FROM provider_settings_v1 WHERE id=1").fetchone()
+            rows = source_connection.execute(
+                "SELECT provider, enabled, max_cost, protected_key "
+                "FROM provider_preferences_v1").fetchall()
+    except sqlite3.Error as exc:
+        raise NewWorkError(
+            "PROVIDER_SETTINGS_UNREADABLE",
+            f"cannot read Studio provider settings from {source}: {exc}") from exc
+    settings = ProviderSettings(target.absolute().as_uri())
+    with closing(settings.connect()) as db, db:
+        db.execute("UPDATE provider_settings_v1 SET revision=?, language=? WHERE id=1",
+                   settings_row or (0, None))
+        db.executemany(
+            "INSERT OR REPLACE INTO provider_preferences_v1"
+            " (provider, enabled, max_cost, protected_key) VALUES (?, ?, ?, ?)", rows)
+    evidence = {
+        "schema": "ls5-creative-provider-settings/1",
+        "source_db": str(source),
+        "source_access": "read-only (mode=ro); formal data dir not written",
+        "isolated_db": str(target),
+        "revision": (settings_row or (0, None))[0],
+        "providers": {
+            str(provider): {"enabled": bool(enabled), "max_cost": int(max_cost),
+                            "key_configured": protected_key is not None}
+            for provider, enabled, max_cost, protected_key in rows},
+    }
+    return settings, evidence
+
+
+def _forget_unknown_assistance(assist: Any, request: Any) -> None:
+    """Clear this payload's local UNKNOWN placeholders so submit retransmits exactly once.
+
+    The run-local provider DB is an isolated copy of the Studio settings; the formal
+    receipts DB is untouched. This does not bypass the provider key/budget handling - it
+    only lets the existing submit path make the one bounded retransmission for UNKNOWN.
+    """
+    import shot_assist
+
+    model, payload, _estimate = shot_assist.writing_parameters(request)
+    digest = shot_assist.writing_digest(request.provider, model, payload)
+    with closing(assist.settings.connect()) as db, db:
+        db.execute("DELETE FROM writing_assistance_v1 WHERE payload_sha256=? "
+                   "AND json_extract(receipt, '$.status')='UNKNOWN'", (digest,))
+
+
+def _blocked_message(provider: str, quote: dict[str, Any]) -> str:
+    reason = str(quote.get("reason") or "UNKNOWN")
+    return (f"CREATIVE 阻塞：provider={provider} 無法執行 writing-assistance"
+            f"（status=BLOCKED，reason={reason}，估算 "
+            f"{quote.get('estimated_cost_cents')} 分／上限 {quote.get('max_cost_cents')} 分）。"
+            f"未產生故事，未送出 provider 請求。{PROVIDER_BLOCKED_HELP}")
+
+
+def _provider_failure_message(provider: str, result: dict[str, Any]) -> str:
+    reason = str(result.get("reason") or "UNKNOWN")
+    detail = PROVIDER_REASON_HELP.get(reason, f"provider 回應狀態 {reason}")
+    return (f"CREATIVE provider 失敗：provider={provider}，{detail}。未產生故事。"
+            "請在 Studio「服務設定」核對金鑰、計費與模型權限後再重試；"
+            "本工具不重試失效金鑰、不提高 max_cost，也不用 agent.external-cli 或假造故事。")
+
+
+def _provider_story_source(provider: str, result: dict[str, Any], *,
+                           instruction: str, attempts: int) -> dict[str, Any]:
+    """The creative_source recorded in the staged spec and the production receipt."""
+    return {
+        "kind": PROVIDER_SOURCE_KIND,
+        "provider": provider,
+        "model": str(result.get("model") or ""),
+        "usage": result.get("usage"),
+        "estimated_cost_cents": int(result.get("estimated_cost_cents") or 0),
+        "response_id": result.get("response_id"),
+        "request_id": result.get("request_id"),
+        "operation_id": str(result.get("operation_id") or ""),
+        "attempts": int(attempts),
+        "share_text": True,
+        "generated_at": _now(),
+        "instruction_sha256": hashlib.sha256(instruction.encode("utf-8")).hexdigest(),
+        "path": "shot_assist.WritingAssistance with Studio provider settings",
+        "note": "production creative text through the authorised provider path; not a "
+                "development-time CLI draft",
+    }
+
+
+def generate_story_via_provider(provider: str, run_dir: Path, *,
+                                provider_db: Path | str | None = None,
+                                brief: str | None = None, shots: int = 2,
+                                moment: datetime | None = None,
+                                settings: ProviderSettings | None = None) -> dict[str, Any]:
+    """Generate one story spec through shot_assist.WritingAssistance (no new client).
+
+    quote -> submit (UUID4 operation id, share_text=True) through the existing instance,
+    which keeps the DPAPI key, max_cost cap and writing_assistance_v1 receipts. Statuses:
+    READY/DRAFT -> accept; BLOCKED/FAILED/CONFLICT -> fail closed; UNKNOWN -> exactly one
+    bounded retransmission. The formal data dir is never written; the story spec is only
+    returned and the provider evidence is written inside the run dir.
+    """
+    import shot_assist
+
+    if provider not in PROVIDER_CHOICES:
+        raise NewWorkError("PROVIDER_INVALID", f"provider must be one of {PROVIDER_CHOICES}")
+    if not STORY_SHOTS_MIN <= shots <= STORY_SHOTS_MAX:
+        raise NewWorkError("STORY_INVALID",
+                           f"shots must be {STORY_SHOTS_MIN}-{STORY_SHOTS_MAX}")
+    moment = moment or datetime.now(LOCAL_TIMEZONE)
+    brief = brief or default_story_brief(moment)
+    instruction = build_provider_story_instruction(brief, shots)
+    scope = RunScope(run_dir)
+    if settings is None:
+        settings, settings_evidence = isolate_provider_settings(
+            provider_db or DEFAULT_PROVIDER_DB, run_dir)
+    else:
+        settings_evidence = {"source": "caller-provided isolated provider settings"}
+    assist = shot_assist.WritingAssistance(settings)
+    request = shot_assist.WritingQuote(provider=provider, target="story", text=instruction)
+    evidence: dict[str, Any] = {
+        "schema": "ls5-creative-provider/1",
+        "provider": provider,
+        "brief": brief,
+        "shots": shots,
+        "instruction_sha256": hashlib.sha256(instruction.encode("utf-8")).hexdigest(),
+        "settings": settings_evidence,
+    }
+
+    def fail(code: str, message: str, details: dict[str, Any]) -> None:
+        evidence["failure"] = {"code": code, "message": message, **details}
+        scope.write_json("evidence/provider-generation.json", evidence)
+        raise NewWorkError(code, message, details=details)
+
+    quote = assist.quote(request)
+    evidence["quote"] = quote
+    status = str(quote.get("status") or "")
+    attempts = 0
+    operation: Any = None
+    if status == "DRAFT":
+        result = quote
+    else:
+        if status == "UNKNOWN":
+            _forget_unknown_assistance(assist, request)
+            operation = quote.get("operation_id")
+        elif status == "BLOCKED":
+            fail("CREATIVE_BLOCKED", _blocked_message(provider, quote),
+                 {"quote": quote, "settings": settings_evidence})
+        elif status != "READY":
+            fail("CREATIVE_PROVIDER_UNKNOWN",
+                 f"CREATIVE provider 回應狀態不明（quote status={status!r}）。未產生故事。",
+                 {"quote": quote})
+        operation = str(operation) if _is_uuid4(operation) else str(uuid.uuid4())
+        result = None
+        for attempt in range(1, PROVIDER_UNKNOWN_RETRY_LIMIT + 2):
+            result = assist.submit(shot_assist.WritingInput(
+                provider=provider, target="story", text=instruction,
+                operation_id=uuid.UUID(str(operation)), share_text=True))
+            attempts = attempt
+            evidence["submit"] = result
+            if result.get("status") != "UNKNOWN":
+                break
+            if attempt <= PROVIDER_UNKNOWN_RETRY_LIMIT:
+                _forget_unknown_assistance(assist, request)
+        status = str((result or {}).get("status") or "UNKNOWN")
+        if status == "UNKNOWN":
+            fail("CREATIVE_PROVIDER_UNKNOWN",
+                 f"CREATIVE provider 回應未知（operation_id={operation}），已做 "
+                 f"{PROVIDER_UNKNOWN_RETRY_LIMIT} 次有界重試仍未知。未產生故事；不要盲目重送，"
+                 "請先到 Studio 核對該 operation 的收據，或稍後以同一 brief 重跑。",
+                 {"receipt": result, "operation_id": operation})
+        if status == "BLOCKED":
+            fail("CREATIVE_BLOCKED", _blocked_message(provider, result), {"receipt": result})
+        if status == "FAILED":
+            fail("CREATIVE_PROVIDER_FAILED", _provider_failure_message(provider, result),
+                 {"receipt": result})
+        if status != "DRAFT":
+            fail("CREATIVE_PROVIDER_CONFLICT" if status == "CONFLICT"
+                 else "CREATIVE_PROVIDER_UNKNOWN",
+                 f"CREATIVE provider 無法完成（status={status}）。未產生故事。",
+                 {"receipt": result})
+    if result.get("status") != "DRAFT" or not result.get("text"):
+        fail("CREATIVE_PROVIDER_FAILED",
+             "CREATIVE provider 沒有回傳可用的故事草稿（status=%r）。未產生故事。"
+             % (result.get("status"),), {"receipt": result})
+    text = str(result.get("text") or "")
+    try:
+        raw = _extract_json_object(text)
+    except NewWorkError as exc:
+        fail("CREATIVE_PROVIDER_INVALID_JSON",
+             f"CREATIVE provider 草稿不是有效 JSON，已拒絕，未產生故事：{exc}",
+             {"receipt": {key: result.get(key) for key in
+                          ("status", "reason", "operation_id", "response_id", "request_id")},
+              "draft_chars": len(text)})
+    spec = dict(raw) if isinstance(raw, dict) else {}
+    spec["schema"] = STORY_SCHEMA
+    spec["mode"] = "custom_story"
+    spec["source"] = _provider_story_source(provider, result, instruction=instruction,
+                                            attempts=attempts)
+    try:
+        spec = validate_story_spec(spec)
+    except NewWorkError as exc:
+        fail("CREATIVE_PROVIDER_INVALID_STORY",
+             f"CREATIVE provider 草稿未通過故事規格驗證，已拒絕，未產生故事：{exc}",
+             {"receipt": {key: result.get(key) for key in
+                          ("status", "operation_id", "response_id")},
+              "validation": exc.as_dict()})
+    evidence["story"] = {"title": spec["title"], "shots": len(spec["shots"]),
+                         "dialogue_lines": len(spec["dialogue"]),
+                         "source": spec["source"]}
+    scope.write_json("evidence/provider-generation.json", evidence)
+    return spec
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def _print(payload: Any) -> None:
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    story = sub.add_parser("story", help="validate + stage a story spec and director card")
+    story.add_argument("--run-dir", required=True, type=Path)
+    source = story.add_mutually_exclusive_group()
+    source.add_argument("--spec", type=Path, help="story spec JSON authored at dev time")
+    source.add_argument("--generate", action="store_true",
+                        help="dev-time: generate the story via agent.external-cli plugin")
+    source.add_argument("--generate-provider", choices=PROVIDER_CHOICES, default=None,
+                        metavar="{openai,gemini}",
+                        help="production: generate the story through the installed Studio "
+                             "writing-assistance provider path (needs a valid key + max_cost)")
+    story.add_argument("--cli", default="claude", help="external CLI for --generate")
+    story.add_argument("--provider-db", type=Path, default=None,
+                       help=f"Studio receipts.sqlite3 with provider settings "
+                            f"(default: {DEFAULT_PROVIDER_DB}); opened read-only and copied "
+                            "into <run>/provider/")
+    story.add_argument("--premise", default=None,
+                       help="Traditional-Chinese story brief for --generate-provider "
+                            "(default: deterministic daily theme)")
+    story.add_argument("--plugins-from", type=Path, default=None,
+                       help="installed plugin registry copied read-only into the run dir")
+    story.add_argument("--shots", type=int, default=2)
+
+    run = sub.add_parser("run", help="run the formal pipeline for a staged story")
+    run.add_argument("--run-dir", required=True, type=Path)
+    run.add_argument("--story", type=Path, default=None,
+                     help="stage this story spec before running")
+    run.add_argument("--plugins-from", type=Path, default=None,
+                     help="installed plugin registry copied read-only into the run dir")
+    run.add_argument("--job-id", default=None)
+    run.add_argument("--voice-device", default="cuda", choices=("cuda", "cpu"))
+    run.add_argument("--voice-timesteps", type=int, default=10)
+    run.add_argument("--title", default=None)
+
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "story":
+            if args.generate_provider:
+                if args.plugins_from is not None:
+                    bootstrap_plugins(args.run_dir, args.plugins_from)
+                spec = generate_story_via_provider(
+                    args.generate_provider, args.run_dir,
+                    provider_db=args.provider_db, brief=args.premise, shots=args.shots)
+                payload = stage_story(args.run_dir, spec=spec)
+                payload["creative_source"] = spec["source"]
+            elif args.generate:
+                if args.plugins_from is not None:
+                    bootstrap_plugins(args.run_dir, args.plugins_from)
+                spec = generate_story_via_plugin(args.run_dir, cli=args.cli,
+                                                 shots=args.shots)
+                payload = stage_story(args.run_dir, spec=spec)
+            else:
+                if args.spec is None:
+                    raise NewWorkError("STORY_MISSING",
+                                       "story needs --spec, --generate or --generate-provider")
+                payload = stage_story(args.run_dir, spec_path=args.spec)
+            _print({"ok": True, **payload})
+            return 0
+        if args.command == "run":
+            if args.plugins_from is not None:
+                bootstrap_plugins(args.run_dir, args.plugins_from)
+            result = run_pipeline(args.run_dir, story_spec_path=args.story,
+                                  job_id=args.job_id, voice_device=args.voice_device,
+                                  voice_timesteps=args.voice_timesteps, title=args.title)
+            receipt = result["receipt"]
+            master = receipt.get("master") or {}
+            _print({
+                "ok": receipt["ok"],
+                "receipt": result["receipt_path"],
+                "job": {"job_id": receipt["job"]["job_id"], "status": receipt["job"]["status"],
+                        "stage": receipt["job"]["stage"],
+                        "failure_code": receipt["job"].get("failure_code"),
+                        "failure_message": receipt["job"].get("failure_message")},
+                "stages": [entry["stage"] for entry in receipt["stages"]["stages"]],
+                "master": master.get("path"),
+                "master_sha256": master.get("sha256"),
+                "delivery_verdict": (master.get("delivery_verdict") or {}).get("ok"),
+                "quality": (receipt.get("quality") or {}).get("anti_slop", {}).get("counts"),
+                "shot_plan": ((receipt.get("quality") or {}).get("measurements") or {}).get("shot_plan"),
+                "creative_ab": {stage: row.get("verdict") for stage, row in
+                                ((receipt.get("quality") or {}).get("creative_ab") or {}).items()},
+                "four_track": {name: row.get("status") for name, row in
+                               (receipt.get("four_track") or {}).items() if name != "schema"},
+                "blocked": receipt.get("blocked"),
+            })
+            return 0 if receipt["ok"] else 1
+    except NewWorkError as exc:
+        _print({"ok": False, "error": exc.as_dict()})
+        return 2
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

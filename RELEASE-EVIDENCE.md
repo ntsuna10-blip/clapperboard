@@ -10,13 +10,13 @@ for the build receipt of the distributed package.
 | Item | Value |
 |---|---|
 | Product | Clapperboard (拍板) 2.1.2 (binary release unchanged; public source at 33613d3) |
-| Public source commit | 33613d3 (host integrated tree, source-only refresh) |
+| Public source commit | d8f9aa5 (host integrated tree, source-only refresh) |
 | Release binary source | d5ad780 (2.1.2-release-20261201i; no new binary for this refresh) |
 | Source tree construction | release-mode application payload of the 2.1.2 build line exported from the integrated tree at the commit above, plus the public tests, tools and documentation subset |
 | Application payload | 213 files: 209 selected source files plus the 4 bundled npr.illustration 1.2.0 plugin files; private production pipelines, story canon, media, model weights and internal records are excluded |
-| Public tree files (this evidence file excluded) | 386 |
-| Public tree bytes (this evidence file excluded) | 6043250 |
-| Application tree SHA-256 (all files except this evidence file) | 49b5f2e200936bdec35f0f6fb0338b8397f11b3473760e8c5aa6c6a2f7cd631d |
+| Public tree files (this evidence file excluded) | 390 |
+| Public tree bytes (this evidence file excluded) | 6198706 |
+| Application tree SHA-256 (all files except this evidence file) | bd59b2504de2ad9b9d6541159560a3427155a0a15327536004feda5c66c07838 |
 
 ## 2. License material
 
@@ -33,10 +33,10 @@ for the build receipt of the distributed package.
 
 | Item | Value |
 |---|---|
-| Files scanned | 387 of 387 (every file is read; text files are content-scanned, the path/suffix/name whitelist covers the rest) |
+| Files scanned | 391 of 391 (every file is read; text files are content-scanned, the path/suffix/name whitelist covers the rest) |
 | Verdict | passed |
 | Hits | 0 |
-| Allowlisted | 36 (historical MIT notice, product revocation-policy constants, private-key detector literal, synthetic test fixtures, generic OS example paths and the published scanner rule definitions; each entry has a written reason) |
+| Allowlisted | 37 (historical MIT notice, product revocation-policy constants, private-key detector literal, synthetic test fixtures, generic OS example paths and the published scanner rule definitions; each entry has a written reason) |
 | Rules | shape-based rules: absolute drive/user-home paths, workspace references, machine username, internal worktree names, key/token shapes, internal work-order and agent labels, private story/character/channel identifiers. The private identifier lists used by the internal build are not reproduced in this public tree. |
 | Per-file hashes | release-tree-manifest.sha256 next to this tree (local preparation evidence, not committed) |
 
@@ -44,7 +44,7 @@ for the build receipt of the distributed package.
 
 | Check | Result |
 |---|---|
-| Markdown relative links | 114 checked, 0 broken, 0 insecure |
+| Markdown relative links | 116 checked, 0 broken, 0 insecure |
 | UI catalogs | 10 locales x 1475 keys, status complete, placeholder parity, private-identifier removal: all pass (tools/i18n/check.py) |
 | Catalog drift | tools/i18n/extract.py --check passes against the patched sources |
 | Development archive | tools/check_development_archive.py returns 0: 12 entries, 164 evidence references, 68 relative links; commit dates degrade to recorded-provenance warnings by design in an exported repository |
@@ -77,6 +77,11 @@ Privacy note: candidates e (private channel label), f (F09/F10 defect) and g (I0
 - candidate i 100-round dev-env Studio UI acceptance: 100 PASS / 0 FAIL / 0 BLOCKED, 0 product defects (report: development/ACCEPTANCE-100-i.md).
 - blender.npr-scene 0.4.0 source-only plugin work (not in the app payload): full shot-duration render fix; controlled A/B freeze_ratio 0.7902 → 0.0522; new take master 143f42ad… (41.5 s, 9/9 verdict).
 - Acceptance harness fixes included as public dev tooling under tools/acceptance_smoke.py and tests/.
+
+## 5c. Creative-provider integration (source-only, d8f9aa5)
+
+- tools/new_work_production.py --generate-provider openai|gemini reuses the existing Studio provider settings/WritingAssistance; tools/daily_production.py is a prepared daily runner (no schedule created/enabled).
+- Dry-run status is honestly CREATIVE_BLOCKED: provider max_cost=0 and the stored OpenAI key is invalid (HTTP 401); no cost, no schedule. Unlock: valid authorized OpenAI/Gemini key plus max_cost above the single-run estimate. Evidence: development/CREATIVE-PROVIDER-EVIDENCE.md. CREATIVE=prepared/blocked, AUTONOMY=prepared.
 
 ## 6. Validation scope and verified state
 
