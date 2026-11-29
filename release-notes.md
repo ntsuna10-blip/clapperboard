@@ -45,7 +45,7 @@ Environment label: **dev-env (not clean Windows)**. Do not upgrade this claim.
 
 - Package exclusion scan (candidate h): **0 hits**, 27 allowlisted, **70/70 integrity checks**, private-marker gate 0 hits in 1964 text files; bundled plugin gate passed.
 - Isolated install smoke (candidate h): **25/25 checks**, including the I05 uninstall→reinstall regression; /api/about = 拍板 / 2.1.1 / 林宏達 / GPL-3.0; /api/plugins lists npr.illustration 1.2.0; ten locales at 1477 keys; data preserved across uninstall/reinstall; no writes outside install root and data directory.
-- Dev-env 100-round Studio UI smoke: the fixed harness reported **97/100 earlier** (dev-env, candidate g lineage); the focused candidate-h rerun was **in progress** at release preparation. Do not claim a clean 100/100 or clean-Windows pass.
+- Dev-env 100-round Studio UI smoke: the fixed harness reported **97/100 earlier** on the candidate-g lineage; the three product FAILs (I05, H10, J02) are fixed in 2.1.1 and **focused reruns on candidate h all PASS** (I05 uninstall→immediate reinstall, H10 draft survives reload/clears after save, J02 CSS duplicate bodies). A full 100-round rerun on h is in progress. Do not claim a clean 100/100 or clean-Windows pass.
 - Cloud E2E: NOT verified. The locally stored OpenAI key was rejected with HTTP 401 (invalid key); no request cost was incurred.
 - CREATIVE/AUTONOMY: BLOCKED pending a valid authorized creative model source. No production local text-model runtime is authorized.
 - GPU/ComfyUI end-to-end generation, model/LoRA download and resume, sleep/resume continuation and long scheduled masters: NOT verified (needs a physical GPU machine).
@@ -62,3 +62,4 @@ Environment label: **dev-env (not clean Windows)**. Do not upgrade this claim.
 ## Licensing
 
 Copyright © 2026 林宏達. Original code: GNU GPL-3.0-only (LICENSE). The ZIP redistributes CPython 3.14.10 (PSF-2.0), the pinned Python wheels (mixed licenses; texts in the package), an FFmpeg 9.0.2 GPL build, and the GPL-3.0-only npr.illustration 1.2.0 plugin. Corresponding source and written offer: SOURCE-OFFER.md in the ZIP and in this repository. Historical MIT grant through v2.0.2 is preserved. No trademark rights are granted.
+
