@@ -42,7 +42,7 @@ def test_first_episode_missing_and_corrupt(studio_server, tmp_path):
 def test_about_and_favicon(studio_server):
     with get(studio_server, '/api/about') as response:
         about = json.load(response)
-    assert (about['name'], about['version'], about['author'], about['license']) == ('拍板', '2.1.4', '林宏達', 'GPL-3.0')
+    assert (about['name'], about['version'], about['author'], about['license']) == ('拍板', '2.1.5', '林宏達', 'GPL-3.0')
     with get(studio_server, '/favicon.ico') as response:
         assert response.status == 204
 

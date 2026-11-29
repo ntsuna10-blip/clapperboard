@@ -1,0 +1,61 @@
+{
+  "schema": "ls5-plugin/1",
+  "id": "voice.voxcpm2",
+  "version": "1.0.0",
+  "name": "VoxCPM2 local TTS",
+  "author": "Clapperboard contributors (source-only voice plugin work)",
+  "license": "GPL-3.0-only",
+  "source": {
+    "kind": "local-folder",
+    "path": "<internal-tools>/plugins/voice-voxcpm2"
+  },
+  "kind": "capability-adapter",
+  "entry": "adapter.py",
+  "protocol": "stdin-json/1",
+  "compat": {
+    "core_min": "2.0.0"
+  },
+  "settings": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "device": {
+          "type": "string",
+          "enum": [
+            "cuda",
+            "cpu"
+          ],
+          "default": "cuda"
+        },
+        "timesteps": {
+          "type": "integer",
+          "default": 10
+        }
+      }
+    }
+  },
+  "permissions": {
+    "fs": true,
+    "net": false,
+    "exec": true
+  },
+  "capabilities": [
+    "voice.voxcpm2_local"
+  ],
+  "resources": {
+    "timeout_s": 300
+  },
+  "requires": {
+    "vram_gib": 4
+  },
+  "failure_class": [
+    "timeout",
+    "nonzero_exit",
+    "protocol_error",
+    "oversized_response",
+    "spawn_error"
+  ],
+  "i18n": {
+    "purpose": "本機 VoxCPM2 語音合成：文字轉 16 kHz 單聲道 WAV。"
+  }
+}

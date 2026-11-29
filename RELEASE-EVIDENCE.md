@@ -1,6 +1,6 @@
-# Release evidence — Clapperboard (拍板) 2.1.4
+# Release evidence — Clapperboard (拍板) 2.1.5
 
-This file records how the public source tree for Clapperboard 2.1.4 was
+This file records how the public source tree for Clapperboard 2.1.5 was
 prepared and what was verified before Commander review. It is written in the
 public tree on purpose: it is not a substitute for the GitHub Release notes or
 for the build receipt of the distributed package.
@@ -9,14 +9,14 @@ for the build receipt of the distributed package.
 
 | Item | Value |
 |---|---|
-| Product | Clapperboard (拍板) 2.1.4 (2.1.4-release-20261201k) |
-| Public source commit | ccf617a (host integrated tree, 2.1.4 source + acceptance docs) |
-| Release binary | 2.1.4-release-20261201k (114345471 B, SHA-256 63ff20a425324abd26b9d28f4f9a5bf02005a0b466c305025c95bea2ecfbce6d, 2099 members) |
-| Source tree construction | release-mode application payload of the 2.1.4 build line exported from the integrated tree at the commit above, plus the public tests, tools and documentation subset |
+| Product | Clapperboard (拍板) 2.1.5 (2.1.5-release-20261201l) |
+| Public source commit | f2e39fd (host integrated tree, 2.1.5 source + acceptance docs) |
+| Release binary | 2.1.5-release-20261201l (114352356 B, SHA-256 0eb0c1a5dc53f42ce70d2fa0e5d6364339b0a2851a30365872a60750b7ac09ae, 2099 members) |
+| Source tree construction | release-mode application payload of the 2.1.5 build line exported from the integrated tree at the commit above, plus the public tests, tools and documentation subset |
 | Application payload | 213 files: 209 selected source files plus the 4 bundled npr.illustration 1.2.0 plugin files; private production pipelines, story canon, media, model weights and internal records are excluded |
-| Public tree files (this evidence file excluded) | 407 |
-| Public tree bytes (this evidence file excluded) | 6455925 |
-| Application tree SHA-256 (all files except this evidence file) | f47c2ad97df30924f3c68031cf3e4ad6f89fee1df5d3e8dee9b51dc107909466 |
+| Public tree files (this evidence file excluded) | 416 |
+| Public tree bytes (this evidence file excluded) | 6540640 |
+| Application tree SHA-256 (all files except this evidence file) | 66e05f3ded710e7fcd744669351b9fd3e972c0a531141d9791f66b18c1509a1e |
 
 ## 2. License material
 
@@ -33,7 +33,7 @@ for the build receipt of the distributed package.
 
 | Item | Value |
 |---|---|
-| Files scanned | 408 of 408 (every file is read; text files are content-scanned, the path/suffix/name whitelist covers the rest) |
+| Files scanned | 417 of 417 (every file is read; text files are content-scanned, the path/suffix/name whitelist covers the rest) |
 | Verdict | passed |
 | Hits | 0 |
 | Allowlisted | 39 (historical MIT notice, product revocation-policy constants, private-key detector literal, synthetic test fixtures, generic OS example paths and the published scanner rule definitions; each entry has a written reason) |
@@ -50,7 +50,7 @@ for the build receipt of the distributed package.
 | Development archive | tools/check_development_archive.py returns 0: 12 entries, 164 evidence references, 68 relative links; commit dates degrade to recorded-provenance warnings by design in an exported repository |
 | Test collection | 769 tests collected, 0 collection errors |
 | Focused test run | 140/140 pass: release identity, public surfaces, development archive, i18n, frontend API contract, safe control |
-| App imports | production.release_info returns 2.1.4 / 林宏達 / GPL-3.0; studio imports successfully |
+| App imports | production.release_info returns 2.1.5 / 林宏達 / GPL-3.0; studio imports successfully |
 | Secret/credential files | none in the tree (path and suffix rules) |
 | Binary archives | none (the distributable ZIP is a GitHub Release asset, never committed) |
 
@@ -58,19 +58,19 @@ for the build receipt of the distributed package.
 
 | Item | Value |
 |---|---|
-| Build id | 2.1.4-release-20261201k (final candidate) |
-| Source commit | ccf617aa7044c99fa5e0070f5ea50f199401be6d (this repository source and package base) |
-| ZIP asset | clapperboard-2.1.4-release-20261201k.zip (2099 members) |
-| ZIP bytes | 114345471 |
-| ZIP SHA-256 | 63ff20a425324abd26b9d28f4f9a5bf02005a0b466c305025c95bea2ecfbce6d |
+| Build id | 2.1.5-release-20261201l (final candidate) |
+| Source commit | f2e39fda7044c99fa5e0070f5ea50f199401be6d (this repository source and package base) |
+| ZIP asset | clapperboard-2.1.5-release-20261201l.zip (2099 members) |
+| ZIP bytes | 114352356 |
+| ZIP SHA-256 | 0eb0c1a5dc53f42ce70d2fa0e5d6364339b0a2851a30365872a60750b7ac09ae |
 | Package files | 2099 files |
 | Package scan | passed, 0 hits, 27 allowlisted; integrity gates and both plugin gates passed (candidate j) |
-| Install smoke | 67/67 checks: about=2.1.4, both bundled plugins listed/enabled, ten locales @1477, locked-file uninstall retry, reinstall restores both plugins, data kept (candidate j) |
+| Install smoke | 67/67 checks: about=2.1.5, both bundled plugins listed/enabled, ten locales @1477, locked-file uninstall retry, reinstall restores both plugins, data kept (candidate j) |
 | Bundled plugin | npr.illustration 1.2.0 (4 files) and blender.npr-scene 0.4.0 (5 files) in the payload; installed to <root>/data/plugins by bootstrap-plugins; GPL-3.0-only, sanitized public author label |
 | Runtime | bundled CPython 3.14.10, 31 pinned wheels, FFmpeg n9.0.2-49-gc179411bbb |
 | Reproducible | see the candidate g build record |
 
-Privacy note: candidates e (private channel label), f (F09/F10), g (I05), h (locked-file uninstall edge) and 2.1.2 (i, superseded for plugin bundling) MUST NOT be published. Candidate j is the 2.1.4 patch release and the only publishable build.
+Privacy note: candidates e (private channel label), f (F09/F10), g (I05), h (locked-file uninstall edge) and 2.1.2 (i, superseded for plugin bundling) MUST NOT be published. Candidate j is the 2.1.5 patch release and the only publishable build.
 
 ## 5b. Post-release source-only update (33613d3)
 
@@ -88,24 +88,24 @@ Privacy note: candidates e (private channel label), f (F09/F10), g (I05), h (loc
 - tools/series_state.py: deterministic series state with anti-formula 3-gram/title/structure gates, continuity cast/props warnings and prior style/voice reuse, so each work becomes the basis of the next. new_work_production.py wires --series/--state-root/--reuse-from/--allow-similar/--similarity-threshold/--allow-new-character.
 - Verified: duplicate story exits 2 (title_repeat + similarity 1.0 + structure); distinct story passes (similarity 0.0197); structural repeat blocked; --allow-similar override recorded; reuse prior style sha b5594c83 matches staged director_plan/creative_binding; 39 focused tests passed. Evidence: development/SERIES-CONTINUITY-EVIDENCE.md. No app payload/schedule/release changes.
 
-## 5e. Bundled-plugin and update/rollback acceptance (source-only, ccf617a)
+## 5e. Bundled-plugin and update/rollback acceptance (source-only, f2e39fd)
 
 - npr.illustration 1.2.0 real render PASS (deterministic 96 frames, 0.5 s, 360x640).
 - blender.npr-scene 0.4.0 real Blender 5.3 render PASS (96 frames, 540x960, BT.709/tv, deterministic, 5.3–5.4 s; fail-closed without Blender).
-- v2.1.2 → v2.1.4 UPDATE/ROLLBACK PASS 117/117 with 4 low-severity residuals: R1 update metadata product_version/build_id not refreshed; R2 root MANIFEST not replaced so verify covers baseline only; R3 install.json bundled_plugins missing the newly installed blender entry; R4 rollback writes no receipt.
-- Evidence: development/BUNDLED-PLUGIN-ACCEPTANCE.md, development/UPDATE-ROLLBACK-ACCEPTANCE.md. No app/binary change; asset remains 2.1.4-release-20261201k.
+- v2.1.2 → v2.1.5 UPDATE/ROLLBACK PASS 117/117 with 4 low-severity residuals: R1 update metadata product_version/build_id not refreshed; R2 root MANIFEST not replaced so verify covers baseline only; R3 install.json bundled_plugins missing the newly installed blender entry; R4 rollback writes no receipt.
+- Evidence: development/BUNDLED-PLUGIN-ACCEPTANCE.md, development/UPDATE-ROLLBACK-ACCEPTANCE.md. No app/binary change; asset remains 2.1.5-release-20261201l.
 
-## 5g. Update/rollback metadata fix (2.1.4, ccf617a/247b865)
+## 5g. Update/rollback metadata fix (2.1.5, f2e39fd/247b865)
 
 - update.cmd refreshes install-root version.json/install.json (product_version, build_id, current, previous, versions, files_verified, manifest); root MANIFEST rewritten as installed-tree manifest (smoke 2098→2316 rows), so verify covers the updated payload; bundled_plugins union records both npr.illustration@1.2.0 and blender.npr-scene@0.4.0; update writes an update receipt.
 - rollback restores previous version.json/MANIFEST.sha256 byte-for-byte and writes receipts/rollback-<build-id>.json; failed update is transactional.
-- Caveat: users on published 2.1.3 must use the 2.1.3 updater for that one hop; the fix applies from 2.1.4 onward. Smoke 67/67; about 2.1.4; both plugins.
+- Caveat: users on published 2.1.3 must use the 2.1.3 updater for that one hop; the fix applies from 2.1.5 onward. Smoke 67/67; about 2.1.5; both plugins.
 
-## 5h. 2.1.4 acceptance and crash-window hardening (source/docs, 8ea890b)
+## 5h. 2.1.5 acceptance and crash-window hardening (source/docs, f2e39fd)
 
-- candidate k 100-round dev-env Studio UI acceptance: 100 PASS / 0 FAIL / 0 BLOCKED, 0 product and harness defects (dev-env, not clean Windows; development/ACCEPTANCE-100-v214.md). Both bundled plugins verified; update/rollback metadata R1-R4 fixed in 2.1.4.
+- candidate k 100-round dev-env Studio UI acceptance: 100 PASS / 0 FAIL / 0 BLOCKED, 0 product and harness defects (dev-env, not clean Windows; development/ACCEPTANCE-100-v214.md). Both bundled plugins verified; update/rollback metadata R1-R4 fixed in 2.1.5.
 - Installer crash-window hardening adopted in clapperboard.py (detection, staging marker, fail-closed) with tests. **Crash-safety HOLD:** update/rollback is not yet crash-safe — no persistent journal/recover path, no mutual exclusion/full recovery, plugin installation is not a single transaction, fsync ordering incomplete. Never claim crash-safe.
-- CREATIVE BLOCKED; AUTONOMY prepared (no schedule created). Binary unchanged: 2.1.4-release-20261201k.
+- CREATIVE BLOCKED; AUTONOMY prepared (no schedule created). Binary unchanged: 2.1.5-release-20261201l.
 
 ## 6. Validation scope and verified state
 

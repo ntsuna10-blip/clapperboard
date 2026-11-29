@@ -6,7 +6,10 @@ it stages the spec plus a creative director card as production inputs and then r
 production.auto_producer.run_job, the single formal stage machine, with:
 
     AUDIO_PREP  production.auto_producer._default_audio_prep, preceded by per-line TTS
-                through production.plugin_dispatch -> voice.voxcpm2 (isolated plugin host)
+                through production.plugin_dispatch -> voice.voxcpm2 (isolated plugin host);
+                every line request carries a stable seed
+                sha256(staged story spec sha256 + line index + text) mod 2**31, so the same
+                story spec asks the model for the same take (voice.voxcpm2 1.1.0)
     KEYFRAMES   production.auto_producer._plugin_capable("KEYFRAMES", ...) served by
                 npr.illustration through the plugin registry, with the director plan card
                 bound by production.creative_binding into params.creative
@@ -24,7 +27,7 @@ Provenance. A story spec declares source.kind either "dev-cli-generated" (develo
 --spec/--generate input) or "provider" (--generate-provider: production creative text through
 the installed shot_assist.WritingAssistance path and the Studio provider settings). The
 provider path is authorised but not enabled on every machine: it needs a valid API key and
-sanity cap (max_cost > the quoted estimate), see <internal-docs>/internal model-source audit.
+sanity cap (max_cost > the quoted estimate), see <internal-docs>/MODEL-SOURCE-AUDIT.md.
 A provider story is recorded as production creative input with operation/model/usage/cost
 provenance; the runner never falls back to agent.external-cli and never fabricates a story.
 Plugin registry state for the run data dir is an exact read-only copy of an installed registry
@@ -56,7 +59,7 @@ Warnings are recorded in the receipt and the series state; errors and anti-formu
 raise before a job is created, and --allow-similar records an explicit override.  --reuse-from
 merges the prior accepted director-card style profile and voice settings into the new story
 one field at a time (the story may override individual fields).  The series state root is
-caller supplied (default <series-state-dir>) and the formal data root <data-dir> is
+caller supplied (default <local-workspace>\series-state) and the formal data root <data-dir> is
 never written.
 """
 from __future__ import annotations
@@ -158,6 +161,11 @@ ACTION_BEAT_MS = 350
 SILENCE_ABS_THRESHOLD = 184
 SPEECH_EDGE_PAD_MS = 20
 MIN_SIGNAL_PEAK = 1000
+# Voice reproducibility: one stable seed per dialogue line, derived from the staged story
+# spec sha + line index + text. The same story spec therefore produces the same TTS
+# request; the voice plugin (1.1.0+) reseeds torch/numpy/random from it before generate.
+VOICE_SEED_MODULUS = 2 ** 31
+VOICE_SEED_ALGORITHM = "sha256(story_spec_sha256 + NUL + line_index + NUL + text) mod 2**31"
 
 
 class NewWorkError(RuntimeError):
@@ -932,9 +940,31 @@ def _speech_extent_ms(wav: Path) -> dict[str, int]:
     return {"raw_ms": raw_ms, "speech_ms": min(speech_ms, raw_ms), "peak": peak}
 
 
+def dialogue_seed(story_spec_sha256: str, index: int, text: str) -> int:
+    """Stable per-line TTS seed: sha256(story sha + NUL + index + NUL + text) mod 2**31."""
+    material = f"{story_spec_sha256}\x00{index}\x00{text}".encode("utf-8")
+    return int.from_bytes(hashlib.sha256(material).digest(), "big") % VOICE_SEED_MODULUS
+
+
+def voice_seed_supported(data_dir: Path, plugin_id: str) -> bool:
+    """True when the installed manifest declares the optional seed setting (1.1.0+)."""
+    try:
+        manifest = plugin_registry.installed_manifest(data_dir, plugin_id)
+    except (plugin_registry.PluginError, OSError):
+        return False
+    properties = (((manifest.get("settings") or {}).get("schema") or {})
+                  .get("properties") or {})
+    return "seed" in properties
+
+
 def voice_audio_prep_executor(recorder: StageRecorder, *, device: str = "cuda",
                               timesteps: int = 10):
-    """AUDIO_PREP: per-line TTS through the plugin host, then the formal core retiming."""
+    """AUDIO_PREP: per-line TTS through the plugin host, then the formal core retiming.
+
+    Each request carries the stable per-line seed and the seed is verified against the
+    plugin reply when the installed plugin declares seed support; the same takes are
+    recorded in the stage artifact and the acceptance receipt.
+    """
     capability, plugin_id = VOICE_CAPABILITY, VOICE_PLUGIN
 
     def run(job: dict[str, Any], data_dir: Path) -> dict[str, Any]:
@@ -946,7 +976,12 @@ def voice_audio_prep_executor(recorder: StageRecorder, *, device: str = "cuda",
                 "executor": "production.auto_producer._default_audio_prep",
                 "voice_plugin": None, "reused_timeline": True})
             return result
-        spec = json.loads((workspace / "inputs" / "story_spec.json").read_text(encoding="utf-8"))
+        spec_path = workspace / "inputs" / "story_spec.json"
+        spec = json.loads(spec_path.read_text(encoding="utf-8"))
+        # Same story spec -> same per-line seed -> same TTS request. The seed is stable
+        # across takes: the staged story spec sha256 is a function of the story data only.
+        story_spec_sha256 = _sha256_file(spec_path)
+        seed_supported = voice_seed_supported(data_dir, plugin_id)
         lines: list[dict[str, Any]] = []
         for index, cue in enumerate(spec.get("dialogue") or []):
             text = str(cue.get("text") or "").strip()
@@ -954,8 +989,10 @@ def voice_audio_prep_executor(recorder: StageRecorder, *, device: str = "cuda",
                 continue
             out_wav = workspace / "inputs" / "dialogue" / f"line-{index:04d}.wav"
             out_wav.parent.mkdir(parents=True, exist_ok=True)
+            seed = dialogue_seed(story_spec_sha256, index, text)
             request = {"text": text, "out_wav": str(out_wav), "device": device,
-                       "timesteps": int(timesteps)}
+                       "timesteps": int(timesteps), "seed": seed,
+                       "line_id": f"line-{index:04d}"}
             outcome = plugin_dispatch.dispatch(
                 data_dir, capability, request,
                 _fallback_forbidden("AUDIO_PREP", f"{plugin_id} TTS unavailable"))
@@ -978,11 +1015,27 @@ def voice_audio_prep_executor(recorder: StageRecorder, *, device: str = "cuda",
                 raise auto_producer.AutoStageError(
                     "COMFY_SUBMIT_REJECTED",
                     f"AUDIO_PREP TTS wav sha256 mismatch for line {index}")
+            reply_seed = reply.get("seed")
+            seed_applied = (isinstance(reply_seed, int) and not isinstance(reply_seed, bool)
+                            and reply_seed == seed)
+            if reply_seed is not None and reply_seed != seed:
+                raise auto_producer.AutoStageError(
+                    "COMFY_SUBMIT_REJECTED",
+                    f"AUDIO_PREP TTS applied seed {reply_seed!r}, expected {seed} "
+                    f"for line {index}")
+            if seed_supported and not seed_applied:
+                raise auto_producer.AutoStageError(
+                    "COMFY_SUBMIT_REJECTED",
+                    f"AUDIO_PREP TTS ignored the stable seed for line {index}: "
+                    f"{plugin_id} declares settings.seed but the reply carried none")
             lines.append({
                 "index": index, "shot": cue.get("shot"), "speaker": cue.get("speaker"),
                 "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
                 "wav": str(out_wav), "wav_sha256": sha, "wav_bytes": out_wav.stat().st_size,
                 "rate": reply.get("rate"), "samples": reply.get("samples"),
+                "seed": seed, "seed_source": reply.get("seed_source"),
+                "seed_applied": seed_applied,
+                "generate_s": reply.get("generate_s"), "load_s": reply.get("load_s"),
                 "elapsed_s": reply.get("elapsed_s"),
             })
         window_lines: list[dict[str, Any]] = []
@@ -1023,6 +1076,10 @@ def voice_audio_prep_executor(recorder: StageRecorder, *, device: str = "cuda",
             "plugin_version": plugin_registry.installed_versions(data_dir).get(plugin_id),
             "device": device,
             "timesteps": int(timesteps),
+            "seed_algorithm": VOICE_SEED_ALGORITHM,
+            "story_spec_sha256": story_spec_sha256,
+            "seed_supported": seed_supported,
+            "seeds_applied": sum(1 for line in lines if line.get("seed_applied")),
             "lines": lines,
             "window": {
                 "schema": DIALOGUE_WINDOW_SCHEMA,
@@ -1039,6 +1096,10 @@ def voice_audio_prep_executor(recorder: StageRecorder, *, device: str = "cuda",
             "voice_plugin": plugin_id,
             "voice_plugin_version": plugin_registry.installed_versions(data_dir).get(plugin_id),
             "voice_timesteps": int(timesteps),
+            "voice_seed_algorithm": VOICE_SEED_ALGORITHM,
+            "voice_seed_supported": seed_supported,
+            "voice_seeds": [line.get("seed") for line in lines],
+            "voice_seeds_applied": sum(1 for line in lines if line.get("seed_applied")),
             "lines": len(lines),
             "timeline_total_frames": result.get("total_frames"),
             "elapsed_s": round(time.monotonic() - started, 3),
@@ -1075,7 +1136,7 @@ def engine_evidence() -> dict[str, Any]:
         "ffmpeg": {"path": str(ffmpeg), "exists": ffmpeg.is_file(),
                    "version": _first_line([str(ffmpeg), "-version"]) if ffmpeg.is_file() else None},
         "ffprobe": {"path": str(ffprobe), "exists": ffprobe.is_file()},
-        "vox_runtime": {"python": r"<tools-dir>/vox-native-tts/python.exe",
+        "vox_runtime": {"python": r"<tools-dir>\vox-native-tts\Scripts\python.exe",
                         "model": r"D:\models\VoxCPM2"},
     }
 
@@ -1631,7 +1692,9 @@ def _quality_audit(run_dir: Path, job: dict[str, Any], master: dict[str, Any],
         "quiet_ratio": round(quiet_ms / total_ms, 4) if total_ms else None,
         "tts": [{"index": line.get("index"), "wav_sha256": line.get("wav_sha256"),
                  "wav_bytes": line.get("wav_bytes"), "rate": line.get("rate"),
-                 "raw_ms": line.get("raw_ms"), "speech_ms": line.get("speech_ms")}
+                 "raw_ms": line.get("raw_ms"), "speech_ms": line.get("speech_ms"),
+                 "seed": line.get("seed"), "seed_applied": line.get("seed_applied"),
+                 "seed_source": line.get("seed_source")}
                 for line in ((job.get("artifacts") or {}).get("voice_tts") or {}).get("lines", [])],
         "shot_plan": shot_plan,
         "dialogue_windows": dialogue_windows,
@@ -1689,7 +1752,7 @@ def _four_track(receipt: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
     if not provider_source:
         creative_reasons.append(
             "creative text source is dev-time input only: formal production text "
-            "generation is BLOCKED (internal model-source audit section 3(ii))")
+            "generation is BLOCKED (MODEL-SOURCE-AUDIT.md section 3(ii))")
     creative_reasons.extend([
         "installed npr.illustration 1.2.0 / blender.npr-scene 0.3.0 render their "
         "built-in internal sample sample scene; no scene/character/prop asset control in "
@@ -1708,7 +1771,7 @@ def _four_track(receipt: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
             "autonomous delivery quality/asset acceptance is not established; see CREATIVE",
         ] if provider_source else [
             "no programmatic, authorised creative-text provider is installed/authorised "
-            "for production (internal model-source audit section 3(ii))",
+            "for production (MODEL-SOURCE-AUDIT.md section 3(ii))",
             "dev-time CLI generation (agent.external-cli) is a development tool, not "
             "production autonomy, and is never used by run_pipeline",
         ]),
@@ -1768,7 +1831,7 @@ def creative_source_evidence(spec: dict[str, Any], spec_file: Path,
         block["creative_text_source"] = "development-time CLI input"
         block["production_autonomy"] = (
             "BLOCKED: creative text source unavailable per "
-            "<internal-docs>/internal model-source audit; this story is development-time "
+            "<internal-docs>/MODEL-SOURCE-AUDIT.md; this story is development-time "
             "input while the production pipeline itself is formal core + installed plugins")
     return block
 

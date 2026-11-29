@@ -2,6 +2,30 @@
 
 本檔記錄公開發行與公開原始碼的變更。發行包的建置證據另見 RELEASE-EVIDENCE.md 與 GitHub Release notes。
 
+## 2.1.5 — 2026-12-01（patch release；來源 commit f2e39fd）
+
+Patch release on the 2.1.x line. Candidate l: 2.1.5-release-20261201l，ZIP SHA-256 0eb0c1a5dc53f42ce70d2fa0e5d6364339b0a2851a30365872a60750b7ac09ae、114,352,356 bytes、2099 members、payload 218 files、i18n 1477 keys。
+
+### Added
+
+- Guarded update/rollback recovery：persistent lifecycle journal、recover 流程、kernel file lock、plugin lifecycle mutation plan、orphan cleanup、legacy normalization。
+- VoxCPM2 1.1.0 per-line TTS determinism（host tooling：staging + runner seeds）。**voice plugin 未 bundled**；發行包 bundled plugins 仍只有 npr.illustration 1.2.0 與 blender.npr-scene 0.4.0。
+- 2.1.4 的 R1–R4 metadata/manifest/rollback 修正保留。
+
+### HOLD（不得宣稱 crash-safe）
+
+- update/rollback 不是 crash-safe 或 power-loss-safe；recovery 是 guarded，不是跨停電的 transaction。
+- 在 live plugin temp write 期間 kill，下一次啟動可能需要手工衝突處理。
+- 2.1.3 → 2.1.5 仍需以舊 updater 完成那一跳。
+- 外部 writer 或直接改 payload 會繞過 installer，不會被偵測／恢復。
+- recovery 由 synthetic tests + stub runtime 覆蓋，不是完整真實機器 crash 測試。
+
+### Verification
+
+- install/update/rollback smoke 67/67；toolchain 60/60；About 2.1.5；both bundled plugins；update/rollback receipts。
+- 2.1.4 candidate k 100/100 dev-env acceptance 保留；CREATIVE 仍 BLOCKED、AUTONOMY prepared。
+- candidate e/f/g/h、2.1.2(i)、2.1.3(j)、2.1.4(k) 均不得發布；僅 candidate l 可發布。
+
 ## 2.1.4 後續 source/docs 更新 — 2026-11-30（來源 commit 8ea890b）
 
 發行二進位不變（仍為 2.1.4-release-20261201k）。本節記錄 host HEAD 8ea890b（d015f47 crash-window audit + 8ea890b acceptance）：

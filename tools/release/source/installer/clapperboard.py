@@ -34,6 +34,8 @@ nothing needs administrator rights.
 from __future__ import annotations
 
 import argparse
+import base64
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 import os
@@ -43,6 +45,7 @@ import subprocess
 import sys
 import time
 import webbrowser
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -54,6 +57,7 @@ MANIFEST_NAME = "MANIFEST.sha256"
 VERSION_NAME = "version.json"
 SNAPSHOT_DIR = "manifests"
 PENDING_TRANSACTION = "lifecycle-pending.json"
+JOURNAL = "lifecycle-journal.json"
 
 
 def require_no_pending(root: Path) -> None:
@@ -61,14 +65,35 @@ def require_no_pending(root: Path) -> None:
     if marker.exists():
         raise SystemExit("interrupted update or rollback: " + str(marker) +
                          "; preserve the installation and inspect it before recovery")
+    if (root / "staging" / JOURNAL).exists():
+        raise SystemExit("interrupted update or rollback; run clapperboard.py recover")
 
 
-def begin_transaction(root: Path, action: str, current: str, target: str) -> Path:
-    require_no_pending(root)
-    marker = root / "staging" / PENDING_TRANSACTION
-    write_json(marker, {"action": action, "current": current, "target": target,
-                        "at": utc_now()})
-    return marker
+@contextmanager
+def lifecycle_lock(root: Path):
+    """An OS-held lock: the PID is diagnostic; process exit releases the lock."""
+    path = root / "staging" / "lifecycle.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = path.open("a+b")
+    try:
+        handle.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise SystemExit("another lifecycle operation or Studio start is active: " + str(path))
+        handle.seek(0)
+        handle.truncate()
+        handle.write(json.dumps({"pid": os.getpid(), "at": utc_now()}).encode("utf-8"))
+        handle.flush()
+        os.fsync(handle.fileno())
+        yield
+    finally:
+        handle.close()
 
 
 def utc_now() -> str:
@@ -99,8 +124,38 @@ def write_json(path: Path, payload) -> None:
 def write_bytes_atomic(path: Path, payload: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
-    temporary.write_bytes(payload)
+    with temporary.open("wb") as handle:
+        handle.write(payload)
+        handle.flush()
+        os.fsync(handle.fileno())
     os.replace(temporary, path)
+    # Directory fsync is available on POSIX; opening directories with os.open is
+    # not generally supported on Windows. Do not imply a Windows power-loss
+    # guarantee merely because the temporary file itself was flushed.
+    if os.name != "nt":
+        directory = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    else:
+        # Windows filesystems may reject directory flushes. This is best effort,
+        # not a guarantee about drive caches or rename ordering after power loss.
+        import ctypes
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.CreateFileW.restype = wintypes.HANDLE
+        kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                       wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD,
+                                       wintypes.HANDLE]
+        kernel.FlushFileBuffers.argtypes = [wintypes.HANDLE]
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel.CreateFileW(str(path.parent), 0x80000000, 7, None, 3, 0x02000000, None)
+        if handle != ctypes.c_void_p(-1).value:
+            try:
+                kernel.FlushFileBuffers(handle)
+            finally:
+                kernel.CloseHandle(handle)
 
 
 def find_root() -> Path:
@@ -182,29 +237,308 @@ def load_snapshot(root: Path, build_id: str) -> tuple:
     return manifest_path.read_bytes(), version_path.read_bytes()
 
 
-class FileTransaction:
-    """Capture file bytes before a multi-file commit and restore them on failure."""
+def tree_hashes(path: Path, *, plugin: bool = False) -> dict:
+    result = {}
+    if not path.exists():
+        return result
+    for item in sorted(path.rglob("*")):
+        if item.is_symlink():
+            raise SystemExit("cannot journal symlink: " + str(item))
+        if item.is_file():
+            relative = item.relative_to(path).as_posix()
+            if plugin and relative == ".install.lock":
+                continue
+            result[relative] = sha256_file(item)
+    return result
 
-    def __init__(self) -> None:
-        self.saved = {}
 
-    def capture(self, path: Path) -> None:
-        key = str(path)
-        if key in self.saved:
-            return
-        self.saved[key] = path.read_bytes() if path.is_file() else None
+def safe_build(value: str) -> str:
+    if not value or value in (".", "..") or any(c in value for c in "/\\:"):
+        raise SystemExit("invalid build id: " + repr(value))
+    return value
 
-    def restore(self) -> None:
-        for key, payload in self.saved.items():
-            path = Path(key)
-            try:
-                if payload is None:
-                    if path.is_file():
-                        path.unlink()
-                else:
-                    write_bytes_atomic(path, payload)
-            except OSError:
-                pass
+
+@contextmanager
+def plugin_lock(app: Path, data: Path, *, required: bool = False):
+    if not bundled_plugin_sources(app) and not required:
+        yield
+        return
+    sys.path.insert(0, str(app))
+    try:
+        from production import plugin_registry
+        lock = getattr(plugin_registry, "_install_lock", None)
+        if lock is None:
+            raise SystemExit("plugin manager has no compatible transaction lock")
+        with lock(data):
+            yield
+    finally:
+        sys.path.remove(str(app))
+
+
+def journal_write(root: Path, journal: dict, phase: str) -> None:
+    journal["phase"] = phase
+    write_json(root / "staging" / JOURNAL, journal)
+
+
+def journal_begin(root: Path, action: str, current: str, target: str,
+                  staging: Path, metadata: list, target_app: Path | None,
+                  new_hashes: dict, plugins: bool) -> dict:
+    require_no_pending(root)
+    current, target = safe_build(current), safe_build(target)
+    staging.mkdir(parents=True, exist_ok=True)
+    saved = {}
+    for path in metadata:
+        name = path.relative_to(root).as_posix()
+        value = path.read_bytes() if path.is_file() else None
+        saved[name] = None if value is None else {
+            "bytes": base64.b64encode(value).decode("ascii"), "sha256": sha256_bytes(value)}
+    data = Path(os.environ.get("LS5_DATA_DIR") or (root / "data")).resolve()
+    plugin_root = data / "plugins"
+    before = tree_hashes(plugin_root, plugin=True) if plugins else {}
+    backup = staging / "plugin-before"
+    if plugins:
+        backup.mkdir(parents=True, exist_ok=True)
+        for name in before:
+            destination = backup / name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(plugin_root / name, destination)
+            with destination.open("r+b") as handle:
+                os.fsync(handle.fileno())
+        if tree_hashes(backup) != before or tree_hashes(plugin_root, plugin=True) != before:
+            raise SystemExit("plugin snapshot changed while being copied")
+    journal = {"schema": "clapperboard-lifecycle/1", "action": action,
+               "current": current, "target": target,
+               "staging": staging.relative_to(root).as_posix(),
+               "metadata": saved, "target_existed": bool(target_app and target_app.exists()),
+               "target_before": tree_hashes(target_app) if target_app else {},
+               "target_after": new_hashes, "plugins": plugins, "data": str(data),
+               "plugin_before": before, "plugin_after": None}
+    journal_write(root, journal, "prepared")
+    return journal
+
+
+def validate_journal(root: Path, journal: dict) -> tuple:
+    if not isinstance(journal, dict) or journal.get("schema") != "clapperboard-lifecycle/1":
+        raise ValueError("unsupported journal schema")
+    current = safe_build(journal["current"])
+    target = safe_build(journal["target"])
+    if journal.get("action") not in ("update", "rollback"):
+        raise ValueError("invalid action")
+    if journal.get("phase") not in {"prepared", "previous-app-moved", "payload-installed",
+                                    "plugins-planned", "plugins-installed", "snapshots-written", "version-written",
+                                    "manifest-written", "receipt-written", "incoming-snapshot-written",
+                                    "install-written", "committed", "cleanup"}:
+        raise ValueError("invalid phase")
+    if not isinstance(journal.get("plugins"), bool) or not isinstance(journal.get("target_existed"), bool):
+        raise ValueError("invalid journal flags")
+    relative = Path(journal["staging"])
+    if (len(relative.parts) != 2 or relative.parts[0] != "staging"
+            or len(relative.parts[1]) != 36 or not relative.parts[1].startswith("txn-")
+            or any(c not in "0123456789abcdef" for c in relative.parts[1][4:])):
+        raise ValueError("invalid staging path")
+    staging = root / relative
+    allowed = {VERSION_NAME, MANIFEST_NAME, "install.json",
+               "receipts/" + journal["action"] + "-" + target + ".json"}
+    if journal["action"] == "update":
+        for build in (current, target):
+            allowed.update(p.relative_to(root).as_posix() for p in snapshot_paths(root, build))
+    saved = journal["metadata"]
+    if not isinstance(saved, dict) or set(saved) != allowed:
+        raise ValueError("invalid metadata paths")
+    for record in saved.values():
+        if record is not None:
+            value = base64.b64decode(record["bytes"], validate=True)
+            if sha256_bytes(value) != record["sha256"]:
+                raise ValueError("metadata snapshot checksum mismatch")
+    for field in ("target_before", "target_after", "plugin_before", "plugin_after"):
+        snapshot = journal.get(field)
+        if field == "plugin_after" and snapshot is None:
+            continue
+        if not isinstance(snapshot, dict):
+            raise ValueError("invalid snapshot")
+        for name, digest in snapshot.items():
+            parts = name.split("/") if isinstance(name, str) else []
+            if (not parts or any(part in ("", ".", "..") or "\\" in part or ":" in part for part in parts)
+                    or not isinstance(digest, str) or len(digest) != 64
+                    or any(c not in "0123456789abcdef" for c in digest)):
+                raise ValueError("invalid snapshot entry")
+    data = Path(journal["data"]).resolve()
+    configured = Path(os.environ.get("LS5_DATA_DIR") or (root / "data")).resolve()
+    if data != configured:
+        raise ValueError("data directory differs from journal")
+    if journal["plugins"] and journal.get("phase") not in ("committed", "cleanup") and tree_hashes(staging / "plugin-before") != journal["plugin_before"]:
+        raise ValueError("plugin snapshot checksum mismatch")
+    return staging, data
+
+
+def check_plugin_recovery(root: Path, staging: Path, data: Path, journal: dict) -> None:
+    before = journal["plugin_before"]
+    after = journal["plugin_after"]
+    actual = tree_hashes(data / "plugins", plugin=True)
+    if after is None:
+        if actual != before:
+            raise SystemExit("plugin recovery conflict: bootstrap was interrupted or data changed; preserve " + str(staging))
+        return
+    if not isinstance(after, dict):
+        raise ValueError("invalid plugin-after snapshot")
+    for name in set(actual) | set(before) | set(after):
+        if actual.get(name) not in (before.get(name), after.get(name)):
+            raise SystemExit("plugin recovery conflict at " + name + "; preserve " + str(staging))
+
+
+def restore_plugins(staging: Path, data: Path, journal: dict) -> None:
+    before = journal["plugin_before"]
+    after = journal["plugin_after"] or before
+    plugin_root = data / "plugins"
+    for name in sorted(set(before) | set(after)):
+        path = plugin_root / name
+        if name not in before:
+            if path.is_file():
+                path.unlink()
+        elif not path.is_file() or sha256_file(path) != before[name]:
+            write_bytes_atomic(path, (staging / "plugin-before" / name).read_bytes())
+    if tree_hashes(plugin_root, plugin=True) != before:
+        raise SystemExit("plugin restore verification failed; preserve " + str(staging))
+
+
+def installed_consistent(root: Path) -> bool:
+    state = read_json(root / "install.json")
+    version = read_json(root / VERSION_NAME)
+    entries = read_manifest(root)
+    active = "versions/" + str(state.get("current")) + "/app/studio.py"
+    return (verify_tree(root)["ok"] and bool(entries) and
+            state.get("current") == state.get("build_id") == version.get("build_id") and
+            state.get("product_version") == version.get("product_version") and
+            (state.get("manifest") or {}).get("sha256") == sha256_file(root / MANIFEST_NAME) and
+            entries.get(VERSION_NAME) == sha256_file(root / VERSION_NAME) and active in entries)
+
+
+def normalize_legacy(root: Path) -> None:
+    """Fill absent identity fields only after verifying the old installed tree."""
+    path = root / "install.json"
+    if not path.is_file():
+        return
+    state = read_json(path)
+    if state.get("schema") != SCHEMA:
+        return
+    if all(key in state for key in ("build_id", "product_version", "bundled_plugins", "manifest")):
+        return
+    version = read_json(root / VERSION_NAME)
+    current = safe_build(str(state.get("current") or ""))
+    product = version.get("product_version")
+    if (version.get("build_id") != current or not product or
+            state.get("build_id", current) != current or
+            state.get("product_version", product) != product):
+        raise SystemExit("legacy installation identity is inconsistent; preserve evidence")
+    entries = read_manifest(root)
+    if (not verify_tree(root)["ok"] or entries.get(VERSION_NAME) != sha256_file(root / VERSION_NAME)
+            or "versions/" + current + "/app/studio.py" not in entries):
+        raise SystemExit("legacy installation failed verification; preserve evidence")
+    manifest_info = {"path": MANIFEST_NAME, "sha256": sha256_file(root / MANIFEST_NAME),
+                     "entries": len(entries)}
+    if state.get("manifest") and state["manifest"].get("sha256") != manifest_info["sha256"]:
+        raise SystemExit("installation manifest metadata is inconsistent; preserve evidence")
+    changed = False
+    for key, value in (("build_id", current), ("product_version", product),
+                       ("bundled_plugins", []), ("manifest", manifest_info)):
+        if key not in state:
+            state[key] = value
+            changed = True
+    manifest_snapshot, version_snapshot = snapshot_paths(root, current)
+    if not manifest_snapshot.exists():
+        write_bytes_atomic(manifest_snapshot, (root / MANIFEST_NAME).read_bytes())
+    if not version_snapshot.exists():
+        write_bytes_atomic(version_snapshot, (root / VERSION_NAME).read_bytes())
+    if changed:
+        write_json(path, state)
+
+
+def clean_orphan_staging(root: Path) -> None:
+    """Remove only old, unreferenced transaction directories while holding the lock."""
+    base = root / "staging"
+    if not base.is_dir() or (base / JOURNAL).exists():
+        return
+    candidates = [p for p in base.glob("txn-*") if p.is_dir() and not p.is_symlink()
+                  and len(p.name) == 36 and all(c in "0123456789abcdef" for c in p.name[4:])
+                  and time.time() - p.stat().st_mtime >= 3600]
+    if not candidates:
+        return
+    try:
+        state_text = (root / "install.json").read_text(encoding="utf-8-sig")
+        json.loads(state_text)
+        manifest_text = (root / MANIFEST_NAME).read_text(encoding="utf-8")
+        parse_manifest_text(manifest_text)
+    except (OSError, ValueError) as error:
+        raise SystemExit("cannot inspect orphan staging references; preserve evidence: " + str(error))
+    references = (state_text + "\n" + manifest_text).replace("\\\\", "/").replace("\\", "/").lower()
+    for candidate in candidates:
+        if ("staging/" + candidate.name.lower()) in references or candidate.name.lower() in references:
+            raise SystemExit("referenced orphan staging preserved: " + str(candidate))
+        shutil.rmtree(candidate)
+
+
+def recover(root: Path) -> bool:
+    path = root / "staging" / JOURNAL
+    if not path.exists():
+        require_no_pending(root)
+        return False
+    try:
+        journal = read_json(path)
+        staging, data = validate_journal(root, journal)
+        target = app_dir(root, journal["target"])
+        backup = staging / "previous-app"
+        registry_app = app_dir(root, journal["current"])
+        if not registry_app.is_dir() and journal["current"] == journal["target"]:
+            registry_app = backup
+        with plugin_lock(registry_app, data, required=True) if journal["plugins"] else nullcontext():
+            if journal["phase"] not in ("committed", "cleanup"):
+                if journal["plugins"]:
+                    check_plugin_recovery(root, staging, data, journal)
+                if journal["action"] == "update":
+                    current_hashes = tree_hashes(target) if target.exists() else None
+                    backup_hashes = tree_hashes(backup) if backup.exists() else None
+                    old = journal["target_before"] if journal["target_existed"] else None
+                    new = journal["target_after"]
+                    if backup_hashes is not None and backup_hashes != old:
+                        raise ValueError("previous app snapshot mismatch")
+                    if current_hashes is not None and current_hashes not in (old, new):
+                        raise ValueError("target app changed outside transaction")
+                    if old is not None and current_hashes != old and backup_hashes != old:
+                        raise ValueError("previous app snapshot missing")
+                    if current_hashes is not None and current_hashes != old:
+                        trash = staging / "discard-app"
+                        if trash.exists():
+                            raise ValueError("discard target already exists")
+                        target.rename(trash)
+                    if old is not None and not target.exists():
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        backup.rename(target)
+                if journal["plugins"]:
+                    restore_plugins(staging, data, journal)
+                for name, record in journal["metadata"].items():
+                    destination = root / name
+                    if record is None:
+                        destination.unlink(missing_ok=True)
+                    else:
+                        write_bytes_atomic(destination, base64.b64decode(record["bytes"], validate=True))
+            if not installed_consistent(root):
+                raise ValueError("installed state failed verification")
+            journal_write(root, journal, "cleanup")
+            if staging.exists():
+                shutil.rmtree(staging)
+            path.unlink()
+        return True
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise SystemExit("cannot recover lifecycle journal; preserve evidence: " + str(error))
+
+
+def command_recover(args) -> int:
+    root = find_root()
+    changed = recover(root)
+    if not installed_consistent(root):
+        raise SystemExit("installed state failed verification")
+    print("recovered and verified" if changed else "no recovery needed; verified")
+    return 0
 
 
 def verify_tree(root: Path) -> dict:
@@ -436,10 +770,10 @@ def _version_key(value: str) -> tuple:
     return tuple(parts)
 
 
-def bootstrap_plugins(root: Path, build_id: str) -> dict:
+def bootstrap_plugins(root: Path, build_id: str, data_override: Path | None = None) -> dict:
     """Install the payload bundled optional plugins into <root>/data/plugins."""
     app = app_dir(root, build_id)
-    data = Path(os.environ.get("LS5_DATA_DIR") or (root / "data")).resolve()
+    data = (data_override or Path(os.environ.get("LS5_DATA_DIR") or (root / "data"))).resolve()
     sources = bundled_plugin_sources(app)
     report = []
     if sources:
@@ -474,6 +808,53 @@ def bootstrap_plugins(root: Path, build_id: str) -> dict:
                            "sha256": digest})
     return {"action": "bootstrap-plugins", "build_id": build_id,
             "data_dir": str(data), "plugins": report}
+
+
+def transactional_bootstrap(root: Path, build_id: str, data: Path, staging: Path,
+                            journal: dict) -> dict:
+    """Plan registry mutations in a private copy before touching the real tree."""
+    if not journal["plugins"]:
+        return bootstrap_plugins(root, build_id)
+    shadow = staging / "plugin-work"
+    shadow_plugins = shadow / "plugins"
+    shutil.copytree(staging / "plugin-before", shadow_plugins, dirs_exist_ok=True)
+    report = bootstrap_plugins(root, build_id, shadow)
+    # The production registry stores no data-root paths, but compatible registries
+    # may store absolute paths in state.json. Translate only that JSON document.
+    state_path = shadow_plugins / "state.json"
+    if state_path.is_file():
+        def relocate(value):
+            if isinstance(value, str):
+                return value.replace(str(shadow.resolve()), str(data))
+            if isinstance(value, list):
+                return [relocate(item) for item in value]
+            if isinstance(value, dict):
+                return {key: relocate(item) for key, item in value.items()}
+            return value
+        state = read_json(state_path)
+        relocated = relocate(state)
+        if relocated != state:
+            write_json(state_path, relocated)
+    after = tree_hashes(shadow_plugins, plugin=True)
+    journal["plugin_after"] = after
+    journal_write(root, journal, "plugins-planned")
+    before = journal["plugin_before"]
+    actual = tree_hashes(data / "plugins", plugin=True)
+    if actual != before:
+        raise SystemExit("plugin recovery conflict: registry changed while planning")
+    # Every file's pre/post checksum is persisted before the first real mutation.
+    for name in sorted(set(before) | set(after)):
+        if before.get(name) == after.get(name):
+            continue
+        destination = data / "plugins" / name
+        if name in after:
+            write_bytes_atomic(destination, (shadow_plugins / name).read_bytes())
+        else:
+            destination.unlink(missing_ok=True)
+    if tree_hashes(data / "plugins", plugin=True) != after:
+        raise SystemExit("plugin recovery conflict: registry changed while applying plan")
+    report["data_dir"] = str(data)
+    return report
 
 
 def print_bootstrap_report(report: dict) -> None:
@@ -525,6 +906,8 @@ def copy_payload_entries(source_app: Path, target_app: Path, expected: dict,
         target = target_app / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, target)
+        with target.open("r+b") as copied_file:
+            os.fsync(copied_file.fileno())
         copied += 1
         key = prefix + relative.as_posix()
         digest = sha256_file(target)
@@ -565,7 +948,7 @@ def command_update(args) -> int:
         raise SystemExit("not a Clapperboard package: " + str(package))
     version_bytes = version_path.read_bytes()
     incoming = json.loads(version_bytes.decode("utf-8-sig"))
-    incoming_build = str(incoming.get("build_id") or "")
+    incoming_build = safe_build(str(incoming.get("build_id") or ""))
     if not incoming_build:
         raise SystemExit("the incoming package has no build_id")
     product_version = str(incoming.get("product_version") or "").strip()
@@ -599,13 +982,10 @@ def command_update(args) -> int:
     if expected.get(VERSION_NAME) != sha256_bytes(version_bytes):
         raise SystemExit("the incoming package version.json does not match MANIFEST.sha256")
     prefix = "versions/" + incoming_build + "/app/"
-    staging = root / "staging" / ("update-" + incoming_build + "-" + str(os.getpid()))
+    staging = root / "staging" / ("txn-" + uuid.uuid4().hex)
     target = app_dir(root, incoming_build)
     backup_target = staging / "previous-app"
-    payload_committed = False
-    metadata_committed = False
-    if staging.exists():
-        shutil.rmtree(staging)
+    lock_context = None
     try:
         staging.mkdir(parents=True)
         staged_app = staging / "app"
@@ -622,21 +1002,27 @@ def command_update(args) -> int:
                        for path in staged_app.rglob("*") if path.is_file()}
         if staged_keys != set(payload_entries):
             raise SystemExit("the staged package payload contains unexpected files")
-        transaction = FileTransaction()
         receipt_path = root / "receipts" / ("update-" + incoming_build + ".json")
-        for path in (root_version_path, root_manifest_path, root / "install.json", receipt_path,
-                     *snapshot_paths(root, current_build), *snapshot_paths(root, incoming_build)):
-            transaction.capture(path)
-        marker = begin_transaction(root, "update", current_build, incoming_build)
+        metadata = (root_version_path, root_manifest_path, root / "install.json", receipt_path,
+                    *snapshot_paths(root, current_build), *snapshot_paths(root, incoming_build))
+        data = Path(os.environ.get("LS5_DATA_DIR") or (root / "data")).resolve()
+        plugins = bool(bundled_plugin_sources(staged_app))
+        pending_lock = plugin_lock(staged_app, data)
+        pending_lock.__enter__()
+        lock_context = pending_lock
+        journal = journal_begin(root, "update", current_build, incoming_build, staging,
+                                metadata, target,
+                                {key[len(prefix):]: value for key, value in payload_entries.items()}, plugins)
         if target.exists():
-            if target.is_dir():
-                target.rename(backup_target)
-            else:
-                target.unlink()
+            if not target.is_dir():
+                raise SystemExit("target app is not a directory")
+            target.rename(backup_target)
+        journal_write(root, journal, "previous-app-moved")
         target.parent.mkdir(parents=True, exist_ok=True)
         staged_app.rename(target)
-        payload_committed = True
-        report = bootstrap_plugins(root, incoming_build)
+        journal_write(root, journal, "payload-installed")
+        report = transactional_bootstrap(root, incoming_build, data, staging, journal)
+        journal_write(root, journal, "plugins-installed")
         merged = merged_manifest(old_manifest, prefix, payload_entries, version_bytes)
         new_manifest_bytes = format_manifest(merged).encode("utf-8")
         state["previous"] = current_build
@@ -665,35 +1051,42 @@ def command_update(args) -> int:
             "data_kept": True,
             "at": state["updated_at"],
         }
-        try:
-            save_snapshot(root, current_build, old_manifest_bytes, old_version_bytes)
-            write_bytes_atomic(root_version_path, version_bytes)
-            write_bytes_atomic(root_manifest_path, new_manifest_bytes)
-            write_json(receipt_path, receipt)
-            save_snapshot(root, incoming_build, new_manifest_bytes, version_bytes)
-            write_json(root / "install.json", state)
-        except BaseException:
-            transaction.restore()
-            raise
-        metadata_committed = True
-        marker.unlink()
+        save_snapshot(root, current_build, old_manifest_bytes, old_version_bytes)
+        journal_write(root, journal, "snapshots-written")
+        write_bytes_atomic(root_version_path, version_bytes)
+        journal_write(root, journal, "version-written")
+        write_bytes_atomic(root_manifest_path, new_manifest_bytes)
+        journal_write(root, journal, "manifest-written")
+        write_json(receipt_path, receipt)
+        journal_write(root, journal, "receipt-written")
+        save_snapshot(root, incoming_build, new_manifest_bytes, version_bytes)
+        journal_write(root, journal, "incoming-snapshot-written")
+        write_json(root / "install.json", state)
+        journal_write(root, journal, "install-written")
+        if not installed_consistent(root):
+            raise SystemExit("updated installation failed verification")
+        journal_write(root, journal, "committed")
+        recover(root)
         print(json.dumps({"action": "update", "build_id": incoming_build,
                           "product_version": product_version, "files": copied,
                           "previous": current_build}, ensure_ascii=False, indent=2))
         print_bootstrap_report(report)
         return 0
-    except BaseException:
-        if payload_committed and not metadata_committed:
-            shutil.rmtree(target, ignore_errors=True)
-            if backup_target.exists():
-                backup_target.rename(target)
-        raise
     finally:
-        if not (root / "staging" / PENDING_TRANSACTION).exists():
+        if lock_context is not None:
+            lock_context.__exit__(*sys.exc_info())
+        if not (root / "staging" / JOURNAL).exists():
             shutil.rmtree(staging, ignore_errors=True)
 
 
 def rollback_install(root: Path, state: dict) -> int:
+    previous = str(state.get("previous") or "")
+    data = Path(os.environ.get("LS5_DATA_DIR") or (root / "data")).resolve()
+    with plugin_lock(app_dir(root, previous), data):
+        return _rollback_install_locked(root, state, data)
+
+
+def _rollback_install_locked(root: Path, state: dict, data: Path) -> int:
     previous = state.get("previous")
     if not previous or not app_dir(root, str(previous)).is_dir():
         raise SystemExit("no previous build is available to roll back to")
@@ -710,8 +1103,14 @@ def rollback_install(root: Path, state: dict) -> int:
     previous_product_version = str(state.get("product_version") or "")
     updated_at_before = state.get("updated_at")
     manifest_entries = parse_manifest_text(snapshot_manifest.decode("utf-8"))
-    marker = begin_transaction(root, "rollback", from_build, previous)
-    report = bootstrap_plugins(root, previous)
+    staging = root / "staging" / ("txn-" + uuid.uuid4().hex)
+    receipt_path = root / "receipts" / ("rollback-" + previous + ".json")
+    plugins = bool(bundled_plugin_sources(app_dir(root, previous)))
+    journal = journal_begin(root, "rollback", from_build, previous, staging,
+                            (root / VERSION_NAME, root / MANIFEST_NAME,
+                             root / "install.json", receipt_path), None, {}, plugins)
+    report = transactional_bootstrap(root, previous, data, staging, journal)
+    journal_write(root, journal, "plugins-installed")
     state["previous"] = from_build
     state["current"] = previous
     state["product_version"] = product_version
@@ -741,19 +1140,18 @@ def rollback_install(root: Path, state: dict) -> int:
         "from_updated_at": updated_at_before,
         "at": state["updated_at"],
     }
-    receipt_path = root / "receipts" / ("rollback-" + previous + ".json")
-    transaction = FileTransaction()
-    for path in (root / VERSION_NAME, root / MANIFEST_NAME, root / "install.json", receipt_path):
-        transaction.capture(path)
-    try:
-        write_bytes_atomic(root / VERSION_NAME, snapshot_version)
-        write_bytes_atomic(root / MANIFEST_NAME, snapshot_manifest)
-        write_json(receipt_path, rollback_receipt)
-        write_json(root / "install.json", state)
-    except BaseException:
-        transaction.restore()
-        raise
-    marker.unlink()
+    write_bytes_atomic(root / VERSION_NAME, snapshot_version)
+    journal_write(root, journal, "version-written")
+    write_bytes_atomic(root / MANIFEST_NAME, snapshot_manifest)
+    journal_write(root, journal, "manifest-written")
+    write_json(receipt_path, rollback_receipt)
+    journal_write(root, journal, "receipt-written")
+    write_json(root / "install.json", state)
+    journal_write(root, journal, "install-written")
+    if not installed_consistent(root):
+        raise SystemExit("rolled back installation failed verification")
+    journal_write(root, journal, "committed")
+    recover(root)
     print(json.dumps({"action": "rollback", "previous": from_build, "current": previous},
                      ensure_ascii=False, indent=2))
     print_bootstrap_report(report)
@@ -783,8 +1181,20 @@ def main(argv=None) -> int:
     uninstall.add_argument("--purge", action="store_true")
     uninstall.add_argument("--yes", action="store_true")
     uninstall.set_defaults(handler=command_uninstall)
+    recovery = sub.add_parser("recover", help="recover an interrupted lifecycle transaction")
+    recovery.set_defaults(handler=command_recover)
     args = parser.parse_args(argv)
-    return args.handler(args)
+    sys.dont_write_bytecode = True
+    root = find_root()
+    with lifecycle_lock(root):
+        if args.command != "recover" and (root / "staging" / JOURNAL).exists():
+            recover(root)
+        if not (root / "staging" / JOURNAL).exists():
+            require_no_pending(root)
+            if args.command in {"start", "status", "verify", "update", "recover"}:
+                normalize_legacy(root)
+                clean_orphan_staging(root)
+        return args.handler(args)
 
 
 if __name__ == "__main__":

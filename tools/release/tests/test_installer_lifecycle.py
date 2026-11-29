@@ -21,6 +21,7 @@ touched.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -29,10 +30,27 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 TOOL = Path(__file__).resolve().parent.parent
 INSTALLER = TOOL / "source" / "installer"
+
+
+class AtomicWriteTests(unittest.TestCase):
+    def test_failed_flush_does_not_replace_existing_metadata(self):
+        spec = importlib.util.spec_from_file_location("installer_atomic_test", INSTALLER / "clapperboard.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as directory:
+            destination = Path(directory) / "install.json"
+            destination.write_bytes(b"old metadata")
+            with mock.patch.object(module.os, "fsync", side_effect=OSError("flush failed")):
+                with self.assertRaisesRegex(OSError, "flush failed"):
+                    module.write_bytes_atomic(destination, b"new metadata")
+            self.assertEqual(destination.read_bytes(), b"old metadata")
+
+
 BUILD_ID = "2.1.0-test"
 PRODUCT_VERSION = "2.1.0"
 SECOND_BUILD_ID = "2.1.1-test"
@@ -54,7 +72,10 @@ public static class Stub
                 q + "action" + q + ":" + q + "kept-installed" + q + "}]}");
             return 0;
         }
-        System.Console.WriteLine("stub " + joined);
+        if (joined.Contains("studio.py"))
+            System.Console.WriteLine("http://127.0.0.1:18656");
+        else
+            System.Console.WriteLine("stub " + joined);
         return 0;
     }
 }
@@ -75,6 +96,12 @@ from __future__ import annotations
 import json
 import shutil
 from pathlib import Path
+from contextlib import contextmanager
+
+
+@contextmanager
+def _install_lock(data):
+    yield
 
 
 def _state_path(data):
@@ -352,6 +379,8 @@ class InstallerLifecycleTests(unittest.TestCase):
         marker = self.data_marker(self.root)
         before = marker.read_bytes()
         self.update(self.root)
+        metadata_before = {name: (self.root / name).read_bytes() for name in ("version.json", "MANIFEST.sha256", "install.json")}
+        plugins_before = {p.relative_to(self.root / "data" / "plugins").as_posix(): p.read_bytes() for p in (self.root / "data" / "plugins").rglob("*") if p.is_file()}
         harness = r'''
 import importlib.util, os, sys
 from pathlib import Path
@@ -362,23 +391,26 @@ needle = sys.argv[1]
 lines = p.read_text(encoding='utf-8').splitlines()
 def trace(frame, event, arg):
     if event == 'line' and frame.f_code.co_filename == str(p):
-        if needle in lines[frame.f_lineno - 1]:
+        if needle in lines[frame.f_lineno - 1] or (frame.f_code.co_name == "journal_write" and needle == "phase:" + str(frame.f_locals.get("phase"))):
             os._exit(73)
     return trace
 sys.settrace(trace)
 m.main(sys.argv[2:])
 '''
         phases = [
+            ("target.rename(backup_target)", ["update", str(self.package2)]),
             ("staged_app.rename(target)", ["update", str(self.package2)]),
-            ("report = bootstrap_plugins(root, incoming_build)", ["update", str(self.package2)]),
+            ("report = transactional_bootstrap(root, incoming_build", ["update", str(self.package2)]),
             ("write_bytes_atomic(root_version_path, version_bytes)", ["update", str(self.package2)]),
             ("write_bytes_atomic(root_manifest_path, new_manifest_bytes)", ["update", str(self.package2)]),
             ("write_json(receipt_path, receipt)", ["update", str(self.package2)]),
             ("write_json(root / \"install.json\", state)", ["update", str(self.package2)]),
-            ("report = bootstrap_plugins(root, previous)", ["update", "--rollback"]),
+            ("phase:install-written", ["update", str(self.package2)]),
+            ("report = transactional_bootstrap(root, previous", ["update", "--rollback"]),
             ("write_bytes_atomic(root / VERSION_NAME, snapshot_version)", ["update", "--rollback"]),
             ("write_bytes_atomic(root / MANIFEST_NAME, snapshot_manifest)", ["update", "--rollback"]),
             ("write_json(receipt_path, rollback_receipt)", ["update", "--rollback"]),
+            ("phase:install-written", ["update", "--rollback"]),
         ]
         for number, (needle, arguments) in enumerate(phases):
             with self.subTest(phase=needle):
@@ -388,16 +420,113 @@ m.main(sys.argv[2:])
                 env.pop("LS5_DATA_DIR", None)
                 failed = run([sys.executable, "-c", harness, needle, *arguments], env=env)
                 self.assertEqual(failed.returncode, 73, failed.stdout + failed.stderr)
-                self.assertTrue((root / "staging" / "lifecycle-pending.json").is_file())
-                for command in (("verify",), ("start", "--no-browser"), ("update", "--rollback")):
-                    result = self.clapperboard(root, *command)
-                    self.assertNotEqual(result.returncode, 0, command)
-                    self.assertIn("interrupted update or rollback", result.stderr + result.stdout)
+                self.assertTrue((root / "staging" / "lifecycle-journal.json").is_file())
+                recovered = self.clapperboard(root, "recover")
+                self.assertEqual(recovered.returncode, 0, recovered.stdout + recovered.stderr)
+                self.assertEqual(self.clapperboard(root, "verify").returncode, 0)
+                self.assertEqual({name: (root / name).read_bytes() for name in metadata_before}, metadata_before)
+                self.assertEqual({p.relative_to(root / "data" / "plugins").as_posix(): p.read_bytes() for p in (root / "data" / "plugins").rglob("*") if p.is_file()}, plugins_before)
+                self.assertEqual(self.clapperboard(root, "start", "--no-browser").returncode, 0)
                 self.assertEqual((root / "data" / "probe-marker.json").read_bytes(), before)
                 self.assertTrue((root / "versions" / BUILD_ID / "app" / "studio.py").is_file())
-                if needle == "staged_app.rename(target)":
-                    backups = list((root / "staging").glob("update-*/previous-app/studio.py"))
-                    self.assertEqual(len(backups), 1)
+                self.assertEqual(self.state(root)["current"], SECOND_BUILD_ID)
+                self.assertEqual(self.clapperboard(root, "update", "--rollback").returncode, 0)
+
+        copying = self.work / "crash-during-copy"
+        shutil.copytree(self.root, copying)
+        env = dict(os.environ, LS5_ROOT=str(copying))
+        env.pop("LS5_DATA_DIR", None)
+        failed = run([sys.executable, "-c", harness, "shutil.copyfile(path, target)", "update", str(self.package2)], env=env)
+        self.assertEqual(failed.returncode, 73, failed.stdout + failed.stderr)
+        self.assertFalse((copying / "staging" / "lifecycle-journal.json").exists())
+        self.assertEqual(self.clapperboard(copying, "verify").returncode, 0)
+        self.assertEqual(self.clapperboard(copying, "update", "--rollback").returncode, 0)
+
+        committed = self.work / "crash-after-commit"
+        shutil.copytree(self.root, committed)
+        env["LS5_ROOT"] = str(committed)
+        failed = run([sys.executable, "-c", harness, "phase:cleanup", "update", str(self.package)], env=env)
+        self.assertEqual(failed.returncode, 73, failed.stdout + failed.stderr)
+        self.assertEqual(self.clapperboard(committed, "status").returncode, 0)
+        self.assertEqual(self.state(committed)["current"], BUILD_ID)
+        self.assertEqual(self.clapperboard(committed, "verify").returncode, 0)
+        self.assertEqual(self.clapperboard(committed, "update", "--rollback").returncode, 0)
+
+    def test_corrupt_journal_fails_closed_and_preserves_evidence(self) -> None:
+        self.install(self.root)
+        journal = self.root / "staging" / "lifecycle-journal.json"
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        journal.write_bytes(b'{"schema":')
+        for arguments in (("recover",), ("verify",), ("status",), ("start", "--no-browser"), ("update", "--rollback")):
+            result = self.clapperboard(self.root, *arguments)
+            self.assertNotEqual(result.returncode, 0, arguments)
+            self.assertIn("preserve evidence", result.stderr + result.stdout)
+            self.assertEqual(journal.read_bytes(), b'{"schema":')
+
+    def test_concurrent_lifecycle_writer_and_start_are_refused(self) -> None:
+        self.install(self.root)
+        harness = r'''
+import importlib.util, os, sys, time
+from pathlib import Path
+p = Path(os.environ['LS5_ROOT']) / 'bin' / 'clapperboard.py'
+s = importlib.util.spec_from_file_location('locker', p)
+m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+with m.lifecycle_lock(Path(os.environ['LS5_ROOT'])):
+    print('LOCKED', flush=True)
+    time.sleep(120)
+'''
+        env = dict(os.environ, LS5_ROOT=str(self.root))
+        process = subprocess.Popen([sys.executable, "-c", harness], env=env, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(self.stop_process, process)
+        self.assertEqual(process.stdout.readline().strip(), "LOCKED")
+        for arguments in (("start", "--no-browser"), ("update", str(self.package2)), ("update", "--rollback")):
+            result = self.clapperboard(self.root, *arguments)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("another lifecycle operation", result.stderr + result.stdout)
+        self.stop_process(process)
+        self.assertEqual(self.clapperboard(self.root, "verify").returncode, 0)
+
+    def test_interrupted_recovery_and_foreign_plugin_change(self) -> None:
+        self.install(self.root)
+        self.update(self.root)
+        env = dict(os.environ, LS5_ROOT=str(self.root))
+        env.pop("LS5_DATA_DIR", None)
+        harness = r'''
+import importlib.util, os, sys
+from pathlib import Path
+p = Path(os.environ['LS5_ROOT']) / 'bin' / 'clapperboard.py'
+s = importlib.util.spec_from_file_location('audit_clapperboard', p)
+m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+lines = p.read_text(encoding='utf-8').splitlines()
+def trace(frame, event, arg):
+    if event == 'line' and frame.f_code.co_filename == str(p) and sys.argv[1] in lines[frame.f_lineno - 1]:
+        os._exit(73)
+    return trace
+sys.settrace(trace)
+m.main(sys.argv[2:])
+'''
+        result = run([sys.executable, "-c", harness, 'write_bytes_atomic(root_manifest_path, new_manifest_bytes)', 'update', str(self.package2)], env=env)
+        self.assertEqual(result.returncode, 73, result.stdout + result.stderr)
+        conflict_root = self.work / "foreign-plugin-change"
+        shutil.copytree(self.root, conflict_root)
+        conflict_journal = conflict_root / "staging" / "lifecycle-journal.json"
+        copied_journal = json.loads(conflict_journal.read_text(encoding="utf-8"))
+        copied_journal["data"] = str((conflict_root / "data").resolve())
+        conflict_journal.write_text(json.dumps(copied_journal), encoding="utf-8")
+        plugin_file = conflict_root / "data" / "plugins" / "foreign.txt"
+        plugin_file.write_bytes(b"foreign change")
+        conflict = self.clapperboard(conflict_root, "recover")
+        self.assertNotEqual(conflict.returncode, 0)
+        self.assertIn("plugin recovery conflict", conflict.stdout + conflict.stderr)
+        self.assertEqual(plugin_file.read_bytes(), b"foreign change")
+        self.assertTrue((conflict_root / "staging" / "lifecycle-journal.json").exists())
+        result = run([sys.executable, "-c", harness, 'for name, record in journal["metadata"].items():', 'recover'], env=env)
+        self.assertEqual(result.returncode, 73, result.stdout + result.stderr)
+        # A guarded read performs the same idempotent recovery automatically.
+        result = self.clapperboard(self.root, "verify")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse((self.root / "staging" / "lifecycle-journal.json").exists())
+        self.assertEqual(self.clapperboard(self.root, "update", "--rollback").returncode, 0)
 
     def test_corrupt_staging_is_rejected_before_transaction(self) -> None:
         self.install(self.root)
@@ -442,7 +571,7 @@ m.main(['update', sys.argv[1]])
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(json.loads(result.stdout)["metadata_consistent"])
 
-    def test_exit_inside_plugin_bootstrap_preserves_evidence_and_blocks_verify(self) -> None:
+    def test_exit_inside_plugin_bootstrap_recovers(self) -> None:
         self.install(self.root)
         marker = self.data_marker(self.root)
         before = marker.read_bytes()
@@ -452,10 +581,11 @@ from pathlib import Path
 p = Path(os.environ['LS5_ROOT']) / 'bin' / 'clapperboard.py'
 s = importlib.util.spec_from_file_location('audit_clapperboard', p)
 m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+source = next(Path(sys.argv[1]).glob('versions/*/app/production/plugin_registry.py'))
+target_line = next(i for i, line in enumerate(source.read_text(encoding='utf-8').splitlines(), 1) if line.strip() == 'state = _load(data)')
 def trace(frame, event, arg):
     if event == 'line' and frame.f_code.co_name == 'install' and frame.f_code.co_filename.endswith('plugin_registry.py'):
-        line = Path(frame.f_code.co_filename).read_text(encoding='utf-8').splitlines()[frame.f_lineno - 1]
-        if line.strip() == 'state = _load(data)':
+        if frame.f_lineno == target_line:
             os._exit(73)
     return trace
 sys.settrace(trace)
@@ -465,10 +595,104 @@ m.main(['update', sys.argv[1]])
         env.pop("LS5_DATA_DIR", None)
         result = run([sys.executable, "-c", harness, str(self.package2)], env=env)
         self.assertEqual(result.returncode, 73, result.stdout + result.stderr)
-        self.assertTrue((self.root / "staging" / "lifecycle-pending.json").is_file())
-        self.assertNotEqual(self.clapperboard(self.root, "verify").returncode, 0)
+        self.assertTrue((self.root / "staging" / "lifecycle-journal.json").is_file())
+        result = self.clapperboard(self.root, "verify")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertEqual(marker.read_bytes(), before)
-        self.assertTrue(list((self.root / "data" / "plugins").rglob("manifest.json")))
+        self.assertFalse((self.root / "staging" / "lifecycle-journal.json").exists())
+
+    def test_kill_after_plugin_file_write_recovers(self) -> None:
+        self.install(self.root)
+        before = {p.relative_to(self.root / "data" / "plugins").as_posix(): p.read_bytes()
+                  for p in (self.root / "data" / "plugins").rglob("*") if p.is_file()}
+        harness = r'''
+import importlib.util, os, sys
+from pathlib import Path
+p = Path(os.environ['LS5_ROOT']) / 'bin' / 'clapperboard.py'
+s = importlib.util.spec_from_file_location('audit_clapperboard', p)
+m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+original = m.write_bytes_atomic
+def write(path, value):
+    original(path, value)
+    if str(Path(os.environ['LS5_ROOT']) / 'data' / 'plugins') in str(path):
+        os._exit(73)
+m.write_bytes_atomic = write
+m.main(['update', sys.argv[1]])
+'''
+        env = dict(os.environ, LS5_ROOT=str(self.root))
+        env.pop("LS5_DATA_DIR", None)
+        result = run([sys.executable, "-c", harness, str(self.package2)], env=env)
+        self.assertEqual(result.returncode, 73, result.stdout + result.stderr)
+        journal = json.loads((self.root / "staging" / "lifecycle-journal.json").read_text())
+        self.assertEqual(journal["phase"], "plugins-planned")
+        self.assertIsInstance(journal["plugin_after"], dict)
+        result = self.clapperboard(self.root, "recover")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        after = {p.relative_to(self.root / "data" / "plugins").as_posix(): p.read_bytes()
+                 for p in (self.root / "data" / "plugins").rglob("*") if p.is_file()}
+        self.assertEqual(before, after)
+        self.assertEqual(self.clapperboard(self.root, "verify").returncode, 0)
+        self.assertEqual(self.clapperboard(self.root, "start", "--no-browser").returncode, 0)
+
+    def test_partial_plugin_temporary_file_fails_closed(self) -> None:
+        self.install(self.root)
+        harness = r'''
+import importlib.util, os, sys
+from pathlib import Path
+p = Path(os.environ['LS5_ROOT']) / 'bin' / 'clapperboard.py'
+s = importlib.util.spec_from_file_location('audit_clapperboard', p)
+m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+original = m.write_bytes_atomic
+def write(path, value):
+    if str(Path(os.environ['LS5_ROOT']) / 'data' / 'plugins') in str(path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.with_name(path.name + '.tmp').write_bytes(value[:3])
+        os._exit(73)
+    original(path, value)
+m.write_bytes_atomic = write
+m.main(['update', sys.argv[1]])
+'''
+        env = dict(os.environ, LS5_ROOT=str(self.root))
+        env.pop("LS5_DATA_DIR", None)
+        result = run([sys.executable, "-c", harness, str(self.package2)], env=env)
+        self.assertEqual(result.returncode, 73, result.stdout + result.stderr)
+        partials = list((self.root / "data" / "plugins").rglob("*.tmp"))
+        self.assertEqual(len(partials), 1)
+        result = self.clapperboard(self.root, "recover")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("plugin recovery conflict", result.stdout + result.stderr)
+        self.assertTrue(partials[0].exists())
+        self.assertTrue((self.root / "staging" / "lifecycle-journal.json").exists())
+
+    def test_legacy_metadata_normalization_and_orphan_cleanup(self) -> None:
+        self.install(self.root)
+        path = self.root / "install.json"
+        state = json.loads(path.read_text(encoding="utf-8-sig"))
+        for key in ("product_version", "build_id", "bundled_plugins", "manifest"):
+            state.pop(key, None)
+        path.write_text(json.dumps(state), encoding="utf-8")
+        orphan = self.root / "staging" / ("txn-" + "a" * 32)
+        orphan.mkdir(parents=True)
+        (orphan / "partial").write_bytes(b"abandoned")
+        old = time.time() - 7200
+        os.utime(orphan, (old, old))
+        result = self.clapperboard(self.root, "status")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(orphan.exists())
+        normalized = self.state(self.root)
+        self.assertEqual(normalized["build_id"], BUILD_ID)
+        self.assertEqual(normalized["product_version"], PRODUCT_VERSION)
+        self.assertTrue(normalized["manifest"]["sha256"])
+        self.assertEqual(self.clapperboard(self.root, "verify").returncode, 0)
+
+        orphan.mkdir()
+        os.utime(orphan, (old, old))
+        normalized["test_reference"] = str(orphan)
+        path.write_text(json.dumps(normalized), encoding="utf-8")
+        result = self.clapperboard(self.root, "recover")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("referenced orphan staging preserved", result.stdout + result.stderr)
+        self.assertTrue(orphan.exists())
 
     def test_uninstall_keeps_data_and_removes_launcher_before_returning(self) -> None:
         self.install(self.root)
@@ -872,7 +1096,7 @@ m.main(['update', sys.argv[1]])
         self.assertEqual(sorted(path.name for path in (self.root / "receipts").iterdir()),
                          receipts_before)
         staging = self.root / "staging"
-        self.assertEqual([path for path in staging.rglob("*") if path.is_file()], []
+        self.assertEqual([path for path in staging.rglob("*") if path.is_file() and path.name != "lifecycle.lock"], []
                          if staging.exists() else [])
         self.assertEqual(marker.read_bytes(), marker_before)
         self.assertEqual(verify_tree(self.root), {"checked": len(self.manifest), "missing": [],

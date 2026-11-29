@@ -1,6 +1,6 @@
 {
   "schema": "clapperboard-third-party-licenses/1",
-  "generated_for": "Clapperboard 2.1.4 public source repository and release package 2.1.4-release-20261201k",
+  "generated_for": "Clapperboard 2.1.5 public source repository and release package 2.1.5-release-20261201l",
   "sources": {
     "lock": "requirements-lock.txt (release base)",
     "wheelhouse": "locked wheelhouse (byte-identical to the lock resolution)",
