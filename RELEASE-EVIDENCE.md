@@ -10,12 +10,12 @@ for the build receipt of the distributed package.
 | Item | Value |
 |---|---|
 | Product | Clapperboard (拍板) 2.1.0 |
-| Public source commit | f26367d (host integrated tree, 2026-11-30) |
+| Public source commit | d5020d8 (host integrated tree, 2026-11-30) |
 | Source tree construction | release-mode application payload of the 2.1.0 build line exported from the integrated tree at the commit above, plus the public tests, tools and documentation subset |
 | Application payload | 213 files: 209 selected source files plus the 4 bundled npr.illustration 1.2.0 plugin files; private production pipelines, story canon, media, model weights and internal records are excluded |
 | Public tree files (this evidence file excluded) | 374 |
-| Public tree bytes (this evidence file excluded) | 5583355 |
-| Application tree SHA-256 (all files except this evidence file) | f5fd6d9a26de6db478cc805b046cfed7b3de1d07a41abbeb68f61156455b1912 |
+| Public tree bytes (this evidence file excluded) | 5589128 |
+| Application tree SHA-256 (all files except this evidence file) | 70bfe0d56b1c726b9e163ceaede5c6e2c697cbf5ac49305ab646b369766d4f0c |
 
 ## 2. License material
 
@@ -57,29 +57,29 @@ for the build receipt of the distributed package.
 
 | Item | Value |
 |---|---|
-| Build id | 2.1.0-release-20261201f (final candidate) |
-| Source commit | f26367da553f430f3e0a7388945f2945a6fdd2e0 (this repository source and package base) |
-| ZIP asset | clapperboard-2.1.0-release-20261201f.zip (members 2094) |
-| ZIP bytes | 114,310,641 |
-| ZIP SHA-256 | 3ccccefe3f028764975247724beecc6b1b18bffe2dd313fcfe77a63ddf31a7ec |
-| Package files | 2094 files, 275,913,642 B; payload 213 files (209 selected + 4 bundled plugin) |
-| Package scan | candidate f passed 0 hits (incl. ZIP-level private-marker gate) |
-| Install smoke | candidate f 17/17 |
+| Build id | 2.1.0-release-20261201g (final candidate) |
+| Source commit | d5020d8a7044c99fa5e0070f5ea50f199401be6d (this repository source and package base) |
+| ZIP asset | clapperboard-2.1.0-release-20261201g.zip (2094 members) |
+| ZIP bytes | 114311957 |
+| ZIP SHA-256 | 06006537d01fb27cddea8415cb1e6f6eb660566772386bdc90153c91e1521725 |
+| Package files | 2094 files |
+| Package scan | passed, 0 hits, 27 allowlisted (candidate g) |
+| Install smoke | candidate g smoke receipt pending at preparation time; candidates e/f passed 17/17 |
 | Bundled plugin | npr.illustration 1.2.0 (4 files, 23,241 B) in the payload; installed to <root>/data/plugins by bootstrap-plugins; GPL-3.0-only, sanitized public author label |
 | Runtime | bundled CPython 3.14.10, 31 pinned wheels, FFmpeg n9.0.2-49-gc179411bbb |
-| Reproducible | _repro-f second build produced the identical ZIP SHA-256 and tree digest |
+| Reproducible | see the candidate g build record |
 
-Privacy note: candidate e contained the private channel label and MUST NOT be published. Candidate f (source f26367d) is the privacy-scrubbed rebuild; only f may be published.
+Privacy note: candidate e contained the private channel label and MUST NOT be published. Candidate f (source d5020d8) is the privacy-scrubbed rebuild; only f may be published.
 
 ## 6. Validation scope and verified state
 
 Environment label for acceptance: **dev-env (not clean Windows)**. Do not
 upgrade this claim.
 
-Candidate f passed the package scan (0 hits) and isolated install smoke (17/17).
+Candidate g (source d5020d8) is the fixed rebuild: ZIP 114311957 bytes, SHA-256 06006537d01fb27cddea8415cb1e6f6eb660566772386bdc90153c91e1521725, 2094 members, package scan 0 hits (27 allowlisted). Its isolated install smoke receipt was still pending at preparation time. Candidates e and f MUST NOT be published.
 
 - Package gates verified on candidate d: exclusion scan 0 hits, 63/63 integrity, isolated install smoke 15/15, ten UI locales complete.
-- Dev-env 100-round Studio UI smoke harness (Playwright + system Chrome, public UI only): the harness and scenario contract are established; the final candidate-f 100-round run is in progress. The latest recorded public snapshot is candidate c's 35/100 partial run (PASS 24 / FAIL 11 / 65 not executed; most FAILs were harness assertion defects fixed afterwards). This evidence does not claim a passing 100/100 result and does not claim clean-Windows acceptance.
+- Dev-env 100-round Studio UI smoke harness (Playwright + system Chrome, public UI only): the harness and scenario contract are established; the final candidate-g 100-round run is in progress. The latest recorded public snapshot is candidate c's 35/100 partial run (PASS 24 / FAIL 11 / 65 not executed; most FAILs were harness assertion defects fixed afterwards). This evidence does not claim a passing 100/100 result and does not claim clean-Windows acceptance.
 - i18n: 1475 keys, ten locales complete, placeholder parity and leak checks pass.
 - App smoke and focused tests: 769 tests collect, 140/140 focused pass.
 

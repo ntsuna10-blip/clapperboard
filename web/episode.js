@@ -138,6 +138,14 @@ function renderPlan(plan) {
   )));
 }
 
+function renderEmptyPlan() {
+  TITLE.textContent = '首集分鏡';
+  STATUS.textContent = '尚無首集分鏡。請先前往 Comfy 製作流程建立分鏡，或載入本機首集計畫後再開啟。';
+  REFERENCES.replaceChildren(createText('p', '這個資料目錄還沒有首集分鏡計畫。'));
+  SHOTS.replaceChildren();
+  REVIEW_CHAPTER.replaceChildren();
+}
+
 function resetReviewPlayer() {
   REVIEW_VIDEO.querySelector('track')?.remove();
   if (REVIEW_VIDEO.hasAttribute('src')) {
@@ -193,8 +201,14 @@ async function openEpisode() {
     const response = await fetch('/api/production/first-episode', { signal: AbortSignal.timeout(10000) });
     if (!response.ok) throw new Error('Episode unavailable');
     const result = await response.json();
-    if (!result?.plan) throw new Error('Episode unavailable');
     if (currentRequest === requestId && DIALOG.open) {
+      // A 200 response without a plan is the documented "no local plan yet"
+      // state, not a read failure. Only transport, 5xx or malformed payloads
+      // reach the retry error below.
+      if (!result?.plan) {
+        renderEmptyPlan();
+        return;
+      }
       renderPlan(result.plan);
       void fetch('/api/production/first-episode/animatic', { signal: AbortSignal.timeout(10000) })
         .then((response) => response.ok ? response.json() : null)

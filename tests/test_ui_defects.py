@@ -106,6 +106,27 @@ def test_plugins_centre_and_about_ui(studio_server):
         expect(page.locator('#plugin-setting-demo-quality')).not_to_have_attribute('readonly', '')
 
 
+def test_first_episode_empty_plan_renders_empty_state_and_500_renders_retry(studio_server):
+    from playwright.sync_api import expect, sync_playwright
+
+    with sync_playwright() as playwright, playwright.chromium.launch(channel="chrome") as browser:
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        page.goto(f"http://127.0.0.1:{studio_server.server_port}/")
+        page.keyboard.press("Escape")
+        page.locator("#open-episode").click()
+        status = page.locator("#episode-status")
+        dialog = page.locator("#episode-dialog")
+        # F09/F10: a 200 with no plan is the documented empty state, not a read error.
+        expect(status).to_contain_text("尚無首集分鏡")
+        assert "無法讀取首集分鏡" not in dialog.inner_text()
+        page.evaluate("() => document.querySelector('#episode-dialog').close()")
+        # Only a real transport/server failure may show the retry error.
+        page.route("**/api/production/first-episode",
+                   lambda route: route.fulfill(status=500, body="{}", content_type="application/json"))
+        page.locator("#open-episode").click()
+        expect(status).to_contain_text("無法讀取首集分鏡")
+
+
 def test_resources_api_lists_a_bounded_library_index(studio_server, tmp_path, monkeypatch):
     model = tmp_path / 'models'
     vision = tmp_path / 'vision'

@@ -2,9 +2,9 @@
 
 本檔記錄公開發行與公開原始碼的變更。發行包的建置證據另見 RELEASE-EVIDENCE.md 與 GitHub Release notes。
 
-## 2.1.0 — 公開原始碼（來源 commit f26367d）
+## 2.1.0 — 公開原始碼（來源 commit d5020d8）
 
-公開原始碼對應 Clapperboard 2.1.0 發行。來源 commit 為 f26367d（2026-11-30），產品版本 2.1.0；最終候選為 2.1.0-release-20261201f（來源 f26367d，隱私清理後重建；ZIP SHA-256 3ccccefe3f028764975247724beecc6b1b18bffe2dd313fcfe77a63ddf31a7ec、114,310,641 bytes、2094 members）。candidate e 含私有頻道標籤，已作廢，不得發布。
+最終候選為 2.1.0-release-20261201g（來源 d5020d8，ZIP SHA-256 06006537d01fb27cddea8415cb1e6f6eb660566772386bdc90153c91e1521725、114,311,957 bytes、2,094 members）。candidate e（20261201e）含私有頻道標籤、candidate f（20261201f）含 F09/F10 發行阻斷缺陷，兩者均已作廢，不得發布。
 
 ### Added
 

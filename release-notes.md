@@ -3,26 +3,34 @@
 ## Release
 
 - Product: Clapperboard (拍板) 2.1.0
-- Build id: 2.1.0-release-20261201f
-- Source commit (this repository and package base): f26367da553f430f3e0a7388945f2945a6fdd2e0
-- ZIP asset: clapperboard-2.1.0-release-20261201f.zip
-- ZIP bytes: 114,310,641
-- ZIP SHA-256: 3ccccefe3f028764975247724beecc6b1b18bffe2dd313fcfe77a63ddf31a7ec
+- Build id: 2.1.0-release-20261201g
+- ZIP bytes: 114311957
+- ZIP SHA-256: 06006537d01fb27cddea8415cb1e6f6eb660566772386bdc90153c91e1521725
+- ZIP members: 2094
+- Build date: 2026-12-01 (build epoch)
+- Source commit (this repository and package base): d5020d8a553f430f3e0a7388945f2945a6fdd2e0
+- ZIP asset: clapperboard-2.1.0-release-20261201g.zip
+- ZIP bytes: 114,311,957
+- ZIP SHA-256: 06006537d01fb27cddea8415cb1e6f6eb660566772386bdc90153c91e1521725
 - ZIP members: 2094
 - Build receipt: build.json, version.json and MANIFEST.sha256 inside the asset
 - Release date: 2026-11-30
 
 IMPORTANT: candidate e (2.1.0-release-20261201e) contained the private channel label and MUST NOT be published. Candidate f is the privacy-scrubbed rebuild; publish only f.
 
+## F09/F10 fix in this candidate
+
+Commit d5020d8 makes GET /api/production/first-episode with 200 but no plan render the documented empty state instead of a read error, and hardens the acceptance harness. Candidate f (20261201f) has the release-blocking defect and MUST NOT be published.
+
 ## Privacy fix in this candidate
 
-Commit f26367d replaces the private channel label in the shipped UI and all ten UI catalogs with the generic label “Your Creative Channel”. This repository and the release notes use the generic label only. The scan gate confirms that no private channel label or private character/work identifiers remain in the public tree.
+Commit d5020d8 replaces the private channel label in the shipped UI and all ten UI catalogs with the generic label “Your Creative Channel”. This repository and the release notes use the generic label only. The scan gate confirms that no private channel label or private character/work identifiers remain in the public tree.
 
 ## Install (Windows 10/11 x64, no administrator rights)
 
-1. Download clapperboard-2.1.0-release-20261201f.zip and clapperboard-2.1.0-release-20261201f.zip.sha256 from the assets below.
+1. Download clapperboard-2.1.0-release-20261201g.zip and clapperboard-2.1.0-release-20261201g.zip.sha256 from the assets below.
 2. Verify the hash in PowerShell:
-       Get-FileHash .\clapperboard-2.1.0-release-20261201f.zip -Algorithm SHA256
+       Get-FileHash .\clapperboard-2.1.0-release-20261201g.zip -Algorithm SHA256
 3. Extract the ZIP anywhere and run Install.cmd. The default install root is %LOCALAPPDATA%\Clapperboard; pass a different root as the first argument.
 4. Run Start.cmd from the install root. The Studio backend binds loopback only.
 5. Uninstall with Uninstall.cmd (data is kept) or Uninstall.cmd --purge (also removes data).
