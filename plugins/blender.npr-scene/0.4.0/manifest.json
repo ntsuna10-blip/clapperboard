@@ -1,0 +1,63 @@
+{
+  "schema": "ls5-plugin/1",
+  "id": "blender.npr-scene",
+  "version": "0.4.0",
+  "name": "Blender NPR scene builder",
+  "author": "Clapperboard contributors (adapted from the original Blender NPR scene prototype)",
+  "license": "GPL-3.0-only",
+  "source": {
+    "kind": "bundled",
+    "path": "plugins/blender.npr-scene/0.4.0"
+  },
+  "kind": "capability-adapter",
+  "entry": "adapter.py",
+  "protocol": "stdin-json/1",
+  "compat": {
+    "core_min": "2.0.0"
+  },
+  "settings": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "engine": {
+          "type": "string",
+          "enum": [
+            "workbench"
+          ]
+        },
+        "resolution": {
+          "type": "string",
+          "enum": [
+            "540x960"
+          ]
+        },
+        "samples": {
+          "type": "integer"
+        }
+      }
+    }
+  },
+  "permissions": {
+    "fs": true,
+    "net": false,
+    "exec": true
+  },
+  "capabilities": [
+    "gen.blender_animation"
+  ],
+  "resources": {
+    "timeout_s": 1800
+  },
+  "failure_class": [
+    "timeout",
+    "nonzero_exit",
+    "protocol_error",
+    "oversized_response",
+    "spawn_error",
+    "not_configured",
+    "unsupported_setting"
+  ],
+  "i18n": {
+    "purpose": "Builds the built-in NPR shop scene in Blender 5.3 in the background and renders each requested shot at the host-requested frame count. 0.4.0 renders requested frames instead of cloning the last frame of a fixed 96-frame render, and keeps the CLIPS creative mapping plus the engine/resolution/samples settings. Blender is a separate user-installed dependency; the adapter fails closed with not_configured when it is absent."
+  }
+}

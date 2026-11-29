@@ -11,6 +11,7 @@
 - [candidate i 100 輪 dev-env 驗收報告](../development/ACCEPTANCE-100-i.md)
 - [creative provider 整合證據](../development/CREATIVE-PROVIDER-EVIDENCE.md)
 - [系列延續／重用證據](../development/SERIES-CONTINUITY-EVIDENCE.md)
+- [每日產線（prepared）](../development/DAILY-PRODUCTION-TASK.md)
 - [前端 API 契約盤點](FRONTEND-API-CONTRACT.md)：web UI 呼叫端與 Studio HTTP dispatch 的路由對照、狀態與已知落差。
 - [UI 語言目錄狀態](UI-LOCALES.md)：十語 UI 目錄的鍵數、驗證方式與翻譯治理邊界。
 - [執行政策（發行版）](EXECUTION-POLICY.md)：正式製作與發布的預設阻擋行為與本機政策檔格式。

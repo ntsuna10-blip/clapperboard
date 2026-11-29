@@ -2,6 +2,26 @@
 
 本檔記錄公開發行與公開原始碼的變更。發行包的建置證據另見 RELEASE-EVIDENCE.md 與 GitHub Release notes。
 
+## 2.1.3 — 2026-12-01（patch release；來源 commit f547541）
+
+Patch release on the 2.1.x line. Candidate j: 2.1.3-release-20261201j，ZIP SHA-256 093a60776fa7f8eb0c8ff095864bb2d67d9b00b48c694fdab79f377e2d73c7eb、114,342,316 bytes、2099 members、payload 218 files（209 selected + npr.illustration 1.2.0 4 檔 + blender.npr-scene 0.4.0 5 檔）、i18n 1477 keys。
+
+### Added
+
+- Bundled **blender.npr-scene 0.4.0** capability plugin（full shot-duration render 修正；控制 A/B freeze_ratio 0.7902 → 0.0522；新 take 母版 143f42ad…，41.5s，9/9 verdict）。npr.illustration 1.2.0 與 blender.npr-scene 0.4.0 兩者都由 Install.cmd bootstrap 安裝，update/rollback 會重建。
+- 每日產線工具（prepared）：tools/daily_production.py、tools/Daily-Production.cmd、tools/Register-DailyProductionTask.ps1；文件 development/DAILY-PRODUCTION-TASK.md。**未建立或啟用任何 Windows 排程工作**。
+
+### Changed
+
+- 發行包現在包含兩個 bundled plugins；v2.1.2（candidate i）在 plugin bundling 上被 2.1.3 取代。
+- 產品版本識別改為 2.1.3；產品名 拍板、作者林宏達、授權 GPL-3.0 不變。
+- 先前 source-only 內容全部保留：100/100 dev-env 驗收、series continuity/reuse、creative provider 整合（CREATIVE 仍 BLOCKED）、harness 與 plugins-work 原始碼。
+
+### Notes
+
+- candidate e/f/g/h 與 2.1.2（i）均不得發布；僅 candidate j 可發布。
+- 驗證範圍：dev-env，不是乾淨 Windows；candidate j 28/28 安裝 smoke；100/100 dev-env 驗收沿用 candidate i；雲端 E2E、GPU/長跑、簽章與法務仍待處理。
+
 ## 2.1.2 後續原始碼更新 — series continuity/reuse（source-only；來源 commit 6817cac）
 
 發行二進位不變（仍為 2.1.2-release-20261201i）。本節記錄 host HEAD 6817cac（dd47ae6 + 6817cac）的 source-only 更新：

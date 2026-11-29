@@ -1,6 +1,6 @@
-# Release evidence — Clapperboard (拍板) 2.1.2
+# Release evidence — Clapperboard (拍板) 2.1.3
 
-This file records how the public source tree for Clapperboard 2.1.2 was
+This file records how the public source tree for Clapperboard 2.1.3 was
 prepared and what was verified before Commander review. It is written in the
 public tree on purpose: it is not a substitute for the GitHub Release notes or
 for the build receipt of the distributed package.
@@ -9,14 +9,14 @@ for the build receipt of the distributed package.
 
 | Item | Value |
 |---|---|
-| Product | Clapperboard (拍板) 2.1.2 (binary release unchanged; public source at 33613d3) |
-| Public source commit | 6817cac (host integrated tree, source-only refresh) |
-| Release binary source | d5ad780 (2.1.2-release-20261201i; no new binary for this refresh) |
-| Source tree construction | release-mode application payload of the 2.1.2 build line exported from the integrated tree at the commit above, plus the public tests, tools and documentation subset |
+| Product | Clapperboard (拍板) 2.1.3 (2.1.3-release-20261201j) |
+| Public source commit | f547541 (host integrated tree, 2.1.3 source) |
+| Release binary | 2.1.3-release-20261201j (114342316 B, SHA-256 093a60776fa7f8eb0c8ff095864bb2d67d9b00b48c694fdab79f377e2d73c7eb, 2099 members) |
+| Source tree construction | release-mode application payload of the 2.1.3 build line exported from the integrated tree at the commit above, plus the public tests, tools and documentation subset |
 | Application payload | 213 files: 209 selected source files plus the 4 bundled npr.illustration 1.2.0 plugin files; private production pipelines, story canon, media, model weights and internal records are excluded |
-| Public tree files (this evidence file excluded) | 395 |
-| Public tree bytes (this evidence file excluded) | 6281626 |
-| Application tree SHA-256 (all files except this evidence file) | 074140850eff1a0691d0d97fdf481f6f96067f689d872a7d45adc1fa2c02889d |
+| Public tree files (this evidence file excluded) | 404 |
+| Public tree bytes (this evidence file excluded) | 6357275 |
+| Application tree SHA-256 (all files except this evidence file) | bf5ef66b9057863bc3044e8359a69b183563862f8cb4b887a6b3bef86ecadd08 |
 
 ## 2. License material
 
@@ -33,10 +33,10 @@ for the build receipt of the distributed package.
 
 | Item | Value |
 |---|---|
-| Files scanned | 396 of 396 (every file is read; text files are content-scanned, the path/suffix/name whitelist covers the rest) |
+| Files scanned | 405 of 405 (every file is read; text files are content-scanned, the path/suffix/name whitelist covers the rest) |
 | Verdict | passed |
 | Hits | 0 |
-| Allowlisted | 38 (historical MIT notice, product revocation-policy constants, private-key detector literal, synthetic test fixtures, generic OS example paths and the published scanner rule definitions; each entry has a written reason) |
+| Allowlisted | 39 (historical MIT notice, product revocation-policy constants, private-key detector literal, synthetic test fixtures, generic OS example paths and the published scanner rule definitions; each entry has a written reason) |
 | Rules | shape-based rules: absolute drive/user-home paths, workspace references, machine username, internal worktree names, key/token shapes, internal work-order and agent labels, private story/character/channel identifiers. The private identifier lists used by the internal build are not reproduced in this public tree. |
 | Per-file hashes | release-tree-manifest.sha256 next to this tree (local preparation evidence, not committed) |
 
@@ -44,13 +44,13 @@ for the build receipt of the distributed package.
 
 | Check | Result |
 |---|---|
-| Markdown relative links | 118 checked, 0 broken, 0 insecure |
+| Markdown relative links | 119 checked, 0 broken, 0 insecure |
 | UI catalogs | 10 locales x 1475 keys, status complete, placeholder parity, private-identifier removal: all pass (tools/i18n/check.py) |
 | Catalog drift | tools/i18n/extract.py --check passes against the patched sources |
 | Development archive | tools/check_development_archive.py returns 0: 12 entries, 164 evidence references, 68 relative links; commit dates degrade to recorded-provenance warnings by design in an exported repository |
 | Test collection | 769 tests collected, 0 collection errors |
 | Focused test run | 140/140 pass: release identity, public surfaces, development archive, i18n, frontend API contract, safe control |
-| App imports | production.release_info returns 2.1.2 / 林宏達 / GPL-3.0; studio imports successfully |
+| App imports | production.release_info returns 2.1.3 / 林宏達 / GPL-3.0; studio imports successfully |
 | Secret/credential files | none in the tree (path and suffix rules) |
 | Binary archives | none (the distributable ZIP is a GitHub Release asset, never committed) |
 
@@ -58,19 +58,19 @@ for the build receipt of the distributed package.
 
 | Item | Value |
 |---|---|
-| Build id | 2.1.2-release-20261201i (final candidate) |
-| Source commit | d5ad780a7044c99fa5e0070f5ea50f199401be6d (this repository source and package base) |
-| ZIP asset | clapperboard-2.1.2-release-20261201i.zip (2094 members) |
-| ZIP bytes | 114320354 |
-| ZIP SHA-256 | ed588124fb2c7951df5966d91765fd6239107415197a8e4749fa5d8db9f6dc55 |
-| Package files | 2094 files |
-| Package scan | passed, 0 hits, 27 allowlisted (candidate g) |
-| Install smoke | candidate g smoke receipt pending at preparation time; candidates e/f passed 17/17 |
-| Bundled plugin | npr.illustration 1.2.0 (4 files, 23,241 B) in the payload; installed to <root>/data/plugins by bootstrap-plugins; GPL-3.0-only, sanitized public author label |
+| Build id | 2.1.3-release-20261201j (final candidate) |
+| Source commit | f547541a7044c99fa5e0070f5ea50f199401be6d (this repository source and package base) |
+| ZIP asset | clapperboard-2.1.3-release-20261201j.zip (2099 members) |
+| ZIP bytes | 114342316 |
+| ZIP SHA-256 | 093a60776fa7f8eb0c8ff095864bb2d67d9b00b48c694fdab79f377e2d73c7eb |
+| Package files | 2099 files |
+| Package scan | passed, 0 hits, 27 allowlisted; integrity gates and both plugin gates passed (candidate j) |
+| Install smoke | 28/28 checks: about=2.1.3, both bundled plugins listed/enabled, ten locales @1477, locked-file uninstall retry, reinstall restores both plugins, data kept (candidate j) |
+| Bundled plugin | npr.illustration 1.2.0 (4 files) and blender.npr-scene 0.4.0 (5 files) in the payload; installed to <root>/data/plugins by bootstrap-plugins; GPL-3.0-only, sanitized public author label |
 | Runtime | bundled CPython 3.14.10, 31 pinned wheels, FFmpeg n9.0.2-49-gc179411bbb |
 | Reproducible | see the candidate g build record |
 
-Privacy note: candidates e (private channel label), f (F09/F10 defect) and g (I05 installer defect) MUST NOT be published. Candidate h is the 2.1.2 patch release and the only publishable build.
+Privacy note: candidates e (private channel label), f (F09/F10), g (I05), h (locked-file uninstall edge) and 2.1.2 (i, superseded for plugin bundling) MUST NOT be published. Candidate j is the 2.1.3 patch release and the only publishable build.
 
 ## 5b. Post-release source-only update (33613d3)
 
@@ -93,9 +93,8 @@ Privacy note: candidates e (private channel label), f (F09/F10 defect) and g (I0
 Environment label for acceptance: **dev-env (not clean Windows)**. Do not
 upgrade this claim.
 
-Candidate g (source d5ad780) is the fixed rebuild: ZIP 114320354 bytes, SHA-256 ed588124fb2c7951df5966d91765fd6239107415197a8e4749fa5d8db9f6dc55, 2094 members, package scan 0 hits (27 allowlisted). Its isolated install smoke receipt was still pending at preparation time. Candidates e and f MUST NOT be published.
 
-- Package gates verified on candidate h: exclusion scan 0 hits, 70/70 integrity, install smoke 25/25 (incl I05), ten UI locales complete at 1477 keys.
+- Package gates verified on candidate j: exclusion scan 0 hits, integrity gates and both plugin gates passed, install smoke 28/28 (both plugins listed/enabled, ten locales at 1477 keys, locked-file uninstall retry, reinstall restores both plugins).
 - Dev-env 100-round Studio UI smoke harness (Playwright + system Chrome, public UI only): the harness and scenario contract are established; the fixed dev-env harness previously reported 97/100; the focused candidate-i rerun is in progress. The latest recorded public snapshot is candidate c's 35/100 partial run (PASS 24 / FAIL 11 / 65 not executed; most FAILs were harness assertion defects fixed afterwards). This evidence does not claim a passing 100/100 result and does not claim clean-Windows acceptance.
 - i18n: 1475 keys, ten locales complete, placeholder parity and leak checks pass.
 - App smoke and focused tests: 769 tests collect, 140/140 focused pass.
