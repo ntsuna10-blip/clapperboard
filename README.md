@@ -2,7 +2,7 @@
 
 拍板（Clapperboard）是 Windows 上的本機短劇製作工作室，以 SQLite 保存製作任務、原操作 ID 與交付收據，讓同一項製作可由工作室介面、CLI 或 MCP 接續查詢。後端只綁定 loopback，預設不連外。
 
-本 repository 是 **Clapperboard 2.1.2 的公開原始碼**（公開原始碼 commit d8f9aa5；目前發行二進位仍為 2.1.2-release-20261201i，建置來源 d5ad780），採 GNU GPL-3.0-only，著作權人為林宏達。可直接安裝的自含可攜發行包（內附 CPython、固定版本 wheels、FFmpeg 子集與 npr.illustration 1.2.0 能力插件）在 GitHub Releases 提供，不包含在此 git tree 中。
+本 repository 是 **Clapperboard 2.1.2 的公開原始碼**（公開原始碼 commit 6817cac；目前發行二進位仍為 2.1.2-release-20261201i，建置來源 d5ad780），採 GNU GPL-3.0-only，著作權人為林宏達。可直接安裝的自含可攜發行包（內附 CPython、固定版本 wheels、FFmpeg 子集與 npr.illustration 1.2.0 能力插件）在 GitHub Releases 提供，不包含在此 git tree 中。
 
 ## 這是什麼
 
@@ -50,6 +50,8 @@
 - 前端 API 契約盤點見 [docs/FRONTEND-API-CONTRACT.md](docs/FRONTEND-API-CONTRACT.md)；發行工具鏈紀錄與限制見 [tools/release/README.md](tools/release/README.md)。
 
 ## 驗證狀態（截至 2026-11-30，誠實列出）
+
+- 系列延續（source-only）：tools/series_state.py 提供 deterministic 系列狀態、anti-formula（3-gram／title／structure）檢查、cast/props continuity 警告與前作 style/voice 重用；new_work_production.py 以 --series/--state-root/--reuse-from/--allow-similar/--similarity-threshold/--allow-new-character 接線。每一部作品可成為下一部的基礎；未改 app payload、未建立排程、未發布。已驗證：重複故事 exit 2（title_repeat + similarity 1.0 + structure）、不同故事 similarity 0.0197 通過、結構重複被擋、--allow-similar override 有記錄、前作 style sha b5594c83 與 staged director_plan/creative_binding 相符；39 個 focused tests 通過。證據見 [development/SERIES-CONTINUITY-EVIDENCE.md](development/SERIES-CONTINUITY-EVIDENCE.md)。
 
 - CREATIVE／AUTONOMY：創作文本 provider 整合已備妥（tools/new_work_production.py --generate-provider openai|gemini 沿用既有 provider settings／WritingAssistance；tools/daily_production.py 為每日 runner，未建立排程）。目前仍為 CREATIVE_BLOCKED：max_cost=0、本機儲存的 OpenAI 金鑰無效；解鎖條件是有效且授權的 OpenAI/Gemini 金鑰 + max_cost 高於單次執行估價。證據見 [development/CREATIVE-PROVIDER-EVIDENCE.md](development/CREATIVE-PROVIDER-EVIDENCE.md)。
 

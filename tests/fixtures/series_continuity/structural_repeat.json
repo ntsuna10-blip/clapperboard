@@ -1,0 +1,77 @@
+{
+  "schema": "ls5-new-work-story/1",
+  "title": "夜雨裡的空位",
+  "mode": "custom_story",
+  "source": {
+    "kind": "dev-cli-generated",
+    "generator": "series-continuity fixture (deterministic test input)"
+  },
+  "characters": {
+    "C01": {
+      "name": "角色一",
+      "role": "night noodle-stall helper",
+      "gender": "female"
+    },
+    "C02": {
+      "name": "外送員",
+      "role": "delivery rider",
+      "gender": "male"
+    }
+  },
+  "settings": {
+    "place": "騎樓麵攤",
+    "time": "雨夜收攤前",
+    "weather": "大雨"
+  },
+  "conflict": "夜深雨大，收攤前鍋裡剩的那碗麵，成了外送員今晚的一餐。",
+  "shots": [
+    {
+      "shot": 1,
+      "beat": "雨打著騎樓，外送員站在燈下盯著手機上的訂單",
+      "purpose": "讓爐上那鍋多煮的先被看見",
+      "blocking": "角色一關火、擦手、掀蓋又蓋回去",
+      "entry": "收攤的鈴響了半聲",
+      "exit": "角色一把碗放到檯邊",
+      "cut_reason": "外送員抬眼，切"
+    },
+    {
+      "shot": 2,
+      "beat": "角色一把那碗麵推過檯面，外送員吃完壓了張字條在碗底",
+      "purpose": "一個小舉動撐起整段夜",
+      "blocking": "角色一推碗、回身繼續收攤、始終沒坐下",
+      "entry": "承接上一鏡的推碗",
+      "exit": "字條被碗壓住，角色一沒回頭",
+      "cut_reason": "風掀起字條的一角"
+    }
+  ],
+  "dialogue": [
+    {
+      "shot": 1,
+      "speaker": "C01",
+      "text": "外面雨大，先躲一下。",
+      "text_en": "It's pouring. Wait inside.",
+      "text_zh_compact": "外面雨大先躲一下"
+    },
+    {
+      "shot": 1,
+      "speaker": "C02",
+      "text": "單還沒送完，我等雨小。",
+      "text_en": "Delivery isn't done. Waiting for it to ease.",
+      "text_zh_compact": "我等雨小一點"
+    },
+    {
+      "shot": 2,
+      "speaker": "C01",
+      "text": "多煮的，倒掉可惜。",
+      "text_en": "I cooked extra. A shame to dump it.",
+      "text_zh_compact": "多煮的倒掉可惜"
+    },
+    {
+      "shot": 2,
+      "speaker": "C02",
+      "text": "改天換我請。",
+      "text_en": "Next time it's on me.",
+      "text_zh_compact": "改天換我請"
+    }
+  ]
+}

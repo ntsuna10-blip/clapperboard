@@ -1,0 +1,117 @@
+{
+  "schema": "ls5-new-work-story/1",
+  "title": "多煮一碗",
+  "mode": "custom_story",
+  "source": {
+    "kind": "dev-cli-generated",
+    "generator": "Clapperboard dev-time creative session",
+    "generated_at": "2026-11-29T23:29:47+08:00",
+    "authorization": "user allowed one development-time authorized CLI (claude/codex/agy family) to author a single new original story as acceptance input",
+    "model_source_audit": "<internal-docs>/internal model-source audit section 3(i): dev-time creative generation available, production autonomy BLOCKED",
+    "note": "dev-time creative input only; all media production after this point runs the formal production pipeline and installed plugins"
+  },
+  "characters": {
+    "C01": {
+      "name": "角色一",
+      "role": "night noodle-stall helper",
+      "gender": "female"
+    },
+    "C02": {
+      "name": "外送員",
+      "role": "delivery rider",
+      "gender": "male"
+    }
+  },
+  "settings": {
+    "place": "騎樓下的麵攤，收攤前十幾分鐘",
+    "time": "雨夜十一點半",
+    "weather": "連夜大雨，騎樓邊緣滴水"
+  },
+  "conflict": "角色一在收攤前多煮的那一碗，變成雨夜裡外送員的晚餐。",
+  "style": {
+    "id": "rainy-stall-warm",
+    "title": "雨夜麵攤暖光",
+    "palette": "低飽和木色，暖琥珀燈光，濕冷藍夜",
+    "framing": "35mm 中景交代騎樓雨幕與麵攤距離",
+    "light_direction": "騎樓暖黃燈泡主光，雨面冷藍補光",
+    "lens_mm": [
+      35,
+      50
+    ],
+    "moves": [
+      "locked",
+      "slow-push"
+    ],
+    "light_kelvin": [
+      3800,
+      4800
+    ],
+    "cut_ms": [
+      2300,
+      8000
+    ],
+    "edit": "動作完成後切鏡，保留雨聲",
+    "performance": "自然音量，收攤的疲憊與體貼都在小動作裡",
+    "sound": "雨聲、湯鍋餘沸、機車怠速"
+  },
+  "shots": [
+    {
+      "shot": 1,
+      "beat": "角色一把最後一碗收進鍋邊，看見雨裡的外送員盯著停單的手機",
+      "purpose": "先讓角色一多煮的那一碗被看見",
+      "blocking": "角色一擦手、掀鍋蓋、又蓋回去",
+      "framing": "35mm 中景，騎樓雨幕與麵攤蒸氣",
+      "lighting": "騎樓暖黃燈泡主光",
+      "kelvin": 4300,
+      "move": "locked",
+      "lens_mm": 35,
+      "entry": "收攤鈴響，角色一停半秒",
+      "exit": "角色一把碗放到檯邊",
+      "cut_reason": "外送員抬眼，切到推碗的動作"
+    },
+    {
+      "shot": 2,
+      "beat": "角色一把多煮的那一碗推過檯面，外送員吃完留下紙條",
+      "purpose": "角色一的小決定成了整個故事的原因",
+      "blocking": "角色一推碗，自己不坐下，回身繼續收攤",
+      "framing": "50mm 近景，湯麵蒸氣擋住半張臉",
+      "lighting": "湯麵反光補臉，騎樓燈在背後",
+      "kelvin": 4500,
+      "move": "slow-push",
+      "lens_mm": 50,
+      "entry": "承接第一鏡推碗的動作",
+      "exit": "紙條壓在碗下，角色一沒回頭",
+      "cut_reason": "紙條被風吹起一角，收"
+    }
+  ],
+  "dialogue": [
+    {
+      "shot": 1,
+      "speaker": "C01",
+      "text": "雨這麼大，先進來躲一下。",
+      "text_en": "Rain's heavy. Come in for a bit.",
+      "text_zh_compact": "雨這麼大，先進來"
+    },
+    {
+      "shot": 1,
+      "speaker": "C02",
+      "text": "我這單還沒跑完，只是等雨小。",
+      "text_en": "I'm still on a delivery. Just waiting out the rain.",
+      "text_zh_compact": "我在等雨小一點"
+    },
+    {
+      "shot": 2,
+      "speaker": "C01",
+      "text": "這碗是多煮的，丟掉也可惜。",
+      "text_en": "I cooked an extra bowl. A shame to waste it.",
+      "text_zh_compact": "這碗是多煮的"
+    },
+    {
+      "shot": 2,
+      "speaker": "C02",
+      "text": "……下次換我請。",
+      "text_en": "...Next time it's on me.",
+      "text_zh_compact": "下次換我請"
+    }
+  ]
+}

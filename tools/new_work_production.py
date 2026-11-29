@@ -42,6 +42,22 @@ Usage:
     python tools/new_work_production.py story --run-dir R --generate-provider gemini ^
         --premise "雨夜收攤" [--provider-db <data-dir>/receipts.sqlite3]
     python tools/new_work_production.py run --run-dir R [--plugins-from <data-dir>/plugins]
+
+Series continuity (tools/series_state.py; deterministic, no model call):
+    python tools/new_work_production.py story --run-dir R --spec story.json --series S ^
+        [--state-root ROOT] [--reuse-from WORK] [--allow-similar]
+    python tools/new_work_production.py run --run-dir R --series S --reuse-from WORK
+
+With --series the story command runs the pre-generation gate before anything is staged and
+the run command repeats it before the formal job exists: anti-formula (title repeat, n-gram
+similarity to a recorded work, same structural signature as the previous work) and series
+continuity (cast/roles, unknown character, missing lead, disappearing prop, series rules).
+Warnings are recorded in the receipt and the series state; errors and anti-formula blocks
+raise before a job is created, and --allow-similar records an explicit override.  --reuse-from
+merges the prior accepted director-card style profile and voice settings into the new story
+one field at a time (the story may override individual fields).  The series state root is
+caller supplied (default <series-state-dir>) and the formal data root <data-dir> is
+never written.
 """
 from __future__ import annotations
 
@@ -61,7 +77,7 @@ import uuid
 import wave
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -76,6 +92,7 @@ from production import (  # noqa: E402  (path bootstrap above)
     plugin_registry,
     review_video_qc,
 )
+from tools import series_state  # noqa: E402  (path bootstrap above)
 
 STORY_SCHEMA = "ls5-new-work-story/1"
 RECEIPT_SCHEMA = "ls5-new-work-production/1"
@@ -130,6 +147,7 @@ PROVIDER_REASON_HELP = {
 }
 PRODUCTION_VERDICT_SCHEMA = "ls5-delivery-verdict/1"
 DIALOGUE_WINDOW_SCHEMA = "ls5-dialogue-window/1"
+SERIES_CHECK_RELATIVE = "inputs/series_check.json"
 # Shot rhythm: a planning estimate for spoken Mandarin dialogue (5-6 chars/s) plus
 # one holdable moment per physical action beat. The estimate is a creative target;
 # the measured voice window is always the floor.
@@ -299,6 +317,42 @@ def _require_provider_source(source: dict[str, Any]) -> None:
         raise invalid("attempts must be a non-negative integer when present")
 
 
+def _validate_story_series_fields(spec: dict[str, Any]) -> None:
+    """Optional series-continuity fields: declared props, voice settings, intentional cast."""
+    props = spec.get("props")
+    if props is not None:
+        _require(isinstance(props, list), "story props must be a list")
+        for index, item in enumerate(props):
+            name = item if isinstance(item, str) else (
+                item.get("name") if isinstance(item, dict) else None)
+            _require(isinstance(name, str) and bool(name.strip()),
+                     f"story prop {index} needs a name")
+    voice = spec.get("voice")
+    if voice is not None:
+        _require(isinstance(voice, dict), "story voice must be an object")
+        unknown = set(voice) - {"device", "timesteps"}
+        _require(not unknown, f"story voice has unsupported keys: {sorted(unknown)}")
+        if "device" in voice:
+            _require(voice["device"] in ("cuda", "cpu"),
+                     "story voice device must be cuda or cpu")
+        if "timesteps" in voice:
+            _require(isinstance(voice["timesteps"], int)
+                     and not isinstance(voice["timesteps"], bool)
+                     and 1 <= voice["timesteps"] <= 50,
+                     "story voice timesteps must be an integer 1..50")
+    series_block = spec.get("series")
+    if series_block is not None:
+        _require(isinstance(series_block, dict), "story series block must be an object")
+        unknown = set(series_block) - {"intentional_new_characters"}
+        _require(not unknown,
+                 f"story series block has unsupported keys: {sorted(unknown)}")
+        names = series_block.get("intentional_new_characters")
+        if names is not None:
+            _require(isinstance(names, list)
+                     and all(isinstance(name, str) and name.strip() for name in names),
+                     "story series.intentional_new_characters must be character names")
+
+
 def validate_story_spec(raw: Any) -> dict[str, Any]:
     """Validate one story spec dict; fail closed on anything the pipeline cannot use."""
     _require(isinstance(raw, dict), "story spec must be a JSON object")
@@ -320,6 +374,7 @@ def validate_story_spec(raw: Any) -> dict[str, Any]:
              "story characters are required")
     _require(isinstance(spec.get("settings"), dict) and bool(spec["settings"]),
              "story settings are required")
+    _validate_story_series_fields(spec)
     spec["dialogue"] = _story_lines(spec)
     for index, shot in enumerate(spec["shots"], start=1):
         _require(bool(str(shot.get("beat") or shot.get("purpose") or "").strip()),
@@ -520,6 +575,117 @@ def stage_story(run_dir: Path, *, spec_path: Path | None = None,
         "shots": len(spec["shots"]),
         "dialogue_lines": len(spec["dialogue"]),
         "source": spec["source"],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Series continuity + reuse pre-generation gate (tools/series_state.py)
+# ---------------------------------------------------------------------------
+
+def series_preflight(spec: dict[str, Any], *, series: str | None,
+                     state_root: Path | None = None,
+                     reuse_from: str | None = None,
+                     allow_similar: bool = False,
+                     similarity_threshold: float | None = None,
+                     intentional_new_characters: Sequence[str] = ()
+                     ) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Apply reuse to a validated story, then run the anti-formula/continuity gate.
+
+    The returned spec is the story the caller must stage.  A blocked story raises before
+    any story/director card exists, so no job or media generation can start.
+    """
+    if not series:
+        if reuse_from or allow_similar:
+            raise NewWorkError("SERIES_REQUIRED",
+                               "--reuse-from and --allow-similar need --series")
+        return spec, None
+    state = series_state.SeriesState(state_root, series)
+    reuse = None
+    if reuse_from:
+        prior = state.work(reuse_from)
+        if prior is None:
+            raise NewWorkError(
+                "SERIES_REUSE_MISSING",
+                f"series {series!r} has no accepted work {reuse_from!r} to reuse",
+                details={"series": series, "work": reuse_from,
+                         "works": [work["work_id"] for work in state.works]})
+        spec, reuse = series_state.apply_reuse(spec, prior)
+    story_series = spec.get("series") if isinstance(spec.get("series"), dict) else {}
+    intentional = list(intentional_new_characters)
+    intentional.extend(story_series.get("intentional_new_characters") or [])
+    check = series_state.check_story(
+        state, spec, allow_similar=allow_similar,
+        similarity_threshold=similarity_threshold,
+        intentional_new_characters=intentional)
+    if reuse is not None:
+        check["reuse"] = reuse
+        check["reuse_source"] = reuse.get("source_work_id")
+        check["reuse_style_sha256"] = reuse.get("source_style_sha256")
+        check["reuse_story_sha256"] = reuse.get("source_story_sha256")
+    if not check["ok"]:
+        anti = [issue for issue in check["errors"] if issue.get("kind") == "anti_formula"]
+        raise NewWorkError(
+            "SERIES_SIMILAR" if anti else "SERIES_CONTINUITY",
+            "; ".join(str(issue.get("message")) for issue in check["errors"]),
+            details={"series_check": check})
+    return spec, check
+
+
+def series_receipt_block(check: dict[str, Any],
+                         recorded: dict[str, Any] | None) -> dict[str, Any]:
+    """Receipt block: anti-formula, continuity, reuse provenance and state record result."""
+    block = dict(check)
+    block["record"] = recorded
+    reuse = block.get("reuse") or {}
+    if reuse:
+        block["reuse_source"] = reuse.get("source_work_id")
+        block["reuse_style_sha256"] = reuse.get("source_style_sha256")
+        block["reuse_story_sha256"] = reuse.get("source_story_sha256")
+    return block
+
+
+def record_series_work(check: dict[str, Any], spec: dict[str, Any], scope: RunScope,
+                       receipt: dict[str, Any], plan: dict[str, Any],
+                       plan_file: Path) -> dict[str, Any]:
+    """Record an accepted run in the series state; failure is reported, not fatal."""
+    try:
+        state = series_state.SeriesState(check["state_root"], check["series"])
+        record = series_state.build_work_record(
+            check["series"], spec, run_dir=scope.root, work_id=scope.root.name,
+            date=series_state.local_date(receipt.get("generated_at")),
+            story_sha256=_sha256_file(scope.path("inputs", "story_spec.json")),
+            director_plan=plan, director_plan_sha256=_sha256_file(plan_file),
+            receipt=receipt, admission=check)
+        state.record(record)
+        return {"work_id": record["work_id"], "date": record["date"],
+                "state_path": str(state.path),
+                "state_sha256": series_state.sha256_file(state.path)}
+    except (OSError, ValueError, series_state.SeriesStateError) as exc:
+        return {"error": f"{type(exc).__name__}: {exc}"}
+
+
+def _effective_voice(spec: dict[str, Any], check: dict[str, Any] | None,
+                     voice_device: str | None,
+                     voice_timesteps: int | None) -> dict[str, Any]:
+    """CLI explicit > story override > reused prior voice > tool default."""
+    reuse = ((check or {}).get("reuse") or {}).get("voice") or {}
+    story_voice = spec.get("voice") if isinstance(spec.get("voice"), dict) else {}
+    if voice_device is not None or voice_timesteps is not None:
+        source = "cli"
+    elif reuse.get("source") == "story":
+        source = "story"
+    elif reuse:
+        source = "reuse"
+    elif story_voice:
+        source = "story"
+    else:
+        source = "default"
+    return {
+        "device": str(voice_device or story_voice.get("device")
+                      or reuse.get("settings", {}).get("device") or "cuda"),
+        "timesteps": int(voice_timesteps or story_voice.get("timesteps")
+                         or reuse.get("settings", {}).get("timesteps") or 10),
+        "source": source,
     }
 
 
@@ -856,6 +1022,7 @@ def voice_audio_prep_executor(recorder: StageRecorder, *, device: str = "cuda",
             "plugin": plugin_id,
             "plugin_version": plugin_registry.installed_versions(data_dir).get(plugin_id),
             "device": device,
+            "timesteps": int(timesteps),
             "lines": lines,
             "window": {
                 "schema": DIALOGUE_WINDOW_SCHEMA,
@@ -871,6 +1038,7 @@ def voice_audio_prep_executor(recorder: StageRecorder, *, device: str = "cuda",
             "executor": "production.auto_producer._default_audio_prep",
             "voice_plugin": plugin_id,
             "voice_plugin_version": plugin_registry.installed_versions(data_dir).get(plugin_id),
+            "voice_timesteps": int(timesteps),
             "lines": len(lines),
             "timeline_total_frames": result.get("total_frames"),
             "elapsed_s": round(time.monotonic() - started, 3),
@@ -908,7 +1076,7 @@ def engine_evidence() -> dict[str, Any]:
                    "version": _first_line([str(ffmpeg), "-version"]) if ffmpeg.is_file() else None},
         "ffprobe": {"path": str(ffprobe), "exists": ffprobe.is_file()},
         "vox_runtime": {"python": r"<tools-dir>/vox-native-tts/python.exe",
-                        "model": r"<models-dir>/VoxCPM2"},
+                        "model": r"D:\models\VoxCPM2"},
     }
 
 
@@ -1606,24 +1774,48 @@ def creative_source_evidence(spec: dict[str, Any], spec_file: Path,
 
 
 def run_pipeline(run_dir: Path, *, story_spec_path: Path | None = None,
-                 job_id: str | None = None, voice_device: str = "cuda",
-                 voice_timesteps: int = 10, title: str | None = None) -> dict[str, Any]:
+                 job_id: str | None = None, voice_device: str | None = None,
+                 voice_timesteps: int | None = None, title: str | None = None,
+                 series: str | None = None, state_root: Path | None = None,
+                 reuse_from: str | None = None, allow_similar: bool = False,
+                 similarity_threshold: float | None = None,
+                 intentional_new_characters: Sequence[str] = ()) -> dict[str, Any]:
     """Run one new-work job through the formal stage machine inside run_dir.
 
     run_dir is both the formal data dir and the acceptance output dir; every write is
     confined there. Returns the acceptance receipt dict (also written to receipt.json).
+    With series, the pre-generation gate runs before any job exists, the staged story is
+    the reuse-merged spec, and an accepted delivery is recorded in the series state.
     """
     scope = RunScope(run_dir)
     scope.ensure_dir("inputs")
     scope.ensure_dir("evidence")
+    series_check: dict[str, Any] | None = None
+    series_options = {
+        "series": series, "state_root": state_root, "reuse_from": reuse_from,
+        "allow_similar": allow_similar,
+        "similarity_threshold": similarity_threshold,
+        "intentional_new_characters": intentional_new_characters,
+    }
     if story_spec_path is not None:
-        stage_story(run_dir, spec_path=Path(story_spec_path))
+        spec = load_story_file(Path(story_spec_path))
+        spec, series_check = series_preflight(spec, **series_options)
+        stage_story(run_dir, spec=spec)
     spec_file = scope.path("inputs/story_spec.json")
     plan_file = scope.path("inputs/director_plan.json")
     if not spec_file.is_file() or not plan_file.is_file():
         raise NewWorkError("STORY_MISSING",
                            f"run dir has no staged story/plan: {spec_file} / {plan_file}")
     spec = load_story_file(spec_file)
+    if series_check is None and (series or reuse_from or allow_similar):
+        staged_spec, series_check = series_preflight(spec, **series_options)
+        if staged_spec != spec:
+            stage_story(run_dir, spec=staged_spec)
+        spec = staged_spec
+    if series_check is not None:
+        scope.write_json(SERIES_CHECK_RELATIVE, series_check)
+    plan = json.loads(plan_file.read_text(encoding="utf-8"))
+    voice = _effective_voice(spec, series_check, voice_device, voice_timesteps)
 
     bootstrap_marker = scope.path("plugins-bootstrap.json")
     if bootstrap_marker.is_file():
@@ -1647,8 +1839,8 @@ def run_pipeline(run_dir: Path, *, story_spec_path: Path | None = None,
     shutil.copy2(plan_file, workspace / "inputs" / "director_plan.json")
 
     executors = {
-        "AUDIO_PREP": voice_audio_prep_executor(recorder, device=voice_device,
-                                                timesteps=voice_timesteps),
+        "AUDIO_PREP": voice_audio_prep_executor(recorder, device=voice["device"],
+                                                timesteps=voice["timesteps"]),
         "KEYFRAMES": plugin_stage_executor("KEYFRAMES", recorder),
         "CLIPS": plugin_stage_executor("CLIPS", recorder),
     }
@@ -1684,6 +1876,9 @@ def run_pipeline(run_dir: Path, *, story_spec_path: Path | None = None,
             "core_engine_fallback": "disabled for KEYFRAMES/CLIPS (fail closed)",
             "data_dir": "run dir only; D:\\LS5\\data is read-only at source",
             "written_root": str(scope.root),
+            "series_state": (
+                "run dir + caller series state root; the formal data root is never written"
+                if series_check is not None else None),
         },
         "git": _git_evidence(),
         "engines": engine_evidence(),
@@ -1732,6 +1927,13 @@ def run_pipeline(run_dir: Path, *, story_spec_path: Path | None = None,
         and (master.get("delivery_verdict") or {}).get("schema") == PRODUCTION_VERDICT_SCHEMA
         and (master.get("delivery_verdict") or {}).get("ok") is True
         and receipt.get("formal_completed_verification") == "PASS")
+    if series_check is not None:
+        recorded = None
+        if receipt["ok"]:
+            recorded = record_series_work(series_check, spec, scope, receipt, plan,
+                                          plan_file)
+        receipt["series"] = series_receipt_block(series_check, recorded)
+        receipt["series"]["voice"] = voice
     receipt_path = scope.write_json("receipt.json", receipt)
     return {"receipt": receipt, "receipt_path": str(receipt_path), "job": job}
 
@@ -2144,6 +2346,32 @@ def _print(payload: Any) -> None:
     print(json.dumps(payload, ensure_ascii=False, indent=2))
 
 
+def _add_series_arguments(parser: argparse.ArgumentParser) -> None:
+    """Series continuity + reuse options shared by the story and run commands."""
+    parser.add_argument("--series", default=None,
+                        help="series id: run the pre-generation anti-formula/continuity gate")
+    parser.add_argument("--state-root", type=Path, default=None,
+                        help=f"series state root (default {series_state.DEFAULT_STATE_ROOT}); "
+                             "never the formal data root")
+    parser.add_argument("--reuse-from", default=None, metavar="WORK_ID",
+                        help="reuse the accepted style profile + voice of this prior work")
+    parser.add_argument("--allow-similar", action="store_true",
+                        help="record an explicit override instead of blocking anti-formula")
+    parser.add_argument("--similarity-threshold", type=float, default=None,
+                        help="dialogue+action n-gram similarity threshold (0..1; default "
+                             "from the series state)")
+    parser.add_argument("--allow-new-character", action="append", default=[],
+                        metavar="NAME",
+                        help="accept this new series character intentionally (repeatable)")
+
+
+def _series_cli_options(args: argparse.Namespace) -> dict[str, Any]:
+    return {"state_root": args.state_root, "reuse_from": args.reuse_from,
+            "allow_similar": args.allow_similar,
+            "similarity_threshold": args.similarity_threshold,
+            "intentional_new_characters": args.allow_new_character}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -2169,6 +2397,7 @@ def main(argv: list[str] | None = None) -> int:
     story.add_argument("--plugins-from", type=Path, default=None,
                        help="installed plugin registry copied read-only into the run dir")
     story.add_argument("--shots", type=int, default=2)
+    _add_series_arguments(story)
 
     run = sub.add_parser("run", help="run the formal pipeline for a staged story")
     run.add_argument("--run-dir", required=True, type=Path)
@@ -2177,19 +2406,23 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--plugins-from", type=Path, default=None,
                      help="installed plugin registry copied read-only into the run dir")
     run.add_argument("--job-id", default=None)
-    run.add_argument("--voice-device", default="cuda", choices=("cuda", "cpu"))
-    run.add_argument("--voice-timesteps", type=int, default=10)
+    run.add_argument("--voice-device", default=None, choices=("cuda", "cpu"))
+    run.add_argument("--voice-timesteps", type=int, default=None)
     run.add_argument("--title", default=None)
+    _add_series_arguments(run)
 
     args = parser.parse_args(argv)
     try:
         if args.command == "story":
+            series_options = {"series": args.series, **_series_cli_options(args)}
+            check: dict[str, Any] | None = None
             if args.generate_provider:
                 if args.plugins_from is not None:
                     bootstrap_plugins(args.run_dir, args.plugins_from)
                 spec = generate_story_via_provider(
                     args.generate_provider, args.run_dir,
                     provider_db=args.provider_db, brief=args.premise, shots=args.shots)
+                spec, check = series_preflight(spec, **series_options)
                 payload = stage_story(args.run_dir, spec=spec)
                 payload["creative_source"] = spec["source"]
             elif args.generate:
@@ -2197,12 +2430,18 @@ def main(argv: list[str] | None = None) -> int:
                     bootstrap_plugins(args.run_dir, args.plugins_from)
                 spec = generate_story_via_plugin(args.run_dir, cli=args.cli,
                                                  shots=args.shots)
+                spec, check = series_preflight(spec, **series_options)
                 payload = stage_story(args.run_dir, spec=spec)
             else:
                 if args.spec is None:
                     raise NewWorkError("STORY_MISSING",
                                        "story needs --spec, --generate or --generate-provider")
-                payload = stage_story(args.run_dir, spec_path=args.spec)
+                spec = load_story_file(args.spec)
+                spec, check = series_preflight(spec, **series_options)
+                payload = stage_story(args.run_dir, spec=spec)
+            if check is not None:
+                RunScope(args.run_dir).write_json(SERIES_CHECK_RELATIVE, check)
+                payload["series"] = check
             _print({"ok": True, **payload})
             return 0
         if args.command == "run":
@@ -2210,9 +2449,20 @@ def main(argv: list[str] | None = None) -> int:
                 bootstrap_plugins(args.run_dir, args.plugins_from)
             result = run_pipeline(args.run_dir, story_spec_path=args.story,
                                   job_id=args.job_id, voice_device=args.voice_device,
-                                  voice_timesteps=args.voice_timesteps, title=args.title)
+                                  voice_timesteps=args.voice_timesteps, title=args.title,
+                                  **{"series": args.series, **_series_cli_options(args)})
             receipt = result["receipt"]
             master = receipt.get("master") or {}
+            series_summary = None
+            if receipt.get("series"):
+                block = receipt["series"]
+                series_summary = {
+                    "series": block.get("series"), "ok": block.get("ok"),
+                    "warnings": len(block.get("warnings") or []),
+                    "override": block.get("override") is not None,
+                    "reuse_from": block.get("reuse_source"),
+                    "recorded": (block.get("record") or {}).get("work_id"),
+                }
             _print({
                 "ok": receipt["ok"],
                 "receipt": result["receipt_path"],
@@ -2230,6 +2480,7 @@ def main(argv: list[str] | None = None) -> int:
                                 ((receipt.get("quality") or {}).get("creative_ab") or {}).items()},
                 "four_track": {name: row.get("status") for name, row in
                                (receipt.get("four_track") or {}).items() if name != "schema"},
+                "series": series_summary,
                 "blocked": receipt.get("blocked"),
             })
             return 0 if receipt["ok"] else 1

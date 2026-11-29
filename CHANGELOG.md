@@ -2,6 +2,15 @@
 
 本檔記錄公開發行與公開原始碼的變更。發行包的建置證據另見 RELEASE-EVIDENCE.md 與 GitHub Release notes。
 
+## 2.1.2 後續原始碼更新 — series continuity/reuse（source-only；來源 commit 6817cac）
+
+發行二進位不變（仍為 2.1.2-release-20261201i）。本節記錄 host HEAD 6817cac（dd47ae6 + 6817cac）的 source-only 更新：
+
+- tools/series_state.py：deterministic 系列狀態、anti-formula（3-gram／title／structure）檢查、cast/props continuity 警告、前作 style/voice 重用；讓每一部作品成為下一部的基礎。
+- tools/new_work_production.py 接線：--series/--state-root/--reuse-from/--allow-similar/--similarity-threshold/--allow-new-character。
+- 已驗證：重複故事 exit 2（title_repeat + similarity 1.0 + structure）、不同故事通過（similarity 0.0197）、結構重複被擋、--allow-similar override 有記錄、前作 style sha b5594c83 與 staged director_plan/creative_binding 相符；39 個 focused tests 通過。
+- 未改 app payload、未建立排程、未發布；證據 development/SERIES-CONTINUITY-EVIDENCE.md。
+
 ## 2.1.2 後續原始碼更新 — creative-provider integration（source-only；來源 commit d8f9aa5）
 
 發行二進位不變（仍為 2.1.2-release-20261201i）。本節記錄 host HEAD d8f9aa5（faf4b05 + d8f9aa5）的 source-only 更新：

@@ -10,13 +10,13 @@ for the build receipt of the distributed package.
 | Item | Value |
 |---|---|
 | Product | Clapperboard (拍板) 2.1.2 (binary release unchanged; public source at 33613d3) |
-| Public source commit | d8f9aa5 (host integrated tree, source-only refresh) |
+| Public source commit | 6817cac (host integrated tree, source-only refresh) |
 | Release binary source | d5ad780 (2.1.2-release-20261201i; no new binary for this refresh) |
 | Source tree construction | release-mode application payload of the 2.1.2 build line exported from the integrated tree at the commit above, plus the public tests, tools and documentation subset |
 | Application payload | 213 files: 209 selected source files plus the 4 bundled npr.illustration 1.2.0 plugin files; private production pipelines, story canon, media, model weights and internal records are excluded |
-| Public tree files (this evidence file excluded) | 390 |
-| Public tree bytes (this evidence file excluded) | 6198706 |
-| Application tree SHA-256 (all files except this evidence file) | bd59b2504de2ad9b9d6541159560a3427155a0a15327536004feda5c66c07838 |
+| Public tree files (this evidence file excluded) | 395 |
+| Public tree bytes (this evidence file excluded) | 6281626 |
+| Application tree SHA-256 (all files except this evidence file) | 074140850eff1a0691d0d97fdf481f6f96067f689d872a7d45adc1fa2c02889d |
 
 ## 2. License material
 
@@ -33,10 +33,10 @@ for the build receipt of the distributed package.
 
 | Item | Value |
 |---|---|
-| Files scanned | 391 of 391 (every file is read; text files are content-scanned, the path/suffix/name whitelist covers the rest) |
+| Files scanned | 396 of 396 (every file is read; text files are content-scanned, the path/suffix/name whitelist covers the rest) |
 | Verdict | passed |
 | Hits | 0 |
-| Allowlisted | 37 (historical MIT notice, product revocation-policy constants, private-key detector literal, synthetic test fixtures, generic OS example paths and the published scanner rule definitions; each entry has a written reason) |
+| Allowlisted | 38 (historical MIT notice, product revocation-policy constants, private-key detector literal, synthetic test fixtures, generic OS example paths and the published scanner rule definitions; each entry has a written reason) |
 | Rules | shape-based rules: absolute drive/user-home paths, workspace references, machine username, internal worktree names, key/token shapes, internal work-order and agent labels, private story/character/channel identifiers. The private identifier lists used by the internal build are not reproduced in this public tree. |
 | Per-file hashes | release-tree-manifest.sha256 next to this tree (local preparation evidence, not committed) |
 
@@ -44,7 +44,7 @@ for the build receipt of the distributed package.
 
 | Check | Result |
 |---|---|
-| Markdown relative links | 116 checked, 0 broken, 0 insecure |
+| Markdown relative links | 118 checked, 0 broken, 0 insecure |
 | UI catalogs | 10 locales x 1475 keys, status complete, placeholder parity, private-identifier removal: all pass (tools/i18n/check.py) |
 | Catalog drift | tools/i18n/extract.py --check passes against the patched sources |
 | Development archive | tools/check_development_archive.py returns 0: 12 entries, 164 evidence references, 68 relative links; commit dates degrade to recorded-provenance warnings by design in an exported repository |
@@ -82,6 +82,11 @@ Privacy note: candidates e (private channel label), f (F09/F10 defect) and g (I0
 
 - tools/new_work_production.py --generate-provider openai|gemini reuses the existing Studio provider settings/WritingAssistance; tools/daily_production.py is a prepared daily runner (no schedule created/enabled).
 - Dry-run status is honestly CREATIVE_BLOCKED: provider max_cost=0 and the stored OpenAI key is invalid (HTTP 401); no cost, no schedule. Unlock: valid authorized OpenAI/Gemini key plus max_cost above the single-run estimate. Evidence: development/CREATIVE-PROVIDER-EVIDENCE.md. CREATIVE=prepared/blocked, AUTONOMY=prepared.
+
+## 5d. Series continuity/reuse (source-only, 6817cac)
+
+- tools/series_state.py: deterministic series state with anti-formula 3-gram/title/structure gates, continuity cast/props warnings and prior style/voice reuse, so each work becomes the basis of the next. new_work_production.py wires --series/--state-root/--reuse-from/--allow-similar/--similarity-threshold/--allow-new-character.
+- Verified: duplicate story exits 2 (title_repeat + similarity 1.0 + structure); distinct story passes (similarity 0.0197); structural repeat blocked; --allow-similar override recorded; reuse prior style sha b5594c83 matches staged director_plan/creative_binding; 39 focused tests passed. Evidence: development/SERIES-CONTINUITY-EVIDENCE.md. No app payload/schedule/release changes.
 
 ## 6. Validation scope and verified state
 

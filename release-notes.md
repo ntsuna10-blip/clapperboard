@@ -13,6 +13,15 @@
 
 IMPORTANT: earlier candidates must NOT be published. Candidate e (2.1.0-release-20261201e) contained the private channel label; candidate f (…-f) had the release-blocking F09/F10 empty-first-episode defect; candidate g (…-g) had the release-blocking I05 uninstall→immediate-reinstall defect; candidate h (2.1.1-release-20261201h) is **superseded by this release for the locked-file uninstall edge case**. Candidate i is the only publishable build.
 
+## Source-only update after the 2.1.2 release (series continuity/reuse, 6817cac)
+
+The binary release is unchanged: the current release asset remains 2.1.2-release-20261201i (built from d5ad780). This public source tree was refreshed to host HEAD 6817cac (code dd47ae6 + docs 6817cac).
+
+- tools/series_state.py adds deterministic series state: anti-formula gates on 3-gram similarity, title repetition and structural repetition; continuity warnings for cast/props; reuse of the prior work's style profile and voice. The intent is that each work becomes the basis of the next.
+- tools/new_work_production.py wiring: --series/--state-root/--reuse-from/--allow-similar/--similarity-threshold/--allow-new-character.
+- Verified in the evidence report: duplicate story exits 2 (title_repeat + similarity 1.0 + structure), a distinct story passes (similarity 0.0197), structural repeat is blocked, --allow-similar override is recorded, and reuse of the prior style sha b5594c83 matches the staged director_plan/creative_binding; 39 focused tests passed.
+- No app payload, schedule, or release change. Evidence: development/SERIES-CONTINUITY-EVIDENCE.md.
+
 ## Source-only update after the 2.1.2 release (creative-provider integration, d8f9aa5)
 
 The binary release is unchanged: the current release asset remains 2.1.2-release-20261201i (ZIP bytes/sha above, built from d5ad780). This public source tree was refreshed to host HEAD d8f9aa5 (commits faf4b05 + d8f9aa5).

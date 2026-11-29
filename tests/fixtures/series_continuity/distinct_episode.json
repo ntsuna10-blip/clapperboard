@@ -1,0 +1,77 @@
+{
+  "schema": "ls5-new-work-story/1",
+  "title": "多找的十塊錢",
+  "mode": "custom_story",
+  "source": {
+    "kind": "dev-cli-generated",
+    "generator": "series-continuity fixture (deterministic test input)"
+  },
+  "characters": {
+    "C01": {
+      "name": "角色一",
+      "role": "night noodle-stall helper",
+      "gender": "female"
+    },
+    "C02": {
+      "name": "外送員",
+      "role": "delivery rider",
+      "gender": "male"
+    }
+  },
+  "settings": {
+    "place": "麵攤前的騎樓，晴天午後",
+    "time": "午後兩點",
+    "weather": "晴天，騎樓外陽光很亮"
+  },
+  "conflict": "角色一發現自己多找了十塊錢，追出去還給外送員。",
+  "shots": [
+    {
+      "shot": 1,
+      "beat": "角色一把零錢數了第二遍，發現多找了十塊",
+      "purpose": "讓那個多出來的十塊被看見",
+      "blocking": "角色一放下勺子、翻開錢盒、追出騎樓",
+      "entry": "外送員的機車剛發動",
+      "exit": "角色一舉著十塊錢站在陽光裡",
+      "cut_reason": "機車後照鏡閃了一下，切"
+    },
+    {
+      "shot": 2,
+      "beat": "角色一把十塊錢放回外送員手心裡，兩個人都笑了",
+      "purpose": "一個小失誤變成彼此的信任",
+      "blocking": "角色一追上機車、把錢按進對方手裡、退回攤位",
+      "entry": "承接追出去的動作",
+      "exit": "外送員點頭，角色一回攤位繼續收錢",
+      "cut_reason": "陽光把兩個人的影子拉長，收"
+    }
+  ],
+  "dialogue": [
+    {
+      "shot": 1,
+      "speaker": "C01",
+      "text": "你多給了十塊。",
+      "text_en": "You gave ten extra.",
+      "text_zh_compact": "你多給了十塊"
+    },
+    {
+      "shot": 1,
+      "speaker": "C02",
+      "text": "真的嗎？我沒注意。",
+      "text_en": "Really? I didn't notice.",
+      "text_zh_compact": "真的嗎我沒注意"
+    },
+    {
+      "shot": 2,
+      "speaker": "C01",
+      "text": "這十塊是你的。",
+      "text_en": "This ten is yours.",
+      "text_zh_compact": "這十塊是你的"
+    },
+    {
+      "shot": 2,
+      "speaker": "C02",
+      "text": "謝謝，下次我請你喝飲料。",
+      "text_en": "Thanks. Drinks are on me next time.",
+      "text_zh_compact": "下次我請你喝飲料"
+    }
+  ]
+}
