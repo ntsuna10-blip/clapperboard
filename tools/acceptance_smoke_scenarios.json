@@ -1,0 +1,1573 @@
+{
+ "schema": "acceptance-100-scenarios/1",
+ "anti_slop_total": 80,
+ "anti_slop_source": "internal anti-slop checklist (not published)",
+ "environment_label": "dev-env (not clean Windows)",
+ "anti_slop_out_of_scope": {
+  "56": "需要大量收據/資源資料集才可驗分頁與虛擬化；隔離實例為空資料，交由後端/資料層驗證器。",
+  "63": "程式碼層重複實作/過度抽象需原始碼審查，不在黑箱 UI 範圍；交由後端驗證者。",
+  "65": "任務租約與 fencing token 屬後端併發機制；UI 只能觀察結果，交由後端驗證者。",
+  "66": "revision CAS/冪等/交易原子性屬資料層；黑箱 UI 無法直接驗，交由後端驗證者。",
+  "67": "DB 與實際 artifact/SHA 一致性需真實生成產物；本環境無 GPU 生成，交由後端驗證者。",
+  "68": "程序樹/GPU 資源釋放需真實生成與 GPU 觀察；dev-env 無 GPU job，交由後端驗證者。",
+  "71": "卡片/LoRA/模型/節點參數對生成能力的實際作用需真實生成；本輪只驗 UI 與參數送出。",
+  "72": "生成請求參數需真實生成端對帳；本輪只驗手動保存/任務建立參數落庫。",
+  "73": "產物 SHA/解碼/規格與收據一致需真實母帶；交由後端/媒體驗證者。",
+  "76": "交易失敗回滾與半成品清理屬資料層；交由後端驗證者。",
+  "77": "租約過期/舊 runner 覆寫屬後端併發；交由後端驗證者。"
+ },
+ "scenarios": [
+  {
+   "id": "A01",
+   "category": "install-first-launch",
+   "title": "首次啟動顯示首次設定歡迎頁且不阻擋主要介面",
+   "flow": "a_first_launch",
+   "action": "全新資料夾啟動 Studio，觀察首次設定歡迎頁、三個入口與背後首頁是否可用",
+   "expected": "歡迎頁出現、三個入口可點、主要導覽仍可用、伺服器狀態為全新 welcome",
+   "anti_slop_ids": [
+    3,
+    5,
+    14,
+    26,
+    30,
+    37,
+    49
+   ],
+   "params": {}
+  },
+  {
+   "id": "A02",
+   "category": "install-first-launch",
+   "title": "由歡迎頁按開始教學進入使用方式頁",
+   "flow": "a_start_tutorial",
+   "action": "按開始教學後檢查使用方式頁的三個模式選項與查看建議",
+   "expected": "進入選擇使用方式頁、三個模式選項與查看建議可用、伺服器記錄 started",
+   "anti_slop_ids": [
+    2,
+    14,
+    30
+   ],
+   "params": {}
+  },
+  {
+   "id": "A03",
+   "category": "install-first-launch",
+   "title": "以跳過直接設定路徑完成首次設定入口",
+   "flow": "a_skip_to_settings",
+   "action": "全新資料夾按跳過直接設定，檢查是否直達使用方式頁",
+   "expected": "跳過路徑到達使用方式頁、模式選項可用、非死路",
+   "anti_slop_ids": [
+    14,
+    15,
+    30
+   ],
+   "params": {}
+  },
+  {
+   "id": "A04",
+   "category": "install-first-launch",
+   "title": "先自己看看可略過首次設定且略過狀態持久",
+   "flow": "a_self_look_persist",
+   "action": "按先自己看看後重整頁面，檢查面板是否消失且教學入口仍在",
+   "expected": "面板關閉、首頁可用、重整後不再強制跳出、伺服器記錄 dismissed",
+   "anti_slop_ids": [
+    11,
+    14,
+    15,
+    30
+   ],
+   "params": {}
+  },
+  {
+   "id": "A05",
+   "category": "install-first-launch",
+   "title": "快速入門教學五步可完成並記錄完成狀態",
+   "flow": "a_tutorial_quick_complete",
+   "action": "開啟教學選快速入門，逐步按下一步至完成，檢查步數與完成狀態",
+   "expected": "五步可見進度、按完成後伺服器記錄 quick 完成",
+   "anti_slop_ids": [
+    2,
+    15,
+    34,
+    36
+   ],
+   "params": {}
+  },
+  {
+   "id": "A06",
+   "category": "install-first-launch",
+   "title": "標準深度教學前後步導覽與步數正確",
+   "flow": "a_tutorial_standard_depth",
+   "action": "開啟教學選標準，按下一步再按上一步，檢查步數標記",
+   "expected": "第 1／6 步起步、下一步至第 2 步、上一步回第 1 步",
+   "anti_slop_ids": [
+    2,
+    30,
+    34
+   ],
+   "params": {}
+  },
+  {
+   "id": "A07",
+   "category": "install-first-launch",
+   "title": "進階深度教學提供技術內容與六步流程",
+   "flow": "a_tutorial_advanced_depth",
+   "action": "開啟教學選進階，檢查步數與技術內容並前進一步",
+   "expected": "第 1／6 步、含技術選擇內容、可前進至第 2 步",
+   "anti_slop_ids": [
+    2,
+    36
+   ],
+   "params": {}
+  },
+  {
+   "id": "A08",
+   "category": "install-first-launch",
+   "title": "略過教學後略過狀態持久且不再強制教學",
+   "flow": "a_tutorial_skip_persist",
+   "action": "教學中按略過教學，重整後再開教學，檢查略過狀態與是否被強制導回第一步",
+   "expected": "伺服器記錄 skipped、重整後教學仍可開啟、不強制步驟",
+   "anti_slop_ids": [
+    11,
+    15,
+    30
+   ],
+   "params": {}
+  },
+  {
+   "id": "A09",
+   "category": "install-first-launch",
+   "title": "重新走一次首次設定可重設首次設定狀態",
+   "flow": "a_tutorial_restart_setup",
+   "action": "教學對話框按重新走一次首次設定，檢查歡迎頁是否重現",
+   "expected": "首次設定面板重現、回到歡迎使用拍板頁",
+   "anti_slop_ids": [
+    2,
+    15,
+    30
+   ],
+   "params": {}
+  },
+  {
+   "id": "A10",
+   "category": "install-first-launch",
+   "title": "確認首次設定後關閉面板且重載不再提示",
+   "flow": "a_onboarding_confirm_done",
+   "action": "選本機模式看建議並確認，關閉面板後重整，檢查狀態與是否再提示",
+   "expected": "設定已保存、面板可關閉、重載不再提示、伺服器記錄 done 與模式",
+   "anti_slop_ids": [
+    11,
+    13,
+    14,
+    51
+   ],
+   "params": {}
+  },
+  {
+   "id": "B01",
+   "category": "locales-settings",
+   "title": "介面語言切換為 English 並持久化",
+   "flow": "b_locale",
+   "action": "在介面語言選單切換為 English，檢查導覽字串、文件語言與伺服器紀錄，重整後再確認",
+   "expected": "導覽三個字串等於該語系字串、document.lang 相符、無未翻譯 key、重整後仍為該語系",
+   "anti_slop_ids": [
+    31,
+    38,
+    40,
+    41,
+    42,
+    58
+   ],
+   "params": {
+    "locale": "en",
+    "expected": {
+     "workspace": "Single-shot Studio",
+     "services": "Services and costs",
+     "plugins": "Plugins"
+    }
+   }
+  },
+  {
+   "id": "B02",
+   "category": "locales-settings",
+   "title": "介面語言切換為 简体中文 並持久化",
+   "flow": "b_locale",
+   "action": "在介面語言選單切換為 简体中文，檢查導覽字串、文件語言與伺服器紀錄，重整後再確認",
+   "expected": "導覽三個字串等於該語系字串、document.lang 相符、無未翻譯 key、重整後仍為該語系",
+   "anti_slop_ids": [
+    31,
+    38,
+    40,
+    41,
+    42,
+    58
+   ],
+   "params": {
+    "locale": "zh-Hans",
+    "expected": {
+     "workspace": "单镜工作室",
+     "services": "服务与费用",
+     "plugins": "插件"
+    }
+   }
+  },
+  {
+   "id": "B03",
+   "category": "locales-settings",
+   "title": "介面語言切換為 Português (Brasil) 並持久化",
+   "flow": "b_locale",
+   "action": "在介面語言選單切換為 Português (Brasil)，檢查導覽字串、文件語言與伺服器紀錄，重整後再確認",
+   "expected": "導覽三個字串等於該語系字串、document.lang 相符、無未翻譯 key、重整後仍為該語系",
+   "anti_slop_ids": [
+    31,
+    38,
+    40,
+    41,
+    42,
+    58
+   ],
+   "params": {
+    "locale": "pt-BR",
+    "expected": {
+     "workspace": "Estúdio plano único",
+     "services": "Serviços e custos",
+     "plugins": "Plugins"
+    }
+   }
+  },
+  {
+   "id": "B04",
+   "category": "locales-settings",
+   "title": "介面語言切換為 日本語 並持久化",
+   "flow": "b_locale",
+   "action": "在介面語言選單切換為 日本語，檢查導覽字串、文件語言與伺服器紀錄，重整後再確認",
+   "expected": "導覽三個字串等於該語系字串、document.lang 相符、無未翻譯 key、重整後仍為該語系",
+   "anti_slop_ids": [
+    31,
+    38,
+    40,
+    41,
+    42,
+    58
+   ],
+   "params": {
+    "locale": "ja",
+    "expected": {
+     "workspace": "単発カットスタジオ",
+     "services": "サービスと料金",
+     "plugins": "プラグイン"
+    }
+   }
+  },
+  {
+   "id": "B05",
+   "category": "locales-settings",
+   "title": "介面語言切換為 Bahasa Indonesia 並持久化",
+   "flow": "b_locale",
+   "action": "在介面語言選單切換為 Bahasa Indonesia，檢查導覽字串、文件語言與伺服器紀錄，重整後再確認",
+   "expected": "導覽三個字串等於該語系字串、document.lang 相符、無未翻譯 key、重整後仍為該語系",
+   "anti_slop_ids": [
+    31,
+    38,
+    40,
+    41,
+    42,
+    58
+   ],
+   "params": {
+    "locale": "id",
+    "expected": {
+     "workspace": "Studio bidikan tunggal",
+     "services": "Layanan dan biaya",
+     "plugins": "Plugin"
+    }
+   }
+  },
+  {
+   "id": "B06",
+   "category": "locales-settings",
+   "title": "介面語言切換為 Deutsch 並持久化",
+   "flow": "b_locale",
+   "action": "在介面語言選單切換為 Deutsch，檢查導覽字串、文件語言與伺服器紀錄，重整後再確認",
+   "expected": "導覽三個字串等於該語系字串、document.lang 相符、無未翻譯 key、重整後仍為該語系",
+   "anti_slop_ids": [
+    31,
+    38,
+    40,
+    41,
+    42,
+    58
+   ],
+   "params": {
+    "locale": "de",
+    "expected": {
+     "workspace": "Einzelaufnahme-Studio",
+     "services": "Dienste und Kosten",
+     "plugins": "Plugins"
+    }
+   }
+  },
+  {
+   "id": "B07",
+   "category": "locales-settings",
+   "title": "介面語言切換為 Русский 並持久化",
+   "flow": "b_locale",
+   "action": "在介面語言選單切換為 Русский，檢查導覽字串、文件語言與伺服器紀錄，重整後再確認",
+   "expected": "導覽三個字串等於該語系字串、document.lang 相符、無未翻譯 key、重整後仍為該語系",
+   "anti_slop_ids": [
+    31,
+    38,
+    40,
+    41,
+    42,
+    58
+   ],
+   "params": {
+    "locale": "ru",
+    "expected": {
+     "workspace": "Студия одиночного кадра",
+     "services": "Сервисы и расходы",
+     "plugins": "Плагины"
+    }
+   }
+  },
+  {
+   "id": "B08",
+   "category": "locales-settings",
+   "title": "介面語言切換為 Français 並持久化",
+   "flow": "b_locale",
+   "action": "在介面語言選單切換為 Français，檢查導覽字串、文件語言與伺服器紀錄，重整後再確認",
+   "expected": "導覽三個字串等於該語系字串、document.lang 相符、無未翻譯 key、重整後仍為該語系",
+   "anti_slop_ids": [
+    31,
+    38,
+    40,
+    41,
+    42,
+    58
+   ],
+   "params": {
+    "locale": "fr",
+    "expected": {
+     "workspace": "Studio plan unique",
+     "services": "Services et coûts",
+     "plugins": "Plugins"
+    }
+   }
+  },
+  {
+   "id": "B09",
+   "category": "locales-settings",
+   "title": "介面語言切換為 한국어 並持久化",
+   "flow": "b_locale",
+   "action": "在介面語言選單切換為 한국어，檢查導覽字串、文件語言與伺服器紀錄，重整後再確認",
+   "expected": "導覽三個字串等於該語系字串、document.lang 相符、無未翻譯 key、重整後仍為該語系",
+   "anti_slop_ids": [
+    31,
+    38,
+    40,
+    41,
+    42,
+    58
+   ],
+   "params": {
+    "locale": "ko",
+    "expected": {
+     "workspace": "단일 샷 스튜디오",
+     "services": "서비스 및 비용",
+     "plugins": "플러그인"
+    }
+   }
+  },
+  {
+   "id": "B10",
+   "category": "locales-settings",
+   "title": "主題與介面密度設定可切換且深色不破版",
+   "flow": "b_settings_theme_shell",
+   "action": "切換主題日間/夜間/跟隨系統與介面密度，重載後檢查主題保留與版面",
+   "expected": "三個主題選項生效、夜間主題重載後保留、無水平溢出或文字裁切、主要動作焦點仍清楚",
+   "anti_slop_ids": [
+    11,
+    29,
+    43,
+    44,
+    45,
+    47,
+    57
+   ],
+   "params": {}
+  },
+  {
+   "id": "C01",
+   "category": "hardware-recommendation",
+   "title": "本機模式建議顯示真實硬體與能力清冊",
+   "flow": "c_rec_local_hardware",
+   "action": "首次設定選完全本機按查看建議，檢查硬體數值與共用能力清冊",
+   "expected": "顯示記憶體/磁碟/顯示卡數值與能力清冊統計，資料來自真實偵測",
+   "anti_slop_ids": [
+    1,
+    2,
+    6,
+    25
+   ],
+   "params": {}
+  },
+  {
+   "id": "C02",
+   "category": "hardware-recommendation",
+   "title": "本機模式建議列出具體模型需求且預設不同意下載",
+   "flow": "c_rec_local_models",
+   "action": "本機建議頁檢查需要準備的模型、下載同意勾選與說明，過程中監看是否外連",
+   "expected": "列出至少一項本機模型需求、同意預設未勾、說明確認前不下載、零外部連線",
+   "anti_slop_ids": [
+    8,
+    9,
+    21,
+    35
+   ],
+   "params": {}
+  },
+  {
+   "id": "C03",
+   "category": "hardware-recommendation",
+   "title": "本機建議頁硬體狀態與偵測值一致",
+   "flow": "c_rec_local_status_consistency",
+   "action": "本機建議頁比對狀態文字（硬體不足）與同頁記憶體/VRAM/模型下載決策",
+   "expected": "狀態與偵測值及下載決策一致、不以矛盾文字誤導使用者",
+   "anti_slop_ids": [
+    1,
+    3,
+    7,
+    19,
+    62
+   ],
+   "params": {}
+  },
+  {
+   "id": "C04",
+   "category": "hardware-recommendation",
+   "title": "混合模式建議顯示本機與雲端分工",
+   "flow": "c_rec_hybrid",
+   "action": "首次設定選混合按查看建議，檢查配置摘要與下載/服務需求",
+   "expected": "配置摘要同時含本機與雲端、不下載模型、零外部連線",
+   "anti_slop_ids": [
+    2,
+    25,
+    35
+   ],
+   "params": {}
+  },
+  {
+   "id": "C05",
+   "category": "hardware-recommendation",
+   "title": "雲端模式建議不需下載模型並列出待設定服務",
+   "flow": "c_rec_cloud_services",
+   "action": "首次設定選完全雲端按查看建議，檢查下載需求與需設定服務清單",
+   "expected": "明確顯示不需要下載模型、列出需設定的服務、不預先同意下載、零外部連線",
+   "anti_slop_ids": [
+    23,
+    25,
+    35,
+    79
+   ],
+   "params": {}
+  },
+  {
+   "id": "C06",
+   "category": "hardware-recommendation",
+   "title": "建議頁改選使用方式可返回並保留原選擇",
+   "flow": "c_rec_edit_back",
+   "action": "雲端建議頁按改選使用方式，檢查返回後模式選項是否保留",
+   "expected": "回到使用方式頁、原本雲端選項仍被選取",
+   "anti_slop_ids": [
+    11,
+    28,
+    30
+   ],
+   "params": {}
+  },
+  {
+   "id": "C07",
+   "category": "hardware-recommendation",
+   "title": "未同意下載時確認設定不送出下載需求",
+   "flow": "c_confirm_local_no_consent",
+   "action": "本機建議頁保持下載同意未勾選後確認，檢查確認請求內容與外部連線",
+   "expected": "確認請求 download_requested=false、頁面顯示設定已保存、零外部連線",
+   "anti_slop_ids": [
+    7,
+    8,
+    9,
+    23,
+    35,
+    79
+   ],
+   "params": {}
+  },
+  {
+   "id": "C08",
+   "category": "hardware-recommendation",
+   "title": "雲端設定完成頁可一鍵前往服務與費用",
+   "flow": "c_confirm_cloud_flow",
+   "action": "雲端模式完成首次設定，於完成頁按前往服務與費用",
+   "expected": "完成頁顯示設定已保存、一鍵開啟服務對話框",
+   "anti_slop_ids": [
+    2,
+    26,
+    30,
+    51
+   ],
+   "params": {}
+  },
+  {
+   "id": "C09",
+   "category": "hardware-recommendation",
+   "title": "首次設定確認後重載不再提示且狀態保留",
+   "flow": "c_confirm_persist",
+   "action": "混合模式完成確認並關閉面板，重載頁面檢查是否再提示與伺服器模式",
+   "expected": "重載不再提示、伺服器保留 hybrid 模式、教學入口仍可用",
+   "anti_slop_ids": [
+    11,
+    14,
+    51
+   ],
+   "params": {}
+  },
+  {
+   "id": "C10",
+   "category": "hardware-recommendation",
+   "title": "重複取得建議結果一致且不觸發下載或外部連線",
+   "flow": "c_recommendation_no_redownload",
+   "action": "本機建議頁返回後再次查看建議，比較兩次結果與外部連線",
+   "expected": "兩次建議內容一致、零外部連線、無下載請求",
+   "anti_slop_ids": [
+    21,
+    32,
+    33,
+    35,
+    64
+   ],
+   "params": {}
+  },
+  {
+   "id": "D01",
+   "category": "plugin-lifecycle",
+   "title": "全新安裝的插件中心顯示三個空狀態",
+   "flow": "d_plugin_centre_empty",
+   "action": "全新資料夾開插件中心，檢查已安裝清單/可信索引/共用資源空狀態",
+   "expected": "尚未安裝插件、索引為空、尚無資源；registry 與 index 回空陣列",
+   "anti_slop_ids": [
+    2,
+    3,
+    4,
+    5
+   ],
+   "params": {}
+  },
+  {
+   "id": "D02",
+   "category": "plugin-lifecycle",
+   "title": "以 ZIP 上傳安裝插件並顯示版本與授權",
+   "flow": "d_plugin_install_upload",
+   "action": "全新資料夾於插件中心上傳 npr-illustration 1.0.0 ZIP，檢查卡片與 registry",
+   "expected": "上傳成功、卡片顯示 v1.0.0/已啟用/GPL-3.0-only、registry 有 npr.illustration",
+   "anti_slop_ids": [
+    2,
+    4,
+    7,
+    24,
+    52
+   ],
+   "params": {}
+  },
+  {
+   "id": "D03",
+   "category": "plugin-lifecycle",
+   "title": "以本機路徑安裝 workflow 模板插件",
+   "flow": "d_plugin_install_path",
+   "action": "全新資料夾於插件中心輸入本機資料夾路徑安裝 demo workflow pack",
+   "expected": "路徑安裝成功、卡片顯示 Demo workflow pack 與 workflow-template、僅一張卡片",
+   "anti_slop_ids": [
+    2,
+    24,
+    52
+   ],
+   "params": {
+    "plugin_path": "<sample-plugin>"
+   }
+  },
+  {
+   "id": "D04",
+   "category": "plugin-lifecycle",
+   "title": "插件設定儲存後重開對話框仍顯示已存值",
+   "flow": "d_plugin_settings_save",
+   "action": "插件中心改 fps 與 shots 並儲存，關閉再開檢查 registry 與表單值",
+   "expected": "設定寫入 registry、重開對話框顯示 24 與已存文字而非預設值",
+   "anti_slop_ids": [
+    8,
+    27,
+    51,
+    52,
+    53
+   ],
+   "params": {}
+  },
+  {
+   "id": "D05",
+   "category": "plugin-lifecycle",
+   "title": "個別設定鎖定後欄位唯讀且解除後可改",
+   "flow": "d_plugin_setting_lock",
+   "action": "插件中心勾選 fps 鎖定，檢查 registry/唯讀/提示，再解除鎖定",
+   "expected": "鎖定寫入 locked_settings、欄位唯讀、顯示已鎖定提示、解除後移除鎖定",
+   "anti_slop_ids": [
+    8,
+    13,
+    27,
+    53,
+    60
+   ],
+   "params": {}
+  },
+  {
+   "id": "D06",
+   "category": "plugin-lifecycle",
+   "title": "插件版本鎖定持久且重載後仍為鎖定",
+   "flow": "d_plugin_version_lock",
+   "action": "插件中心勾選鎖定版本，檢查 registry 並重載頁面再確認",
+   "expected": "registry locked=true、重載後勾選狀態保留",
+   "anti_slop_ids": [
+    11,
+    13,
+    53,
+    60
+   ],
+   "params": {}
+  },
+  {
+   "id": "D07",
+   "category": "plugin-lifecycle",
+   "title": "插件停用與啟用即時反映於卡片與 registry",
+   "flow": "d_plugin_disable_enable",
+   "action": "插件卡片按停用再按啟用，檢查卡片狀態與 registry enabled",
+   "expected": "停用後卡片已停用且 enabled=false、啟用後回復已啟用",
+   "anti_slop_ids": [
+    2,
+    4,
+    51
+   ],
+   "params": {}
+  },
+  {
+   "id": "D08",
+   "category": "plugin-lifecycle",
+   "title": "插件更新至新版本後可回滾至前一版",
+   "flow": "d_plugin_update_rollback",
+   "action": "上傳 1.2.0 ZIP 覆蓋 1.0.0，檢查回滾按鈕與版本，執行回滾",
+   "expected": "更新後顯示 v1.2.0 與回滾、回滾後 v1.0.0 且 registry 相符",
+   "anti_slop_ids": [
+    2,
+    12,
+    22,
+    51
+   ],
+   "params": {}
+  },
+  {
+   "id": "D09",
+   "category": "plugin-lifecycle",
+   "title": "插件移除後列表與 registry 不再出現且重載仍移除",
+   "flow": "d_plugin_remove",
+   "action": "插件中心移除已安裝插件，檢查 registry 數量並重載再確認",
+   "expected": "移除後 registry 少一筆、重載後仍不存在",
+   "anti_slop_ids": [
+    2,
+    11,
+    12
+   ],
+   "params": {}
+  },
+  {
+   "id": "D10",
+   "category": "plugin-lifecycle",
+   "title": "非 ZIP 與無效路徑安裝顯示可理解錯誤且 UI 存活",
+   "flow": "d_plugin_invalid_inputs",
+   "action": "插件中心上傳非 ZIP 檔並以不存在路徑安裝，檢查錯誤訊息與 UI",
+   "expected": "兩個錯誤皆以使用者語言提示安裝未完成、UI 仍可操作",
+   "anti_slop_ids": [
+    7,
+    17,
+    27,
+    39,
+    59
+   ],
+   "params": {}
+  },
+  {
+   "id": "E01",
+   "category": "model-lora-node-prompt-workflow",
+   "title": "提示詞格式目錄列出模型/工作流並顯示格式指引",
+   "flow": "e_prompt_format_catalog",
+   "action": "單鏡工作室展開提示詞格式面板，檢查格式清單與選 h3 後的指引與欄位",
+   "expected": "清單含 H3/LTX/Wan、選 h3-flex-fl2va-v1 後顯示指引與格式欄位",
+   "anti_slop_ids": [
+    2,
+    38
+   ],
+   "params": {}
+  },
+  {
+   "id": "E02",
+   "category": "model-lora-node-prompt-workflow",
+   "title": "提示詞預覽由後端組裝且未呼叫大型模型",
+   "flow": "e_prompt_format_preview",
+   "action": "填入 h3 各欄位後按預覽，量測回應時間、檢查內容與外部連線，再採用",
+   "expected": "預覽 200、內容非空且快速（<8s）、零外部連線、採用後寫回提示詞欄位",
+   "anti_slop_ids": [
+    1,
+    32,
+    52,
+    64
+   ],
+   "params": {}
+  },
+  {
+   "id": "E03",
+   "category": "model-lora-node-prompt-workflow",
+   "title": "提示詞預覽缺少必填內容時給出可行動錯誤",
+   "flow": "e_prompt_format_validation",
+   "action": "選 h3 格式但不填必填欄位直接按預覽，檢查狀態訊息與是否捏造提示詞",
+   "expected": "顯示具體驗證訊息、不產生假提示詞",
+   "anti_slop_ids": [
+    17,
+    27,
+    39,
+    59
+   ],
+   "params": {}
+  },
+  {
+   "id": "E04",
+   "category": "model-lora-node-prompt-workflow",
+   "title": "風格參數面板提供完整欄位與預設配方",
+   "flow": "e_style_fields",
+   "action": "單鏡工作室啟用風格配方，檢查 14 個欄位與配方選項",
+   "expected": "至少 10 個設計參數欄位、medium/genre/mood/camera/palette/lighting 皆存在、配方選項可選",
+   "anti_slop_ids": [
+    2,
+    52
+   ],
+   "params": {}
+  },
+  {
+   "id": "E05",
+   "category": "model-lora-node-prompt-workflow",
+   "title": "風格配方套用後可寫入收據",
+   "flow": "e_style_preset_save",
+   "action": "選科普解說配方並保存單鏡，查回收據檢查 style 是否寫入",
+   "expected": "預設填入欄位、收據 snapshot.style 含所選值",
+   "anti_slop_ids": [
+    6,
+    8,
+    11,
+    52
+   ],
+   "params": {}
+  },
+  {
+   "id": "E06",
+   "category": "model-lora-node-prompt-workflow",
+   "title": "工作流程畫布可新增節點並縮放復原",
+   "flow": "e_workflow_graph",
+   "action": "拼圖流程按新增拼圖、適合視窗、縮小與放大，檢查節點數與視圖",
+   "expected": "節點數增加 1、畫布縮放控制可用且視圖不消失",
+   "anti_slop_ids": [
+    2,
+    54,
+    55
+   ],
+   "params": {}
+  },
+  {
+   "id": "E07",
+   "category": "model-lora-node-prompt-workflow",
+   "title": "空工作流程檢查時給出可行動回饋",
+   "flow": "e_workflow_validate",
+   "action": "拼圖流程空圖按檢查流程，檢查回饋文字",
+   "expected": "顯示非空且說明缺少/錯誤的具體回饋，不假裝成功",
+   "anti_slop_ids": [
+    3,
+    17,
+    19
+   ],
+   "params": {}
+  },
+  {
+   "id": "E08",
+   "category": "model-lora-node-prompt-workflow",
+   "title": "工作流程能力清冊與模板清單反映真實後端",
+   "flow": "e_workflow_catalog",
+   "action": "拼圖流程檢查能力清冊與模板選單，比對 catalog/workflows 回應",
+   "expected": "至少四種能力、模板清單為真實陣列、無退役入口",
+   "anti_slop_ids": [
+    2,
+    4,
+    70
+   ],
+   "params": {}
+  },
+  {
+   "id": "E09",
+   "category": "model-lora-node-prompt-workflow",
+   "title": "供應商中心與 LoRA/額度視圖顯示真實空狀態與上限",
+   "flow": "e_provider_hub_loras",
+   "action": "拼圖流程重新整理供應商中心，檢查供應商清單、LoRA 清單與額度上限",
+   "expected": "供應商清單非空、loras 為真實陣列（空狀態）、額度含 per-platform 上限",
+   "anti_slop_ids": [
+    4,
+    23,
+    25,
+    79
+   ],
+   "params": {}
+  },
+  {
+   "id": "E10",
+   "category": "model-lora-node-prompt-workflow",
+   "title": "技術百科搜尋有結果與明確空狀態",
+   "flow": "e_encyclopedia_search",
+   "action": "拼圖流程重新整理百科、搜尋 H3 與不存在的關鍵字，檢查結果與空狀態",
+   "expected": "搜尋有可見結果或明確空狀態、不空白、字級與密度符合工具頁",
+   "anti_slop_ids": [
+    3,
+    31,
+    45,
+    48
+   ],
+   "params": {}
+  },
+  {
+   "id": "F01",
+   "category": "manual-production",
+   "title": "空白表單送出時顯示可行動驗證訊息",
+   "flow": "f_save_validation",
+   "action": "單鏡工作室不填欄位直接按保存單鏡快照，檢查回饋與狀態",
+   "expected": "顯示具體必填/請填訊息、不產生假收據",
+   "anti_slop_ids": [
+    27,
+    39,
+    59
+   ],
+   "params": {}
+  },
+  {
+   "id": "F02",
+   "category": "manual-production",
+   "title": "完整手動流程保存單鏡並以原操作 ID 查回收據",
+   "flow": "f_save_full",
+   "action": "填入故事/鏡頭/提示詞保存，取得原操作 ID 後查詢收據",
+   "expected": "保存成功、收據可查、故事與鏡頭原樣回傳、狀態為真實工作流狀態",
+   "anti_slop_ids": [
+    2,
+    5,
+    6,
+    7,
+    22
+   ],
+   "params": {}
+  },
+  {
+   "id": "F03",
+   "category": "manual-production",
+   "title": "畫幅與語言設定確實寫入後端收據",
+   "flow": "f_aspect_language_persist",
+   "action": "選 9:16 保存單鏡，重載後用原操作 ID 查收據檢查 variant",
+   "expected": "收據 variant.aspect_ratio=9:16、UI 顯示所存版本",
+   "anti_slop_ids": [
+    11,
+    51,
+    52
+   ],
+   "params": {}
+  },
+  {
+   "id": "F04",
+   "category": "manual-production",
+   "title": "風格選擇確實寫入後端收據且不被預設覆蓋",
+   "flow": "f_style_roundtrip",
+   "action": "啟用風格選配方保存單鏡，查收據檢查 style 與 UI 顯示",
+   "expected": "收據含 style、UI 顯示已存風格、非未選",
+   "anti_slop_ids": [
+    6,
+    8,
+    52,
+    53
+   ],
+   "params": {}
+  },
+  {
+   "id": "F05",
+   "category": "manual-production",
+   "title": "開啟預覽對話框後按 Esc 取消不丟失已填資料",
+   "flow": "f_cancel_keeps_form",
+   "action": "填寫三欄後開編排預覽再按 Esc，檢查三欄內容",
+   "expected": "Escape 關閉對話框、三欄內容完整保留",
+   "anti_slop_ids": [
+    28,
+    29,
+    57
+   ],
+   "params": {}
+  },
+  {
+   "id": "F06",
+   "category": "manual-production",
+   "title": "查詢無效與不存在的原操作 ID 給出可行動錯誤且不建立新操作",
+   "flow": "f_invalid_receipt",
+   "action": "輸入非 UUID 與不存在的 UUID 查收據，檢查訊息與操作數",
+   "expected": "無效格式顯示請輸入完整原操作 ID、未知 ID 顯示訊息、不新增操作、不送 POST",
+   "anti_slop_ids": [
+    7,
+    17,
+    22,
+    39
+   ],
+   "params": {}
+  },
+  {
+   "id": "F07",
+   "category": "manual-production",
+   "title": "編排預覽顯示三個必填欄位與可保存狀態",
+   "flow": "f_plan_slots",
+   "action": "填寫三欄與畫幅後開編排預覽，檢查必填計數與版本摘要",
+   "expected": "顯示 3/3、欄位已齊、版本摘要非空",
+   "anti_slop_ids": [
+    3,
+    49
+   ],
+   "params": {}
+  },
+  {
+   "id": "F08",
+   "category": "manual-production",
+   "title": "製作佇列計畫預覽顯示真實狀態非造假完成",
+   "flow": "f_queue_plan_preview",
+   "action": "由首頁開製作佇列重新整理計畫，檢查狀態與計畫列",
+   "expected": "顯示真實狀態或明確空狀態、無 500 假成功、不卡在讀取中",
+   "anti_slop_ids": [
+    1,
+    3,
+    7
+   ],
+   "params": {}
+  },
+  {
+   "id": "F09",
+   "category": "manual-production",
+   "title": "首集分鏡入口在無計畫時不得以讀取錯誤假裝空狀態",
+   "flow": "f_episode_empty_state",
+   "action": "空資料實例開首集分鏡，檢查入口是否停用或對話框狀態文字",
+   "expected": "入口停用或顯示明確空狀態，不得顯示無法讀取首集分鏡錯誤",
+   "anti_slop_ids": [
+    3,
+    4,
+    7,
+    19,
+    62
+   ],
+   "params": {}
+  },
+  {
+   "id": "F10",
+   "category": "manual-production",
+   "title": "首集手機交付在無交付時不顯示破損錯誤狀態",
+   "flow": "f_delivery_review",
+   "action": "空資料實例開首集手機交付，檢查交付對話框與 video-review 端點",
+   "expected": "入口停用或顯示明確無交付狀態、保留人工審片介面、不以破損錯誤呈現",
+   "anti_slop_ids": [
+    3,
+    19,
+    51
+   ],
+   "params": {}
+  },
+  {
+   "id": "G01",
+   "category": "autonomous-jobs",
+   "title": "控制中心唯讀總覽顯示服務與政策狀態且無寫入",
+   "flow": "g_control_center_overview",
+   "action": "拼圖流程開控制中心重新整理，檢查服務清單/唯讀/排程政策與請求方法",
+   "expected": "服務清單非空、標示唯讀、排程 paused_by_policy 可見、無寫入請求",
+   "anti_slop_ids": [
+    6,
+    23,
+    48,
+    70
+   ],
+   "params": {}
+  },
+  {
+   "id": "G02",
+   "category": "autonomous-jobs",
+   "title": "控制中心日誌可選來源載入或明確空狀態",
+   "flow": "g_control_center_logs",
+   "action": "控制中心重新整理後選日誌來源載入，檢查輸出區",
+   "expected": "有來源時載入日誌或明確空狀態；例外不被吞掉且狀態可見",
+   "anti_slop_ids": [
+    2,
+    3,
+    17,
+    61
+   ],
+   "params": {}
+  },
+  {
+   "id": "G03",
+   "category": "autonomous-jobs",
+   "title": "自動化產片表單欄位與模式選項齊全",
+   "flow": "g_auto_form",
+   "action": "拼圖流程開自動化產片中心，檢查標題/主題/模式/工作流/作品欄位與動作",
+   "expected": "五個欄位、模式選項、建立與重新整理動作皆存在",
+   "anti_slop_ids": [
+    2,
+    38
+   ],
+   "params": {}
+  },
+  {
+   "id": "G04",
+   "category": "autonomous-jobs",
+   "title": "空白標題建立任務被拒且錯誤可行動",
+   "flow": "g_auto_validation",
+   "action": "自動化產片中心空白標題送出，檢查 HTTP 狀態、錯誤文字與任務數",
+   "expected": "422、錯誤指名缺少標題、以失敗呈現、任務數不變",
+   "anti_slop_ids": [
+    7,
+    17,
+    27,
+    39,
+    61
+   ],
+   "params": {}
+  },
+  {
+   "id": "G05",
+   "category": "autonomous-jobs",
+   "title": "建立產片任務後列表與後端皆出現該任務",
+   "flow": "g_auto_create",
+   "action": "填入標題與主題建立任務，檢查回應、後端任務清單與面板文字",
+   "expected": "200 含 job_id、後端清單有該任務、標題與 pending 狀態顯示、成本 0.00",
+   "anti_slop_ids": [
+    1,
+    2,
+    52
+   ],
+   "params": {}
+  },
+  {
+   "id": "G06",
+   "category": "autonomous-jobs",
+   "title": "任務暫停與恢復在安全點生效且狀態可見",
+   "flow": "g_auto_pause_resume",
+   "action": "對既有任務按 pause 再按 resume，檢查回應與任務狀態",
+   "expected": "pause 200 且狀態 PAUSED、resume 200 且回 QUEUED、UI 同步顯示",
+   "anti_slop_ids": [
+    10,
+    34,
+    60
+   ],
+   "params": {}
+  },
+  {
+   "id": "G07",
+   "category": "autonomous-jobs",
+   "title": "已暫停任務按執行不得回報完成",
+   "flow": "g_auto_run_safe_point",
+   "action": "暫停任務後按 run，檢查回應與任務狀態",
+   "expected": "回應為真實狀態、任務仍非 COMPLETED、UI 保持 PAUSED",
+   "anti_slop_ids": [
+    10,
+    19,
+    60
+   ],
+   "params": {}
+  },
+  {
+   "id": "G08",
+   "category": "autonomous-jobs",
+   "title": "手動重試有界且不形成無限輪詢",
+   "flow": "g_auto_retry_bounded",
+   "action": "對任務按 retry，觀察回應、重試次數與 6 秒內任務列表請求數",
+   "expected": "retry 200、retries 重置、輪詢請求有界（<=4 次/6s）",
+   "anti_slop_ids": [
+    18,
+    34,
+    64,
+    75
+   ],
+   "params": {}
+  },
+  {
+   "id": "G09",
+   "category": "autonomous-jobs",
+   "title": "無輸出任務不得顯示預覽或下載假成果",
+   "flow": "g_auto_no_fake_output",
+   "action": "檢查任務卡在無 output_mp4 時是否出現預覽/下載與完成狀態",
+   "expected": "無預覽/下載連結、任務未標記完成、仍顯示成本",
+   "anti_slop_ids": [
+    1,
+    3,
+    7,
+    36,
+    74
+   ],
+   "params": {}
+  },
+  {
+   "id": "G10",
+   "category": "autonomous-jobs",
+   "title": "後端重啟後任務不以 RUNNING 假裝仍在跑",
+   "flow": "g_stale_job_restart",
+   "action": "建立任務後重啟後端再開自動化中心，檢查任務 id 與狀態",
+   "expected": "任務仍在清單、狀態不是 RUNNING、標題可見",
+   "anti_slop_ids": [
+    16,
+    19,
+    51,
+    74
+   ],
+   "params": {}
+  },
+  {
+   "id": "G11",
+   "category": "autonomous-jobs",
+   "title": "排程設定儲存後後端與表單一致",
+   "flow": "g_managed_schedule_save",
+   "action": "修改每日目標並保存排程設定，重讀 config 與表單值",
+   "expected": "保存 200、後端 daily_video_goal 等於新值、表單保留新值",
+   "anti_slop_ids": [
+    8,
+    9,
+    51,
+    52,
+    79
+   ],
+   "params": {}
+  },
+  {
+   "id": "G12",
+   "category": "autonomous-jobs",
+   "title": "略過休眠與休眠前保護動作反映真實後端狀態",
+   "flow": "g_managed_actions",
+   "action": "依序按略過今晚休眠與立即執行休眠前保護，檢查 action 請求與狀態",
+   "expected": "兩個 action 皆呼叫後端且 200、狀態端點仍可讀",
+   "anti_slop_ids": [
+    2,
+    10,
+    60
+   ],
+   "params": {}
+  },
+  {
+   "id": "G13",
+   "category": "autonomous-jobs",
+   "title": "YouTube 發布未授權時保持停用且無外連",
+   "flow": "g_youtube_guard",
+   "action": "開 YouTube 發布表單檢查授權狀態、後端 config 與外部連線",
+   "expected": "顯示未授權、後端 UNCONFIGURED、enabled=false、零外部連線",
+   "anti_slop_ids": [
+    4,
+    9,
+    23,
+    79
+   ],
+   "params": {}
+  },
+  {
+   "id": "G14",
+   "category": "autonomous-jobs",
+   "title": "每日額度硬上限與禁止自動付費生效",
+   "flow": "g_adaptive_limits",
+   "action": "將 Gemini 每日額度設 0 並保存，重讀 quotas 檢查上限與自動購買",
+   "expected": "保存 200、daily_limit=0、auto_purchase_blocked=true",
+   "anti_slop_ids": [
+    23,
+    25,
+    79
+   ],
+   "params": {}
+  },
+  {
+   "id": "G15",
+   "category": "autonomous-jobs",
+   "title": "Gemini 轉接器保存後付費呼叫維持關閉",
+   "flow": "g_gemini_adapters",
+   "action": "取消付費允許後保存 Gemini 轉接器設定，重讀 config",
+   "expected": "保存 200、allow_paid_calls=false、route_mode 為真實選項",
+   "anti_slop_ids": [
+    9,
+    23,
+    79
+   ],
+   "params": {}
+  },
+  {
+   "id": "H01",
+   "category": "crash-recovery",
+   "title": "後端重啟後 UI 可重新載入且無未捕捉錯誤",
+   "flow": "h_restart_reload",
+   "action": "重啟 Studio 後端再重載頁面，檢查版本與頁面錯誤",
+   "expected": "後端回報安裝的產品版本、首頁可載入、無 pageerror",
+   "anti_slop_ids": [
+    16,
+    51
+   ],
+   "params": {}
+  },
+  {
+   "id": "H02",
+   "category": "crash-recovery",
+   "title": "已保存收據在後端重啟後仍可查回原內容",
+   "flow": "h_receipt_survives_restart",
+   "action": "保存單鏡後重啟後端，重載並以原操作 ID 查回收據",
+   "expected": "收據可查、故事內容與重啟前相同",
+   "anti_slop_ids": [
+    6,
+    11,
+    16,
+    51
+   ],
+   "params": {}
+  },
+  {
+   "id": "H03",
+   "category": "crash-recovery",
+   "title": "已安裝插件在後端重啟後仍存在",
+   "flow": "h_plugin_survives_restart",
+   "action": "安裝插件後重啟後端，重開插件中心檢查清單與版本",
+   "expected": "插件 id/版本集合不變、卡片仍顯示",
+   "anti_slop_ids": [
+    11,
+    16,
+    51
+   ],
+   "params": {}
+  },
+  {
+   "id": "H04",
+   "category": "crash-recovery",
+   "title": "插件設定在後端重啟後保留",
+   "flow": "h_plugin_settings_survive",
+   "action": "設定插件 fps 後重啟後端，重開插件中心檢查 registry 設定",
+   "expected": "registry settings.fps 保留 30",
+   "anti_slop_ids": [
+    11,
+    51,
+    52
+   ],
+   "params": {}
+  },
+  {
+   "id": "H05",
+   "category": "crash-recovery",
+   "title": "介面語言在後端重啟後保留",
+   "flow": "h_locale_survives_restart",
+   "action": "切換英文後重啟後端，重載頁面檢查文件語言與導覽",
+   "expected": "document.lang=en、導覽英文、伺服器語言設定保留",
+   "anti_slop_ids": [
+    11,
+    51,
+    58
+   ],
+   "params": {}
+  },
+  {
+   "id": "H06",
+   "category": "crash-recovery",
+   "title": "主題偏好在後端重啟後保留且版面不破",
+   "flow": "h_theme_survives_restart",
+   "action": "切換夜間主題後重啟後端，重載檢查主題屬性與版面寬度",
+   "expected": "主題仍為 dark、無水平溢出",
+   "anti_slop_ids": [
+    11,
+    43,
+    44,
+    45,
+    47
+   ],
+   "params": {}
+  },
+  {
+   "id": "H07",
+   "category": "crash-recovery",
+   "title": "首次設定完成狀態在後端重啟後保留",
+   "flow": "h_onboarding_confirm_survives",
+   "action": "完成首次設定後重啟後端，重載檢查是否再提示與狀態",
+   "expected": "不再提示、伺服器 welcome=done",
+   "anti_slop_ids": [
+    11,
+    14,
+    16,
+    51
+   ],
+   "params": {}
+  },
+  {
+   "id": "H08",
+   "category": "crash-recovery",
+   "title": "略過教學狀態在後端重啟後保留",
+   "flow": "h_tutorial_skip_survives",
+   "action": "略過教學後重啟後端，重載檢查教學設定",
+   "expected": "tutorial.skipped=true 保留、教學入口可用",
+   "anti_slop_ids": [
+    11,
+    15,
+    51
+   ],
+   "params": {}
+  },
+  {
+   "id": "H09",
+   "category": "crash-recovery",
+   "title": "版本鎖定在後端重啟後仍生效且 UI 顯示鎖定",
+   "flow": "h_lock_survives",
+   "action": "鎖定插件版本後重啟後端，重開插件中心檢查 registry 與勾選",
+   "expected": "registry locked=true、UI 勾選保留",
+   "anti_slop_ids": [
+    11,
+    13,
+    51,
+    60
+   ],
+   "params": {}
+  },
+  {
+   "id": "H10",
+   "category": "crash-recovery",
+   "title": "未保存表單草稿在重載後是否保留",
+   "flow": "h_draft_survives_reload",
+   "action": "填寫三欄未保存即重載頁面，檢查欄位內容",
+   "expected": "草稿應保留（若遺失則為可重現的使用者摩擦）",
+   "anti_slop_ids": [
+    11,
+    28
+   ],
+   "params": {}
+  },
+  {
+   "id": "H11",
+   "category": "crash-recovery",
+   "title": "同一原操作 ID 重複查詢結果一致且不重複送出",
+   "flow": "h_idempotent_query",
+   "action": "對同一收據連續查詢兩次，比較內容與 POST 次數",
+   "expected": "兩次收據相同、查詢不產生 POST",
+   "anti_slop_ids": [
+    21,
+    22,
+    52
+   ],
+   "params": {}
+  },
+  {
+   "id": "H12",
+   "category": "crash-recovery",
+   "title": "快速重複送出保存只產生一次操作",
+   "flow": "h_double_submit",
+   "action": "快速點兩次保存單鏡快照，檢查 /api/operations POST 次數與回饋",
+   "expected": "僅一次 POST、回饋顯示已保存",
+   "anti_slop_ids": [
+    22,
+    54
+   ],
+   "params": {}
+  },
+  {
+   "id": "H13",
+   "category": "crash-recovery",
+   "title": "兩個分頁並行修改設定不互相覆寫",
+   "flow": "h_concurrent_tabs",
+   "action": "兩個分頁開插件中心，分頁一改設定後分頁二重載檢查值",
+   "expected": "分頁二看到分頁一儲存的新值",
+   "anti_slop_ids": [
+    20,
+    51,
+    54
+   ],
+   "params": {}
+  },
+  {
+   "id": "H14",
+   "category": "crash-recovery",
+   "title": "後端中斷後重啟可從已保存成果續接",
+   "flow": "h_interrupted_then_recover",
+   "action": "保存單鏡後停止後端再啟動，重載並查回收據",
+   "expected": "後端恢復後收據可查、內容一致",
+   "anti_slop_ids": [
+    16,
+    19,
+    51,
+    69
+   ],
+   "params": {}
+  },
+  {
+   "id": "H15",
+   "category": "crash-recovery",
+   "title": "舊收據不被新保存覆寫",
+   "flow": "h_immutable_receipt",
+   "action": "保存 A 後再保存 B，再查 A 收據內容",
+   "expected": "A 收據仍為 A 內容、兩個操作 ID 不同",
+   "anti_slop_ids": [
+    8,
+    13,
+    22,
+    69
+   ],
+   "params": {}
+  },
+  {
+   "id": "I01",
+   "category": "update-uninstall",
+   "title": "更新到第二個組建並保留資料與收據",
+   "flow": "i_update_to_b",
+   "action": "對隔離生命週期安裝根執行 update.cmd 第二組建，檢查 install.json 與資料",
+   "expected": "current=第二組建、previous=候選組建、資料目錄雜湊不變、更新收據存在",
+   "anti_slop_ids": [
+    11,
+    52,
+    80
+   ],
+   "params": {}
+  },
+  {
+   "id": "I02",
+   "category": "update-uninstall",
+   "title": "回滾到前一組建且資料不動",
+   "flow": "i_rollback",
+   "action": "對已更新安裝根執行 update.cmd --rollback，檢查 current 與資料雜湊",
+   "expected": "current 回到候選組建、資料目錄雜湊不變",
+   "anti_slop_ids": [
+    11,
+    12,
+    80
+   ],
+   "params": {}
+  },
+  {
+   "id": "I03",
+   "category": "update-uninstall",
+   "title": "更新到不存在套件失敗且不移除現行版本",
+   "flow": "i_update_invalid",
+   "action": "以不存在套件路徑執行 update.cmd，檢查退出碼與現行組建",
+   "expected": "退出碼非 0、current 不變、無半安裝 payload",
+   "anti_slop_ids": [
+    17,
+    62,
+    80
+   ],
+   "params": {}
+  },
+  {
+   "id": "I04",
+   "category": "update-uninstall",
+   "title": "卸載移除程式檔但保留資料",
+   "flow": "i_uninstall_keep_data",
+   "action": "對生命週期安裝根執行 Uninstall.cmd，檢查程式檔與資料目錄",
+   "expected": "install.json 與 versions 移除、data 保留且雜湊不變、收據 data_kept",
+   "anti_slop_ids": [
+    11,
+    24,
+    80
+   ],
+   "params": {}
+  },
+  {
+   "id": "I05",
+   "category": "update-uninstall",
+   "title": "卸載後重新安裝成功且資料保留",
+   "flow": "i_reinstall_after_uninstall",
+   "action": "卸載後以 Install.cmd 重新安裝，檢查驗證檔數、資料與 verify 指令",
+   "expected": "安裝成功且驗證 >2000 檔、資料雜湊不變、verify rc=0",
+   "anti_slop_ids": [
+    11,
+    51,
+    80
+   ],
+   "params": {}
+  },
+  {
+   "id": "J01",
+   "category": "license-privacy",
+   "title": "關於面板顯示產品/版本/作者/授權且無行銷樣板",
+   "flow": "j_about_surface",
+   "action": "展開關於拍板面板，檢查名稱/版本/作者/授權與 API 一致性及文案",
+   "expected": "拍板與安裝的產品版本、林宏達、GPL-3.0 可見、API 一致、無行銷空話",
+   "anti_slop_ids": [
+    37,
+    42,
+    45,
+    49
+   ],
+   "params": {}
+  },
+  {
+   "id": "J02",
+   "category": "license-privacy",
+   "title": "套件授權與第三方聲明檔齊全且 CSS 無大量重複",
+   "flow": "j_license_files",
+   "action": "檢查安裝根 LICENSE/NOTICE/第三方聲明/SOURCE-OFFER 與樣式表重複規則",
+   "expected": "必要授權檔存在、LICENSE 為 GPL、套件版本相符、CSS 重複規則在門檻內",
+   "anti_slop_ids": [
+    24,
+    46,
+    48,
+    50
+   ],
+   "params": {}
+  },
+  {
+   "id": "J03",
+   "category": "license-privacy",
+   "title": "一般 UI 操作不產生任何非 loopback 網路請求",
+   "flow": "j_no_external_network",
+   "action": "載入首頁並開插件/服務/流程/分集對話框，攔截所有外部請求與頁面錯誤",
+   "expected": "零非 loopback 請求、有正常本機 API 呼叫、無未捕捉錯誤",
+   "anti_slop_ids": [
+    9,
+    24,
+    35,
+    64,
+    78
+   ],
+   "params": {}
+  },
+  {
+   "id": "J04",
+   "category": "license-privacy",
+   "title": "全新使用者看不到他人私人資料且 payload 無隱私洩漏",
+   "flow": "j_no_private_data",
+   "action": "全新資料夾檢查首頁/操作/插件空狀態，掃描 UI payload 的私人識別與金鑰樣式",
+   "expected": "空狀態正確、操作與插件為空、payload 無使用者路徑/金鑰/私人名稱",
+   "anti_slop_ids": [
+    1,
+    24,
+    78
+   ],
+   "params": {}
+  },
+  {
+   "id": "J05",
+   "category": "license-privacy",
+   "title": "憑證以遮罩顯示且設定端點不洩漏明文",
+   "flow": "j_credentials_not_exposed",
+   "action": "開服務與費用對話框，檢查密碼欄位與 provider-settings payload",
+   "expected": "憑證欄位 type=password、僅 key_configured/max_cost、無明文金鑰樣式",
+   "anti_slop_ids": [
+    9,
+    23,
+    24,
+    78,
+    79
+   ],
+   "params": {}
+  }
+ ]
+}

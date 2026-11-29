@@ -13,6 +13,14 @@
 
 IMPORTANT: earlier candidates must NOT be published. Candidate e (2.1.0-release-20261201e) contained the private channel label; candidate f (…-f) had the release-blocking F09/F10 empty-first-episode defect; candidate g (…-g) had the release-blocking I05 uninstall→immediate-reinstall defect; candidate h (2.1.1-release-20261201h) is **superseded by this release for the locked-file uninstall edge case**. Candidate i is the only publishable build.
 
+## Source-only update after the 2.1.2 release (public source 33613d3)
+
+The binary release is unchanged: the current release asset remains 2.1.2-release-20261201i (ZIP bytes/sha above, built from d5ad780). This public source tree was refreshed to host HEAD 33613d3, which adds only source/docs/tests:
+
+- candidate i 100-round dev-env Studio UI acceptance: 100 PASS / 0 FAIL / 0 BLOCKED, 0 product defects (dev-env, not clean Windows; report: development/ACCEPTANCE-100-i.md).
+- blender.npr-scene 0.4.0 (source-only; not in the app payload): full shot-duration render fix in e324f27/77d9818. Controlled A/B: freeze_ratio 0.7902 → 0.0522; new take master 143f42ad… (41.5 s, 9/9 verdict). The plugin remains source-only plugin work under plugins-work/ and is not distributed in the release ZIP.
+- Acceptance harness fixes (799e2a2/639028d/33613d3) are included as public dev tooling under tools/acceptance_smoke.py and tests/.
+
 ## What this patch release fixes (v2.1.1 → v2.1.2)
 
 | Aspect | Fix in 2.1.2 |

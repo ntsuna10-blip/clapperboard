@@ -2,6 +2,14 @@
 
 本檔記錄公開發行與公開原始碼的變更。發行包的建置證據另見 RELEASE-EVIDENCE.md 與 GitHub Release notes。
 
+## 2.1.2 後續原始碼更新 — 2026-12-01（source-only；來源 commit 33613d3）
+
+目前發行二進位不變：仍為 2.1.2-release-20261201i（建置來源 d5ad780）。本節只記錄公開原始碼自 d5ad780 之後的 source/docs/tests 更新（host HEAD 33613d3）：
+
+- candidate i 100 輪 dev-env Studio UI 驗收：100 PASS / 0 FAIL / 0 BLOCKED，0 個產品缺陷（dev-env，非乾淨 Windows；報告 development/ACCEPTANCE-100-i.md）。
+- blender.npr-scene 0.4.0（source-only，不進 app payload）：full shot-duration render 修正（e324f27/77d9818）。控制 A/B freeze_ratio 0.7902 → 0.0522；新 take 母帶 143f42ad…（41.5s，9/9 verdict）。
+- acceptance harness 修正（799e2a2/639028d/33613d3）以公開 dev tooling 形式納入 tools/acceptance_smoke.py 與 tests/。
+
 ## 2.1.2 — 2026-12-01（patch release；來源 commit d5ad780）
 
 Patch release on the 2.1.x line. Candidate i: 2.1.2-release-20261201i，ZIP SHA-256 ed588124fb2c7951df5966d91765fd6239107415197a8e4749fa5d8db9f6dc55、114,320,354 bytes、2094 members、payload 213 files（含 bundled npr.illustration 1.2.0）、i18n 1477 keys。

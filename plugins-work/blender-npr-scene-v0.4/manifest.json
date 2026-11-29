@@ -1,0 +1,63 @@
+{
+  "schema": "ls5-plugin/1",
+  "id": "blender.npr-scene",
+  "version": "0.4.0",
+  "name": "Blender NPR scene builder",
+  "author": "Clapperboard contributors (source-only plugin work)",
+  "license": "GPL-3.0-only",
+  "source": {
+    "kind": "local-folder",
+    "path": "plugins-work/blender-npr-scene-v0.4"
+  },
+  "kind": "capability-adapter",
+  "entry": "adapter.py",
+  "protocol": "stdin-json/1",
+  "compat": {
+    "core_min": "2.0.0"
+  },
+  "settings": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "engine": {
+          "type": "string",
+          "enum": [
+            "workbench"
+          ]
+        },
+        "resolution": {
+          "type": "string",
+          "enum": [
+            "540x960"
+          ]
+        },
+        "samples": {
+          "type": "integer"
+        }
+      }
+    }
+  },
+  "permissions": {
+    "fs": true,
+    "net": false,
+    "exec": true
+  },
+  "capabilities": [
+    "gen.blender_animation"
+  ],
+  "resources": {
+    "timeout_s": 1800
+  },
+  "failure_class": [
+    "timeout",
+    "nonzero_exit",
+    "protocol_error",
+    "oversized_response",
+    "spawn_error",
+    "not_configured",
+    "unsupported_setting"
+  ],
+  "i18n": {
+    "purpose": "以 Blender 5.3 在背景建構 NPR 店面三鏡並依 host 請求的鏡長渲染：0.4.0 每個 scene shot 渲染 requested frames（13-14s 新作鏡頭為 330-342 幀），把 0.3.0 固定 96 幀後用 tpad clone 造成的凍結消除；保留 0.3.0 的 CLIPS creative 映射與 settings（engine/resolution/samples），96 幀請求仍走 0.3.0 原路徑，無新依賴、輸出決定性。"
+  }
+}
