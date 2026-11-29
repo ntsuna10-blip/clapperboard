@@ -64,3 +64,14 @@ Environment label: **dev-env (not clean Windows)**. Do not upgrade this claim.
 ## Licensing
 
 Copyright © 2026 林宏達. Original code: GNU GPL-3.0-only (LICENSE). The ZIP redistributes CPython 3.14.10 (PSF-2.0), the pinned Python wheels (mixed licenses; texts in the package), an FFmpeg 9.0.2 GPL build, and the GPL-3.0-only npr.illustration 1.2.0 plugin. Corresponding source and written offer: SOURCE-OFFER.md in the ZIP and in this repository. Historical MIT grant through v2.0.2 is preserved. No trademark rights are granted.
+
+## Acceptance result for this candidate (published conditional)
+
+Environment label: **dev-env (not clean Windows)**. This is not a clean-Windows or GPU/cloud E2E acceptance.
+
+- 100-round dev-env Studio UI harness: **64/100 executed** — **50 PASS**, **14 FAIL (all classified as harness defects, 0 confirmed product defects at publication time)**, **36 BLOCKED / not executed**.
+- F09/F10 (first-episode empty data rendered as a read error) were found and fixed before this build (source d5020d8); both now PASS with Playwright evidence (200-empty -> empty state, 500 -> retry error).
+- The 36 blocked rounds are G05-J05 (autonomous jobs, crash recovery, update/uninstall, licence/privacy). G05/G06 (autonomous create/pause-resume) hung longer than the harness budget (>7 min / >3 min); at publication time the hang is **not yet attributed** to product or harness, so those areas remain unverified.
+- Mandatory checks passed: bundled npr.illustration 1.2.0 present and enabled via /api/plugins; private-marker scan 0 hits (1971 text files, 10 markers); package scan 0 hits; isolated install smoke 17/17; public-release download hash verified and installed/started successfully.
+- Conditional release recommendation: no confirmed product defect in executed rounds and the previous release-blocking F09/F10 fix is verified; remaining unexecuted areas (autonomous flow hang, crash recovery, update/uninstall, licence/privacy, clean Windows, GPU, cloud) are disclosed and tracked as follow-up maintenance/acceptance, not claimed as passed.
+
