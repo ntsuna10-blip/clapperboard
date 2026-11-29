@@ -2,6 +2,14 @@
 
 本檔記錄公開發行與公開原始碼的變更。發行包的建置證據另見 RELEASE-EVIDENCE.md 與 GitHub Release notes。
 
+## 2.1.3 後續 docs 更新 — 2026-12-01（source-only；來源 commit fefc8a8）
+
+發行二進位不變（仍為 2.1.3-release-20261201j）。本節只加入 v2.1.3 驗收文件：
+
+- 內附插件真實 render：npr.illustration 1.2.0 PASS（deterministic 96 frames、0.5 s、360x640）；blender.npr-scene 0.4.0 以真實 Blender 5.3 render PASS（96 frames、540x960、BT.709/tv、deterministic、5.3–5.4 s；無 Blender 時 fail-closed）。
+- v2.1.2 → v2.1.3 UPDATE／ROLLBACK PASS 117/117；4 個 low-severity residual：R1 update 後 metadata product_version/build_id 未刷新、R2 root MANIFEST 未替換（verify 僅覆蓋 baseline）、R3 install.json bundled_plugins 未列新安裝的 blender、R4 rollback 未寫 receipt。
+- 證據：development/BUNDLED-PLUGIN-ACCEPTANCE.md、development/UPDATE-ROLLBACK-ACCEPTANCE.md。
+
 ## 2.1.3 — 2026-12-01（patch release；來源 commit f547541）
 
 Patch release on the 2.1.x line. Candidate j: 2.1.3-release-20261201j，ZIP SHA-256 093a60776fa7f8eb0c8ff095864bb2d67d9b00b48c694fdab79f377e2d73c7eb、114,342,316 bytes、2099 members、payload 218 files（209 selected + npr.illustration 1.2.0 4 檔 + blender.npr-scene 0.4.0 5 檔）、i18n 1477 keys。

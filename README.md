@@ -2,7 +2,7 @@
 
 拍板（Clapperboard）是 Windows 上的本機短劇製作工作室，以 SQLite 保存製作任務、原操作 ID 與交付收據，讓同一項製作可由工作室介面、CLI 或 MCP 接續查詢。後端只綁定 loopback，預設不連外。
 
-本 repository 是 **Clapperboard 2.1.3 的公開原始碼**（公開原始碼 commit f547541；目前發行二進位仍為 2.1.3-release-20261201j，建置來源 f547541），採 GNU GPL-3.0-only，著作權人為林宏達。可直接安裝的自含可攜發行包（內附 CPython、固定版本 wheels、FFmpeg 子集與 npr.illustration 1.2.0 能力插件）在 GitHub Releases 提供，不包含在此 git tree 中。
+本 repository 是 **Clapperboard 2.1.3 的公開原始碼**（公開原始碼 commit fefc8a8；目前發行二進位仍為 2.1.3-release-20261201j，建置來源 f547541），採 GNU GPL-3.0-only，著作權人為林宏達。可直接安裝的自含可攜發行包（內附 CPython、固定版本 wheels、FFmpeg 子集與 npr.illustration 1.2.0 能力插件）在 GitHub Releases 提供，不包含在此 git tree 中。
 
 ## 這是什麼
 
@@ -50,6 +50,13 @@
 - 前端 API 契約盤點見 [docs/FRONTEND-API-CONTRACT.md](docs/FRONTEND-API-CONTRACT.md)；發行工具鏈紀錄與限制見 [tools/release/README.md](tools/release/README.md)。
 
 ## 驗證狀態（截至 2026-11-30，誠實列出）
+
+- 內附插件真實 render 驗收（v2.1.3 assets）：
+  - npr.illustration 1.2.0：真實 render PASS，deterministic 96 frames，0.5 s，360x640。
+  - blender.npr-scene 0.4.0：以真實 Blender 5.3 render PASS，96 frames，540x960，BT.709/tv，deterministic，5.3–5.4 s；沒有 Blender 時 fail-closed。
+- v2.1.2 → v2.1.3 UPDATE／ROLLBACK 驗收：PASS 117/117，留下 4 個 low-severity residual：R1 update 後 metadata product_version/build_id 未刷新；R2 root MANIFEST 未替換，verify 只覆蓋 baseline；R3 install.json 的 bundled_plugins 未列入新安裝的 blender；R4 rollback 未寫 receipt。
+
+證據見 [development/BUNDLED-PLUGIN-ACCEPTANCE.md](development/BUNDLED-PLUGIN-ACCEPTANCE.md) 與 [development/UPDATE-ROLLBACK-ACCEPTANCE.md](development/UPDATE-ROLLBACK-ACCEPTANCE.md)。
 
 - 系列延續（source-only）：tools/series_state.py 提供 deterministic 系列狀態、anti-formula（3-gram／title／structure）檢查、cast/props continuity 警告與前作 style/voice 重用；new_work_production.py 以 --series/--state-root/--reuse-from/--allow-similar/--similarity-threshold/--allow-new-character 接線。每一部作品可成為下一部的基礎；未改 app payload、未建立排程、未發布。已驗證：重複故事 exit 2（title_repeat + similarity 1.0 + structure）、不同故事 similarity 0.0197 通過、結構重複被擋、--allow-similar override 有記錄、前作 style sha b5594c83 與 staged director_plan/creative_binding 相符；39 個 focused tests 通過。證據見 [development/SERIES-CONTINUITY-EVIDENCE.md](development/SERIES-CONTINUITY-EVIDENCE.md)。
 

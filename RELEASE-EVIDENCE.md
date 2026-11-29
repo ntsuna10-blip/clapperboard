@@ -10,13 +10,13 @@ for the build receipt of the distributed package.
 | Item | Value |
 |---|---|
 | Product | Clapperboard (拍板) 2.1.3 (2.1.3-release-20261201j) |
-| Public source commit | f547541 (host integrated tree, 2.1.3 source) |
+| Public source commit | fefc8a8 (host integrated tree, 2.1.3 source + acceptance docs) |
 | Release binary | 2.1.3-release-20261201j (114342316 B, SHA-256 093a60776fa7f8eb0c8ff095864bb2d67d9b00b48c694fdab79f377e2d73c7eb, 2099 members) |
 | Source tree construction | release-mode application payload of the 2.1.3 build line exported from the integrated tree at the commit above, plus the public tests, tools and documentation subset |
 | Application payload | 213 files: 209 selected source files plus the 4 bundled npr.illustration 1.2.0 plugin files; private production pipelines, story canon, media, model weights and internal records are excluded |
-| Public tree files (this evidence file excluded) | 404 |
-| Public tree bytes (this evidence file excluded) | 6357275 |
-| Application tree SHA-256 (all files except this evidence file) | bf5ef66b9057863bc3044e8359a69b183563862f8cb4b887a6b3bef86ecadd08 |
+| Public tree files (this evidence file excluded) | 406 |
+| Public tree bytes (this evidence file excluded) | 6393831 |
+| Application tree SHA-256 (all files except this evidence file) | ca42b34d64d71d3547b9845a2dd767df868c30e60c6e2f7859927fa645b41f77 |
 
 ## 2. License material
 
@@ -33,7 +33,7 @@ for the build receipt of the distributed package.
 
 | Item | Value |
 |---|---|
-| Files scanned | 405 of 405 (every file is read; text files are content-scanned, the path/suffix/name whitelist covers the rest) |
+| Files scanned | 407 of 407 (every file is read; text files are content-scanned, the path/suffix/name whitelist covers the rest) |
 | Verdict | passed |
 | Hits | 0 |
 | Allowlisted | 39 (historical MIT notice, product revocation-policy constants, private-key detector literal, synthetic test fixtures, generic OS example paths and the published scanner rule definitions; each entry has a written reason) |
@@ -44,7 +44,7 @@ for the build receipt of the distributed package.
 
 | Check | Result |
 |---|---|
-| Markdown relative links | 119 checked, 0 broken, 0 insecure |
+| Markdown relative links | 123 checked, 0 broken, 0 insecure |
 | UI catalogs | 10 locales x 1475 keys, status complete, placeholder parity, private-identifier removal: all pass (tools/i18n/check.py) |
 | Catalog drift | tools/i18n/extract.py --check passes against the patched sources |
 | Development archive | tools/check_development_archive.py returns 0: 12 entries, 164 evidence references, 68 relative links; commit dates degrade to recorded-provenance warnings by design in an exported repository |
@@ -87,6 +87,13 @@ Privacy note: candidates e (private channel label), f (F09/F10), g (I05), h (loc
 
 - tools/series_state.py: deterministic series state with anti-formula 3-gram/title/structure gates, continuity cast/props warnings and prior style/voice reuse, so each work becomes the basis of the next. new_work_production.py wires --series/--state-root/--reuse-from/--allow-similar/--similarity-threshold/--allow-new-character.
 - Verified: duplicate story exits 2 (title_repeat + similarity 1.0 + structure); distinct story passes (similarity 0.0197); structural repeat blocked; --allow-similar override recorded; reuse prior style sha b5594c83 matches staged director_plan/creative_binding; 39 focused tests passed. Evidence: development/SERIES-CONTINUITY-EVIDENCE.md. No app payload/schedule/release changes.
+
+## 5e. Bundled-plugin and update/rollback acceptance (source-only, fefc8a8)
+
+- npr.illustration 1.2.0 real render PASS (deterministic 96 frames, 0.5 s, 360x640).
+- blender.npr-scene 0.4.0 real Blender 5.3 render PASS (96 frames, 540x960, BT.709/tv, deterministic, 5.3–5.4 s; fail-closed without Blender).
+- v2.1.2 → v2.1.3 UPDATE/ROLLBACK PASS 117/117 with 4 low-severity residuals: R1 update metadata product_version/build_id not refreshed; R2 root MANIFEST not replaced so verify covers baseline only; R3 install.json bundled_plugins missing the newly installed blender entry; R4 rollback writes no receipt.
+- Evidence: development/BUNDLED-PLUGIN-ACCEPTANCE.md, development/UPDATE-ROLLBACK-ACCEPTANCE.md. No app/binary change; asset remains 2.1.3-release-20261201j.
 
 ## 6. Validation scope and verified state
 

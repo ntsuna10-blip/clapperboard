@@ -13,6 +13,13 @@
 
 IMPORTANT: earlier candidates must NOT be published. Candidate e (private channel label), f (F09/F10 defect), g (I05 reinstall defect), h (locked-file uninstall edge) and i (2.1.2, superseded for plugin bundling) are not the publication build. Candidate j is the 2.1.3 patch release and the only publishable build.
 
+## Source-only docs update after the 2.1.3 release (fefc8a8)
+
+The binary release is unchanged: the current asset remains 2.1.3-release-20261201j (ZIP bytes/sha above). This refresh only adds the v2.1.3 acceptance evidence documents:
+
+- Bundled plugin real-render acceptance (docs/BUNDLED-PLUGIN-ACCEPTANCE.md): npr.illustration 1.2.0 real render PASS (deterministic 96 frames, 0.5 s, 360x640); blender.npr-scene 0.4.0 real Blender 5.3 render PASS (96 frames, 540x960, BT.709/tv, deterministic, 5.3–5.4 s; fail-closed without Blender).
+- Update/rollback acceptance (docs/UPDATE-ROLLBACK-ACCEPTANCE.md): v2.1.2 → v2.1.3 UPDATE/ROLLBACK PASS 117/117 with 4 low-severity residuals — R1 update metadata product_version/build_id not refreshed; R2 root MANIFEST not replaced so verify covers the baseline only; R3 install.json bundled_plugins missing the newly installed blender entry; R4 rollback writes no receipt.
+
 ## What this patch release changes (v2.1.2 → v2.1.3)
 
 | Aspect | Change in 2.1.3 |
