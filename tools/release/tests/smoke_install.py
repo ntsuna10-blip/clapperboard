@@ -276,18 +276,13 @@ def main(argv=None) -> int:
     except ValueError:
         pass
     evidence["uninstall"] = uninstall_report
-    # Uninstall.cmd schedules its own removal after this process exits; give it a moment.
+    # Uninstall.cmd deletes its own launcher before the command returns; nothing is
+    # deferred on a timer (a delayed delete would also hit a reinstall started right
+    # afterwards), so a leftover Uninstall.cmd is a real failure.
     remaining = sorted(os.listdir(root)) if root.is_dir() else []
-    for _ in range(40):
-        if "Uninstall.cmd" not in remaining:
-            break
-        time.sleep(0.5)
-        remaining = sorted(os.listdir(root)) if root.is_dir() else []
     program_gone = not any((root / name).exists()
                            for name in ("versions", "runtime", "bin", "install", "docs", "LICENSES"))
-    # a running Uninstall.cmd can stay locked by its own cmd.exe process; that is
-    # the only tolerated leftover besides the data directory
-    unexpected = [name for name in remaining if name not in ("data", "Uninstall.cmd")]
+    unexpected = [name for name in remaining if name != "data"]
     record("uninstall", uninstall.returncode == 0 and program_gone
            and (root / "install.json").exists() is False and not unexpected,
            {"output": (uninstall.stdout or "")[-3000:], "remaining": remaining,

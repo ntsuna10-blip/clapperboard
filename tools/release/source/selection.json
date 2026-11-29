@@ -1,5 +1,5 @@
 {
-  "payload_note": "Public source tree: every payload entry is present at the repository root, including the bundled npr.illustration 1.2.0 plugin under plugins/npr.illustration/1.2.0/. Private production pipelines, story canon and internal records are excluded; the private-exclusion list is withheld.",
+  "payload_note": "Public source tree: every payload entry is present at the repository root, including the bundled npr.illustration 1.2.0 plugin under plugins/npr.illustration/1.2.0/. Private production pipelines, story canon and internal records are excluded; the private-exclusion list is withheld. Candidate h / product 2.1.1.",
   "payload": [
     "Setup-LS5.ps1",
     "Start Backend.cmd",

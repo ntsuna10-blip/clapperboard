@@ -2117,6 +2117,11 @@ def _normalize_plugin_stage_result(
     if creative:
         from production import creative_binding
         artifacts["stage_plugin"]["creative_sha256"] = creative_binding.digest(creative)
+    creative_reply = reply.get("creative") if isinstance(reply, dict) else None
+    if isinstance(creative_reply, dict):
+        # The adapter's own report of which creative primitives it applied /
+        # ignored; evidence only, never a substitute for the artifact SHAs.
+        artifacts["stage_plugin"]["creative_reply"] = creative_reply
     return artifacts
 
 
@@ -2190,6 +2195,67 @@ def _num_shots(ws: Path, tl: dict[str, Any] | None = None) -> int:
     return 8
 
 
+DIALOGUE_WINDOW_SCHEMA = "ls5-dialogue-window/1"
+
+
+def _dialogue_window_ms(ws: Path) -> dict[int, int]:
+    """Per-line spoken extent measured by the voice stage, if the workspace has it.
+
+    <ws>/inputs/dialogue_window.json is an optional content contract: the voice stage
+    measures the spoken extent of each TTS line (trailing silence is not performance)
+    and the timeline then follows the performed content instead of WAV padding. It is
+    only accepted for the lines it explicitly covers; missing/invalid data falls back
+    to the raw WAV duration so a broken measurement can never shorten a dialogue.
+    """
+    path = Path(ws) / "inputs" / "dialogue_window.json"
+    if not path.is_file():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(payload, dict) or payload.get("schema") != DIALOGUE_WINDOW_SCHEMA:
+        return {}
+    rows = payload.get("lines")
+    if not isinstance(rows, list):
+        return {}
+    windows: dict[int, int] = {}
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            continue
+        speech = row.get("speech_ms")
+        raw = row.get("raw_ms")
+        if isinstance(speech, bool) or not isinstance(speech, int) or speech <= 0:
+            continue
+        if isinstance(raw, int) and not isinstance(raw, bool) and 0 < raw < speech:
+            continue
+        windows[index] = speech
+    return windows
+
+
+def _planned_shot_frames(ws: Path, num_shots: int, fps: int) -> dict[int, int]:
+    """Content-derived per-shot base frames from the validated director plan."""
+    path = Path(ws) / "inputs" / "director_plan.json"
+    if not path.is_file():
+        return {}
+    try:
+        plan = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    shots = plan.get("shots") if isinstance(plan, dict) else None
+    if not isinstance(shots, list):
+        return {}
+    planned: dict[int, int] = {}
+    for index, shot in enumerate(shots, start=1):
+        if index > num_shots:
+            break
+        duration = shot.get("duration_ms") if isinstance(shot, dict) else None
+        if isinstance(duration, bool) or not isinstance(duration, int) or duration <= 0:
+            continue
+        planned[index] = -(-duration * fps // 1000)  # ceil to a whole frame
+    return planned
+
+
 def _default_audio_prep(job: dict[str, Any], data_dir: Path) -> dict[str, Any]:
     ws = Path(job["workspace_dir"])
     inputs = ws / "inputs"
@@ -2207,26 +2273,41 @@ def _default_audio_prep(job: dict[str, Any], data_dir: Path) -> dict[str, Any]:
         from production.local_voice_exec import synthesize_job_dialogue
         synthesize_job_dialogue(ws, data_dir)
 
+    # Optional content windows measured by the voice stage: the timeline follows the
+    # spoken performance, not the trailing silence the TTS model happens to pad with.
+    windows = _dialogue_window_ms(ws)
     cues_by_shot: dict[int, list[int]] = {}
     wav_durs: dict[int, int] = {}
+    speech_durs: dict[int, int] = {}
     for i, cue in enumerate(dialogue):
         w = inputs / "dialogue" / f"line-{i:04d}.wav"
         if w.is_file():
             with wave.open(str(w), "rb") as wf:
-                dur_ms = round(wf.getnframes() * 1000 / wf.getframerate())
+                raw_ms = round(wf.getnframes() * 1000 / wf.getframerate())
         else:
-            dur_ms = 2000
-        wav_durs[i] = dur_ms
+            raw_ms = 2000
+        wav_durs[i] = raw_ms
+        speech = windows.get(i)
+        speech_durs[i] = speech if isinstance(speech, int) and 0 < speech <= raw_ms else raw_ms
         sh = int(cue["shot"])
-        cues_by_shot.setdefault(sh, []).append(dur_ms)
+        cues_by_shot.setdefault(sh, []).append(speech_durs[i])
 
     wav_ms_by_shot: dict[int, int] = {}
     for sh, durs in cues_by_shot.items():
-        # 250ms lead-in + sum of cue durations + 250ms inter-cue gaps + 250ms tail margin
+        # 250ms lead-in + sum of spoken cue durations + 250ms inter-cue gaps
+        # + 250ms tail margin (the AUDIO_PREP rhythm contract)
         wav_ms_by_shot[sh] = 250 + sum(durs) + 250 * max(0, len(durs) - 1) + 250
 
     num_shots = _num_shots(ws)
-    shot_frames = compute_retimed_shot_frames(wav_ms_by_shot, num_shots=num_shots, pad_ms=0)
+    fps = 24
+    voice_frames = compute_retimed_shot_frames(wav_ms_by_shot, num_shots=num_shots,
+                                               base_frames=90, pad_ms=0)
+    # Content-derived plan durations raise a shot's base; the dialogue window is
+    # still a hard floor, so a longer plan never truncates a WAV and a longer
+    # performance never gets cut by a shorter plan.
+    planned_frames = _planned_shot_frames(ws, num_shots, fps)
+    shot_frames = compute_retimed_shot_frames(wav_ms_by_shot, num_shots=num_shots,
+                                              base_frames_by_shot=planned_frames, pad_ms=0)
     shot_starts_ms: dict[int, int] = {}
     shot_ends_ms: dict[int, int] = {}
     cur = 0
@@ -2240,7 +2321,7 @@ def _default_audio_prep(job: dict[str, Any], data_dir: Path) -> dict[str, Any]:
     for i, cue in enumerate(dialogue):
         sh = int(cue["shot"])
         s_ms = shot_starts_ms[sh] + 250 if sh not in shot_cursor_ms else shot_cursor_ms[sh] + 250
-        e_ms = s_ms + wav_durs[i]
+        e_ms = s_ms + speech_durs[i]
         if e_ms > shot_ends_ms[sh]:
             raise AutoStageError("ASSET_QA_FAILED", f"Cue {i} ({s_ms}-{e_ms}ms) exceeds shot {sh} end ({shot_ends_ms[sh]}ms)")
         shot_cursor_ms[sh] = e_ms
@@ -2251,6 +2332,7 @@ def _default_audio_prep(job: dict[str, Any], data_dir: Path) -> dict[str, Any]:
             "start_ms": s_ms,
             "end_ms": e_ms,
             "wav_ms": wav_durs[i],
+            "speech_ms": speech_durs[i],
             "text_zh_raw": cue.get("text", ""),
             "text_en": cue.get("text_en", ""),
         }
@@ -2259,11 +2341,22 @@ def _default_audio_prep(job: dict[str, Any], data_dir: Path) -> dict[str, Any]:
         cues_out.append(entry)
 
     total_frames = sum(shot_frames.values())
+    shot_plan = {}
+    for n in range(1, num_shots + 1):
+        voice = int(voice_frames[str(n)])
+        planned = int(planned_frames.get(n, 0) or 0)
+        shot_plan[str(n)] = {
+            "planned_frames": planned or None,
+            "dialogue_frames": voice,
+            "frames": int(shot_frames[str(n)]),
+            "basis": "planned" if planned and planned >= voice else "dialogue-window",
+        }
     tl = {
         "shot_frames": shot_frames,
         "total_frames": total_frames,
         "total_dur_s": total_frames / 24.0,
         "cues": cues_out,
+        "shot_plan": shot_plan,
     }
     fence = job.get("_artifact_fence")
     if fence is not None:

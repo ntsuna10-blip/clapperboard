@@ -46,7 +46,6 @@
 .home-chip[data-tone="trial"] { color: var(--accent); border-color: currentColor; }
 
 .home-story { border-top: 1px solid var(--border); padding: 12px 0 2px; }
-.home-story:first-of-type { border-top: 0; padding-top: 0; }
 .home-story > summary { cursor: pointer; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
 .home-story > summary strong { font-size: 1.02rem; }
 .home-shots { list-style: none; margin: 10px 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
@@ -57,7 +56,7 @@
 
 .home-list { list-style: none; margin: 0; padding: 0; }
 .home-list > li { padding: 9px 0; border-top: 1px solid var(--border); display: grid; gap: 3px; min-width: 0; }
-.home-list > li:first-child { border-top: 0; padding-top: 0; }
+.home-story:first-of-type, .home-list > li:first-child { border-top: 0; padding-top: 0; }
 .home-list code, .home-results code { font-size: .8rem; overflow-wrap: anywhere; }
 .home-link { border: 0; background: none; padding: 0; color: var(--accent); font: inherit; text-align: left; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
 .home-results:empty { display: none; }

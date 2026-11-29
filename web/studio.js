@@ -240,6 +240,7 @@ const lookupReceipt = async (id) => {
       if (result.status === 'UNKNOWN') {
         RETRY_BUTTON.hidden = false;
       } else {
+        if (['SAVED', 'BLOCKED'].includes(result.status)) clearSavedDraft(pendingSave.snapshot);
         pendingSave = null;
         showFeedback('#save-feedback', '已查回原收據。');
       }
@@ -268,6 +269,7 @@ const saveReceipt = async () => {
     if (response.ok && result.operation_id === payload.operation_id && result.snapshot) {
       pendingSave = null;
       renderReceipt(result);
+      clearSavedDraft(payload.snapshot);
       showFeedback('#save-feedback', '已保存。可用原操作 ID 查回快照。');
     } else if (response.status === 409) {
       showFeedback('#save-feedback', result.message);
@@ -335,3 +337,144 @@ if (INITIAL_OPERATION) {
   OPERATION_FIELD.value = INITIAL_OPERATION;
   void lookupReceipt(INITIAL_OPERATION.toLowerCase());
 }
+
+
+/* ---------- 單鏡表單未保存草稿（H10） ----------
+ * 只把五個文字欄位寫進 localStorage：故事、鏡頭描述、生成提示詞、語言、畫幅。
+ * 不存參考圖、API 回應、金鑰或任何私有資料；草稿有欄位長度上限、整體大小上限與
+ * 七天有效期，過期或格式不符就丟棄。頁面重載後只在表單仍是空白、且不是收據深連結時
+ * 還原草稿，因此不會覆寫伺服器帶入或使用者已輸入的內容。保存成功或表單重設後清除。 */
+const DRAFT_KEY = 'ls4-studio-shot-draft';
+const DRAFT_VERSION = 1;
+const DRAFT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const DRAFT_MAX_CHARS = 24000;
+const DRAFT_SAVE_DEBOUNCE_MS = 300;
+const DRAFT_FIELD_LIMITS = { story: 10000, shot: 4000, prompt: 8000, language: 40, aspect: 16 };
+const DRAFT_FIELDS = {
+  story: select('#story'),
+  shot: select('#shot'),
+  prompt: select('#prompt'),
+  language: select('#language'),
+  aspect: select('#aspect'),
+};
+let draftTimer = 0;
+// 保存成功或重設後暫停自動保存，避免表單殘值在離開頁面時又被寫回草稿。
+let draftSuspended = false;
+
+const draftStorage = () => {
+  try { return window.localStorage; } catch { return null; }
+};
+
+const forgetDraft = () => {
+  try { draftStorage()?.removeItem(DRAFT_KEY); } catch { /* 無儲存時表單仍可用 */ }
+};
+
+const draftValues = () => Object.fromEntries(
+  Object.entries(DRAFT_FIELDS).map(([name, field]) => [name, field.value]));
+
+const draftHasContent = () => ['story', 'shot', 'prompt', 'language']
+  .some((name) => DRAFT_FIELDS[name].value.trim()) || Boolean(DRAFT_FIELDS.aspect.value);
+
+const readDraft = () => {
+  let raw;
+  try { raw = draftStorage()?.getItem(DRAFT_KEY); } catch { return null; }
+  if (!raw) return null;
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch { forgetDraft(); return null; }
+  if (parsed?.version !== DRAFT_VERSION || typeof parsed.saved_at !== 'number'
+      || !parsed.fields || typeof parsed.fields !== 'object') {
+    forgetDraft();
+    return null;
+  }
+  const age = Date.now() - parsed.saved_at;
+  // 只還原近期草稿；時鐘大幅偏移或過期的一律丟棄。
+  if (age > DRAFT_TTL_MS || age < -5 * 60 * 1000) {
+    forgetDraft();
+    return null;
+  }
+  const draft = {};
+  for (const [name, limit] of Object.entries(DRAFT_FIELD_LIMITS)) {
+    if (typeof parsed.fields[name] !== 'string') {
+      forgetDraft();
+      return null;
+    }
+    draft[name] = parsed.fields[name].slice(0, limit);
+  }
+  return draft;
+};
+
+const writeDraft = () => {
+  if (!draftHasContent()) {
+    forgetDraft();
+    return;
+  }
+  const fields = draftValues();
+  if (Object.values(fields).reduce((total, value) => total + value.length, 0) > DRAFT_MAX_CHARS) {
+    forgetDraft();
+    return;
+  }
+  try {
+    draftStorage()?.setItem(DRAFT_KEY, JSON.stringify({
+      version: DRAFT_VERSION,
+      saved_at: Date.now(),
+      fields,
+    }));
+  } catch { /* 無儲存時表單仍可用 */ }
+};
+
+const restoreDraft = () => {
+  // 收據深連結以伺服器內容為主，不由本機草稿接手。
+  if (PAGE_PARAMS.has('operation')) return;
+  if (SHOT_FIELDS.disabled || draftHasContent()) return;
+  const draft = readDraft();
+  if (!draft) return;
+  for (const [name, field] of Object.entries(DRAFT_FIELDS)) field.value = draft[name];
+  if (![...DRAFT_FIELDS.aspect.options].some((option) => option.value === DRAFT_FIELDS.aspect.value)) {
+    DRAFT_FIELDS.aspect.value = '';
+  }
+};
+
+function clearSavedDraft(snapshot) {
+  draftSuspended = true;
+  clearTimeout(draftTimer);
+  const saved = snapshot ?? {};
+  const values = {
+    story: String(saved.story ?? ''),
+    shot: String(saved.shot ?? ''),
+    prompt: String(saved.prompt ?? ''),
+    language: String(saved.variant?.language ?? ''),
+    aspect: String(saved.variant?.aspect_ratio ?? ''),
+  };
+  const draft = readDraft();
+  // 只清掉與這次保存內容相同的草稿，避免蓋掉其他分頁較新的輸入。
+  if (draft && Object.entries(values).every(([name, value]) => draft[name] === value)) forgetDraft();
+}
+
+const scheduleDraft = () => {
+  draftSuspended = false;
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(writeDraft, DRAFT_SAVE_DEBOUNCE_MS);
+};
+const flushDraft = () => {
+  if (draftSuspended) return;
+  clearTimeout(draftTimer);
+  writeDraft();
+};
+
+if (!Object.values(DRAFT_FIELDS).some((field) => !field)) {
+  SHOT_FORM.addEventListener('input', scheduleDraft);
+  SHOT_FORM.addEventListener('change', scheduleDraft);
+  SHOT_FORM.addEventListener('reset', () => {
+    draftSuspended = true;
+    clearTimeout(draftTimer);
+    forgetDraft();
+  });
+  window.addEventListener('pagehide', flushDraft);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushDraft();
+  });
+  // 還原放在 DOMContentLoaded，等 home.js 先記下載入時的表單狀態，草稿才算未保存變更。
+  if (document.readyState === 'complete') restoreDraft();
+  else document.addEventListener('DOMContentLoaded', restoreDraft);
+}
+

@@ -1,8 +1,10 @@
 import concurrent.futures
 import json
+import re
 import socket
 import struct
 import threading
+from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
@@ -40,7 +42,7 @@ def test_first_episode_missing_and_corrupt(studio_server, tmp_path):
 def test_about_and_favicon(studio_server):
     with get(studio_server, '/api/about') as response:
         about = json.load(response)
-    assert (about['name'], about['version'], about['author'], about['license']) == ('拍板', '2.1.0', '林宏達', 'GPL-3.0')
+    assert (about['name'], about['version'], about['author'], about['license']) == ('拍板', '2.1.1', '林宏達', 'GPL-3.0')
     with get(studio_server, '/favicon.ico') as response:
         assert response.status == 204
 
@@ -334,4 +336,121 @@ def test_services_zero_cap_is_explained_and_dialog_header_sticks(studio_server):
         title, box = dialog.locator('.pane-title').bounding_box(), dialog.bounding_box()
         assert abs(title['y'] - box['y']) <= 2, (title, box)
         assert page.evaluate('document.documentElement.scrollWidth - window.innerWidth') <= 0
+
+
+DRAFT_KEY = 'ls4-studio-shot-draft'
+DRAFT_FIELDS = {'story', 'shot', 'prompt', 'language', 'aspect'}
+
+
+def dismiss_onboarding(page):
+    panel = page.locator('#onboarding-panel')
+    if panel.count() and panel.first.is_visible():
+        close = panel.get_by_role('button', name='關閉')
+        if close.count():
+            close.first.click()
+            page.wait_for_timeout(300)
+
+
+def open_single_shot(page, origin):
+    page.goto(origin + "/", wait_until="domcontentloaded")
+    page.wait_for_timeout(900)
+    dismiss_onboarding(page)
+    page.locator("#desktop-open-workspace").click()
+    page.wait_for_timeout(500)
+
+
+def test_single_shot_draft_survives_reload_and_clears_after_save(studio_server, tmp_path):
+    from playwright.sync_api import expect, sync_playwright
+
+    origin = f"http://127.0.0.1:{studio_server.server_port}"
+    with sync_playwright() as playwright, playwright.chromium.launch(channel="chrome") as browser:
+        page = browser.new_page(viewport={"width": 1280, "height": 900})
+        open_single_shot(page, origin)
+
+        # H10: fill the three single-shot fields and let the debounced autosave run.
+        page.locator("#story").fill("草稿保存測試故事")
+        page.locator("#shot").fill("草稿保存測試鏡頭")
+        page.locator("#prompt").fill("草稿保存測試提示詞")
+        page.wait_for_timeout(500)
+        stored = page.evaluate("(key) => JSON.parse(localStorage.getItem(key))", DRAFT_KEY)
+        assert stored and stored["version"] == 1
+        assert set(stored["fields"]) == DRAFT_FIELDS
+        # The draft is bounded text only: no image, receipt or credential payload.
+        assert stored["fields"]["story"] == "草稿保存測試故事"
+        assert "reference" not in json.dumps(stored, ensure_ascii=False)
+
+        # Reload exactly like a lost tab; the draft is restored when the form reopens.
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_timeout(900)
+        dismiss_onboarding(page)
+        page.locator("#desktop-open-workspace").click()
+        page.wait_for_timeout(500)
+        expect(page.locator("#story")).to_have_value("草稿保存測試故事")
+        expect(page.locator("#shot")).to_have_value("草稿保存測試鏡頭")
+        expect(page.locator("#prompt")).to_have_value("草稿保存測試提示詞")
+        page.screenshot(path=str(tmp_path / "draft-restored-after-reload.png"), full_page=True)
+
+        # A successful save clears the draft, and leaving the page must not re-save it.
+        # The save button is a native submit, so fill the required version fields first.
+        page.locator("#language").fill("繁體中文")
+        page.locator("#aspect").select_option("16:9")
+        page.wait_for_timeout(500)
+        page.get_by_role("button", name="保存單鏡快照").click()
+        expect(page.locator("#save-feedback")).to_contain_text("已保存")
+        assert page.evaluate("(key) => localStorage.getItem(key)", DRAFT_KEY) is None
+        page.screenshot(path=str(tmp_path / "draft-cleared-after-save.png"), full_page=True)
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_timeout(900)
+        dismiss_onboarding(page)
+        page.locator("#desktop-open-workspace").click()
+        page.wait_for_timeout(500)
+        expect(page.locator("#story")).to_have_value("")
+        expect(page.locator("#shot")).to_have_value("")
+        expect(page.locator("#prompt")).to_have_value("")
+
+        # A form reset also drops the draft instead of restoring it later.
+        page.locator("#story").fill("重設前草稿")
+        page.wait_for_timeout(500)
+        assert page.evaluate("(key) => localStorage.getItem(key)", DRAFT_KEY) is not None
+        page.evaluate("""() => {
+            const button = document.createElement('button');
+            button.type = 'reset';
+            button.setAttribute('form', 'shot-form');
+            button.hidden = true;
+            document.body.append(button);
+            button.click();
+            button.remove();
+        }""")
+        page.wait_for_timeout(200)
+        assert page.evaluate("(key) => localStorage.getItem(key)", DRAFT_KEY) is None
+        expect(page.locator("#story")).to_have_value("")
+
+        # Receipt deep links never get overwritten by a local draft.
+        page.evaluate("""(key) => localStorage.setItem(key, JSON.stringify({
+            version: 1, saved_at: Date.now(),
+            fields: {story: '不應覆寫收據的草稿', shot: '', prompt: '', language: '', aspect: ''},
+        }))""", DRAFT_KEY)
+        page.goto(origin + "/?operation=11111111-2222-4333-8444-555555555555",
+                  wait_until="domcontentloaded")
+        page.wait_for_timeout(900)
+        dismiss_onboarding(page)
+        page.locator("#desktop-open-workspace").click()
+        page.wait_for_timeout(500)
+        expect(page.locator("#story")).to_have_value("")
+
+
+def test_shipped_stylesheets_stay_within_duplicate_rule_budget():
+    """J02: the shipped web/*.css must stay within the acceptance duplicate budget."""
+    css_dir = Path(__file__).resolve().parents[1] / "web"
+    bodies = {}
+    for path in sorted(css_dir.glob("*.css")):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for match in re.finditer(r"([^{}]+)\{([^{}]*)\}", text):
+            body = " ".join(match.group(2).split())
+            if body:
+                bodies.setdefault(body, []).append(" ".join(match.group(1).split()))
+    duplicates = sum(len(selectors) - 1 for selectors in bodies.values() if len(selectors) > 1)
+    # Candidate g J02 uses a budget of 40 duplicate rule bodies; the dedupe leaves 28.
+    assert duplicates <= 40, duplicates
+
 

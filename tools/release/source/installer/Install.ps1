@@ -94,8 +94,12 @@ if ($LASTEXITCODE -ne 0) {
     Write-Error ("bundled runtime import check failed: " + ($importOutput -join " "))
     exit 1
 }
-$ffprobeOutput = & $ffprobe -version 2>&1 | Select-Object -First 1
+# Read the whole process output before selecting the first line: piping a native
+# command into Select-Object -First 1 closes the pipeline early, so PowerShell can
+# stop ffprobe and report a non-zero exit code for a healthy runtime.
+$ffprobeLines = @(& $ffprobe -version 2>&1)
 if ($LASTEXITCODE -ne 0) { Write-Error "bundled ffprobe failed to start"; exit 1 }
+$ffprobeOutput = $ffprobeLines | Select-Object -First 1
 
 $dataDir = Join-Path $rootFull "data"
 New-Item -ItemType Directory -Force -Path $dataDir | Out-Null

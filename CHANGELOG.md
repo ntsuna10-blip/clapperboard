@@ -2,9 +2,28 @@
 
 本檔記錄公開發行與公開原始碼的變更。發行包的建置證據另見 RELEASE-EVIDENCE.md 與 GitHub Release notes。
 
-## 2.1.0 — 公開原始碼（來源 commit d5020d8）
+## 2.1.1 — 2026-12-01（patch release；來源 commit bc5f7b3）
 
-最終候選為 2.1.0-release-20261201g（來源 d5020d8，ZIP SHA-256 06006537d01fb27cddea8415cb1e6f6eb660566772386bdc90153c91e1521725、114,311,957 bytes、2,094 members）。candidate e（20261201e）含私有頻道標籤、candidate f（20261201f）含 F09/F10 發行阻斷缺陷，兩者均已作廢，不得發布。
+Patch release on the v2.1.0 line. Candidate h: 2.1.1-release-20261201h，ZIP SHA-256 4aed2d1233b50706364c6e28bb1e9750ad800b9da7603f80521667cbb857ea25、114,318,133 bytes、2094 members、payload 213 files（含 bundled npr.illustration 1.2.0）、i18n 1477 keys。
+
+### Fixed
+
+- I05：卸載後立即重裝到同一 root 失敗（Install.cmd rc 1、Uninstall.cmd 缺失、install.json 未寫入）。Uninstall.cmd 在 return 前自刪 launcher（僅 rc 0、無 detached timer）；Uninstall.ps1 最後才移除 install.json；Install.ps1 先收完整 ffprobe 輸出再取第一行；新增真實 installer-lifecycle 回歸測試，安裝 smoke 25/25（含 reinstall 回歸）。
+- H10：重新載入後未保存的單鏡草稿遺失 → studio.js 草稿 autosave/restore。
+- J02：home.css/studio.css 重複 CSS 去重。
+- v2.1.0 線的 F09/F10：200 空首集 API 不再顯示讀取錯誤，改渲染空狀態（已含於本 2.1.1 lineage）。
+- i18n：首集字串後目錄重新同步至 1477 keys，既有譯文重映射，extract/check 對等。
+
+### Notes
+
+- 產品版本識別改為 2.1.1（/api/about、install/update receipt、version.json、production/release.json）；產品名 拍板、作者林宏達、授權 GPL-3.0 不變。
+- candidate e（私有頻道標籤）、candidate f（F09/F10）、candidate g（I05）均不得發布；僅 candidate h 可發布。
+- 驗證範圍：dev-env，不是乾淨 Windows；修正後 harness 先前回報 97/100，candidate h focused rerun 進行中；雲端 E2E、GPU/長跑、簽章與法務仍待處理。
+
+## 2.1.0 — 已被 2.1.1 patch release 取代
+
+
+最終候選為 2.1.0-release-20261201h（來源 bc5f7b3，ZIP SHA-256 4aed2d1233b50706364c6e28bb1e9750ad800b9da7603f80521667cbb857ea25、114,311,957 bytes、2,094 members）。candidate e（20261201e）含私有頻道標籤、candidate f（20261201f）含 F09/F10 發行阻斷缺陷，兩者均已作廢，不得發布。
 
 ### Added
 
