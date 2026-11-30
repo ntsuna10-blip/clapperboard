@@ -254,7 +254,7 @@ class HostAdmission:
             db.commit()
             return settled
 
-    def claim(self, receipt_uri, current, operation, provider, parent, kind):
+    def claim(self, receipt_uri, current, operation, provider, parent, kind, *, strict_empty=False):
         if not current.in_transaction:
             raise RuntimeError("Host admission requires a receipt write transaction")
         try:
@@ -264,6 +264,8 @@ class HostAdmission:
                     "SELECT receipt_uri,operation_id,provider_job_id,device,inode FROM host_active"
                 ).fetchone()
                 if slot:
+                    if strict_empty:
+                        return "HOST_BUSY"
                     try:
                         attempted = db.execute(
                             "SELECT 1 FROM host_prompt_attempt WHERE provider_job_id=?", (slot[2],),
@@ -291,6 +293,29 @@ class HostAdmission:
                 return "CLAIMED"
         except (OSError, sqlite3.Error):
             return "HOST_LEDGER_UNAVAILABLE"
+
+    def release_own_terminal(self, receipt_uri, operation, provider):
+        """Remove only this caller's matching, durably terminal reservation."""
+        try:
+            with closing(self.connect()) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                slot = db.execute(
+                    "SELECT receipt_uri,operation_id,provider_job_id,device,inode FROM host_active"
+                ).fetchone()
+                if not slot or slot[:3] != (receipt_uri, operation, provider):
+                    return False
+                with closing(sqlite3.connect(receipt_uri + "?mode=ro", uri=True, timeout=0)) as receipt:
+                    if receipt_identity(receipt) != (slot[3], slot[4]):
+                        return False
+                    row = receipt.execute("SELECT is_active,outcome FROM gpu_operations_v1 "
+                                          "WHERE operation_id=? AND provider_job_id=?",
+                                          (operation, provider)).fetchone()
+                    if not row or row[0] != 0 or row[1] not in _TERMINAL:
+                        return False
+                db.execute("DELETE FROM host_active WHERE slot=1")
+                return True
+        except (OSError, sqlite3.Error):
+            return False
 
 
 def receipt_identity(db):

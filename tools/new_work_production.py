@@ -32,11 +32,11 @@ Provenance. A story spec declares source.kind either "dev-cli-generated" (develo
 --spec/--generate input) or "provider" (--generate-provider: production creative text through
 the installed shot_assist.WritingAssistance path and the Studio provider settings). The
 provider path is authorised but not enabled on every machine: it needs a valid API key and
-sanity cap (max_cost > the quoted estimate), see <internal-docs>/MODEL-SOURCE-AUDIT.md.
+sanity cap (max_cost > the quoted estimate), see .local/dsh-plugin-arch/MODEL-SOURCE-AUDIT.md.
 A provider story is recorded as production creative input with operation/model/usage/cost
 provenance; the runner never falls back to agent.external-cli and never fabricates a story.
 Plugin registry state for the run data dir is an exact read-only copy of an installed registry
-(default <data-dir>/plugins); the formal data dir itself is never written by this tool.
+(default %LS5_ROOT%\data\plugins); the formal data dir itself is never written by this tool.
 
 Write confinement. Every path this tool writes (run dir, data dir, evidence, receipt) is
 resolved through RunScope and must stay under --run-dir; --run-dir is also the data dir,
@@ -45,11 +45,11 @@ so the whole pipeline writes only there.
 Usage:
     python tools/new_work_production.py story --run-dir R --spec story.json
     python tools/new_work_production.py story --run-dir R --generate --cli claude ^
-        --plugins-from <data-dir>/plugins
+        --plugins-from %LS5_ROOT%\data\plugins
     python tools/new_work_production.py story --run-dir R --generate-provider openai
     python tools/new_work_production.py story --run-dir R --generate-provider gemini ^
-        --premise "雨夜收攤" [--provider-db <data-dir>/receipts.sqlite3]
-    python tools/new_work_production.py run --run-dir R [--plugins-from <data-dir>/plugins]
+        --premise "雨夜收攤" [--provider-db %LS5_ROOT%\data\receipts.sqlite3]
+    python tools/new_work_production.py run --run-dir R [--plugins-from %LS5_ROOT%\data\plugins]
     python tools/new_work_production.py run --run-dir R --music-bed ASSET.wav ^
         --music-gain-db -16 [--series S ...]
     python tools/new_work_production.py run --run-dir R --series S --music-from-series
@@ -67,7 +67,7 @@ Warnings are recorded in the receipt and the series state; errors and anti-formu
 raise before a job is created, and --allow-similar records an explicit override.  --reuse-from
 merges the prior accepted director-card style profile and voice settings into the new story
 one field at a time (the story may override individual fields).  The series state root is
-caller supplied (default <series-state-dir>) and the formal data root <data-dir> is
+caller supplied (default %LS5_ROOT%\.local\series-state) and the formal data root %LS5_ROOT%\data is
 never written.
 """
 from __future__ import annotations
@@ -125,16 +125,18 @@ CONTENT_SOURCE_RELATIVE = "inputs/content_source.json"
 VOICE_CAPABILITY, VOICE_PLUGIN = capability_catalog.required_production_plugins()[0]
 STAGE_PLUGINS: dict[str, tuple[str, str]] = capability_catalog.plugin_stage_plugins()
 REQUIRED_PLUGINS: tuple[tuple[str, str], ...] = capability_catalog.required_production_plugins()
-DEFAULT_PLUGINS_FROM = Path(r"<data-dir>/plugins")
+DEFAULT_PLUGINS_FROM = (Path(os.environ.get("LS5_DATA_ROOT") or Path(__file__).resolve().parent.parent / "data") / "plugins")
 STORY_SHOTS_MIN = 2
 STORY_SHOTS_MAX = 3
 # Production creative text goes through the installed Studio writing-assistance path
 # (shot_assist.WritingAssistance + provider_settings), never through a parallel provider
 # client and never through the development-time agent.external-cli plugin.
 PROVIDER_SOURCE_KIND = "provider"
-PROVIDER_CHOICES = ("openai", "gemini")
-STORY_SOURCE_KINDS = ("dev-cli-generated", PROVIDER_SOURCE_KIND)
-DEFAULT_PROVIDER_DB = Path(r"<data-dir>/receipts.sqlite3")
+LOCAL_PROVIDER = "local-llama-cpp"
+LOCAL_SOURCE_KIND = "local-llama-cpp"
+PROVIDER_CHOICES = ("openai", "gemini", LOCAL_PROVIDER)
+STORY_SOURCE_KINDS = ("dev-cli-generated", PROVIDER_SOURCE_KIND, LOCAL_SOURCE_KIND)
+DEFAULT_PROVIDER_DB = (Path(os.environ.get("LS5_DATA_ROOT") or Path(__file__).resolve().parent.parent / "data") / "receipts.sqlite3")
 LOCAL_TIMEZONE = timezone(timedelta(hours=8))  # Asia/Taipei, the production calendar day
 PROVIDER_INSTRUCTION_MAX_CHARS = 1800  # shot_assist.WritingQuote.text limit
 PROVIDER_UNKNOWN_RETRY_LIMIT = 1
@@ -388,9 +390,12 @@ def validate_story_spec(raw: Any) -> dict[str, Any]:
     _require(isinstance(source, dict), "story source provenance is required")
     _require(source.get("kind") in STORY_SOURCE_KINDS,
              'story source.kind must be "dev-cli-generated" (development-time input) or '
-             '"provider" (production creative text through the configured Studio provider)')
-    if source.get("kind") == PROVIDER_SOURCE_KIND:
+             '"provider" or "local-llama-cpp" (production creative text)')
+    if source.get("kind") in (PROVIDER_SOURCE_KIND, LOCAL_SOURCE_KIND):
         _require_provider_source(source)
+        _require((source.get("provider") == LOCAL_PROVIDER) ==
+                 (source.get("kind") == LOCAL_SOURCE_KIND),
+                 "local provider and local source kind must agree")
     _require(isinstance(spec.get("characters"), dict) and bool(spec["characters"]),
              "story characters are required")
     _require(isinstance(spec.get("settings"), dict) and bool(spec["settings"]),
@@ -710,6 +715,54 @@ def build_director_plan(spec: dict[str, Any],
     return plan
 
 
+def verify_local_story_receipt(run_dir: Path, spec: dict[str, Any]) -> None:
+    """Bind a local creative input to its persisted writing and GPU receipts."""
+    source = spec["source"]
+    if source.get("kind") != LOCAL_SOURCE_KIND:
+        return
+    import local_writing
+    import shot_assist
+    try:
+        scope = RunScope(run_dir)
+        evidence = json.loads(scope.path("evidence/provider-generation.json").read_text(encoding="utf-8"))
+        instruction = build_provider_story_instruction(evidence["brief"], evidence["shots"])
+        instruction_hash = hashlib.sha256(instruction.encode("utf-8")).hexdigest()
+        request = shot_assist.WritingQuote(provider=LOCAL_PROVIDER, target="story", text=instruction)
+        model, payload, _ = shot_assist.writing_parameters(request)
+        digest = shot_assist.writing_digest(LOCAL_PROVIDER, model, payload)
+        db_path = scope.path("provider/provider-settings.sqlite3")
+        with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            row = db.execute("SELECT payload_sha256,receipt FROM writing_assistance_v1 WHERE operation_id=?",
+                             (source["operation_id"],)).fetchone()
+            _require(row is not None and row[0] == digest, "local writing request receipt mismatch")
+            receipt = json.loads(row[1])
+            local = receipt["local_receipt"]
+            lease = local["lease_operation_id"]
+            gpu = db.execute("SELECT is_active,outcome,provider_job_id FROM gpu_operations_v1 WHERE operation_id=?",
+                             (lease,)).fetchone()
+            parent = db.execute("SELECT parent_operation_id FROM gpu_reservation_parents_v1 WHERE operation_id=?",
+                                (lease,)).fetchone()
+        profile = next(p for p in local_writing.PROFILES if p["alias"] == receipt["model"])
+        _require(instruction_hash == source["instruction_sha256"] == evidence["instruction_sha256"],
+                 "local writing instruction receipt mismatch")
+        _require(receipt.get("status") == "DRAFT" and receipt.get("operation_id") == source["operation_id"]
+                 and receipt.get("model") == source["model"] and receipt.get("usage") == source["usage"]
+                 and receipt.get("response_id") == source["response_id"]
+                 and receipt.get("estimated_cost_cents") == source["estimated_cost_cents"] == 0,
+                 "local writing result receipt mismatch")
+        _require(local.get("transport") == "loopback" and local.get("host_admission") == "CLAIMED"
+                 and local.get("model_sha256") == profile["model_sha256"]
+                 and local.get("runtime_sha256") == profile["binary_sha256"]
+                 and local.get("runtime_dll_sha256") == profile["dll_sha256"]
+                 and gpu == (0, "COMPLETED", lease) and parent == (source["operation_id"],),
+                 "local execution or GPU receipt mismatch")
+        raw = _extract_json_object(receipt["text"])
+        raw.update(schema=STORY_SCHEMA, mode="custom_story", source=source)
+        _require(validate_story_spec(raw) == spec, "local story differs from writing receipt")
+    except (OSError, ValueError, KeyError, TypeError, StopIteration, sqlite3.Error) as exc:
+        raise NewWorkError("LOCAL_RECEIPT_INVALID", "local writing receipt unavailable or invalid") from exc
+
+
 def stage_story(run_dir: Path, *, spec_path: Path | None = None,
                 spec: dict[str, Any] | None = None,
                 content_from: Path | None = None,
@@ -731,6 +784,7 @@ def stage_story(run_dir: Path, *, spec_path: Path | None = None,
         spec = load_story_file(Path(spec_path))
     else:
         spec = validate_story_spec(spec)
+    verify_local_story_receipt(run_dir, spec)
     explicit_style = isinstance(spec.get("style"), dict) and bool(spec["style"])
     resolution: dict[str, Any] | None = None
     if not explicit_style:
@@ -1710,8 +1764,8 @@ def engine_evidence() -> dict[str, Any]:
         "ffmpeg": {"path": str(ffmpeg), "exists": ffmpeg.is_file(),
                    "version": _first_line([str(ffmpeg), "-version"]) if ffmpeg.is_file() else None},
         "ffprobe": {"path": str(ffprobe), "exists": ffprobe.is_file()},
-        "vox_runtime": {"python": r"<tools-dir>\vox-native-tts\Scripts\python.exe",
-                        "model": r"<models-dir>/VoxCPM2"},
+        "vox_runtime": {"python": r"%LS5_ROOT%\.tools\vox-native-tts\Scripts\python.exe",
+                        "model": r"D:\models\VoxCPM2"},
     }
 
 
@@ -2036,7 +2090,7 @@ def _anti_slop_items(measure: dict[str, Any], master: dict[str, Any],
             "分鏡與對白證據，不以單一檢查宣稱通過", story_evidence)
     for number in (86, 87, 89):
         add(number, "blocked_by_assets",
-            "現裝 npr.illustration 1.2.0 與 blender.npr-scene 0.3.0 只渲染內建 internal sample "
+            "現裝 npr.illustration 1.2.0 與 blender.npr-scene 0.3.0 只渲染內建 內建樣板 "
             "樣板角色（固定幾何/材質，無臉部綁定、表情或角色資產控制；0.3.0 只多接受"
             "CLIPS creative 的鏡頭/入退場/手臂振幅），無從驗證或修正眼神/材質/表情",
             {"clips": measure.get("shots")})
@@ -2071,7 +2125,7 @@ def _anti_slop_items(measure: dict[str, Any], master: dict[str, Any],
         "已量測各鏡頭 mid-frame mean-RGB / luma 與跨鏡差異；光影一致性判斷仍須人類/多模態覆核",
         {"shots_rgb": measure.get("shots_rgb"), "luma_delta": measure.get("luma_delta")})
     add(100, "blocked_by_assets",
-        "場景為安裝插件內建的單一 internal sample 樣板（麵攤/場景），本 runner 無場景、道具或"
+        "場景為安裝插件內建的單一 內建樣板 樣板（麵攤/店景），本 runner 無場景、道具或"
         "生活感素材控制能力；需更新/另裝場景插件才可能改善",
         {"clips": measure.get("shots")})
     add(101, "judgment_required",
@@ -2350,6 +2404,7 @@ def _four_track(receipt: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
     elif ab_verdicts.get("CLIPS") == "effective":
         look_reaches_master = True
     creative_source = receipt.get("creative_source") or {}
+    # A local source declaration alone is not a verified runtime receipt.
     provider_source = creative_source.get("kind") == PROVIDER_SOURCE_KIND
     creative_reasons = []
     if not provider_source:
@@ -2358,7 +2413,7 @@ def _four_track(receipt: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
             "generation is BLOCKED (MODEL-SOURCE-AUDIT.md section 3(ii))")
     creative_reasons.extend([
         "installed npr.illustration 1.2.0 / blender.npr-scene 0.3.0 render their "
-        "built-in internal sample sample scene; no scene/character/prop asset control in "
+        "built-in 內建樣板 sample scene; no scene/character/prop asset control in "
         "this path (the 0.3.0 CLIPS adapter does consume camera/performance "
         "creative, so plan-driven lens/move/gesture reaches the master)",
         "voice.voxcpm2 has no speaker/reference-wav field: one default timbre",
@@ -2427,7 +2482,10 @@ def creative_source_evidence(spec: dict[str, Any], spec_file: Path,
                       else shot_duration_plan(spec)),
         "source": source,
     }
-    if source.get("kind") == PROVIDER_SOURCE_KIND:
+    if source.get("kind") == LOCAL_SOURCE_KIND:
+        block["creative_text_source"] = "local provider with verified writing and GPU receipts"
+        block["production_autonomy"] = "READY: local writing and GPU receipts verified"
+    elif source.get("kind") == PROVIDER_SOURCE_KIND:
         for key in ("provider", "model", "usage", "estimated_cost_cents", "response_id",
                     "request_id", "operation_id", "attempts", "instruction_sha256"):
             block[key] = source.get(key)
@@ -2435,13 +2493,13 @@ def creative_source_evidence(spec: dict[str, Any], spec_file: Path,
         block["production_autonomy"] = (
             "READY: creative text comes from the configured Studio provider path "
             "(shot_assist.WritingAssistance) with the recorded operation/model/usage/cost "
-            "receipt; a run needs a valid key and max_cost above the quoted estimate. The "
+            "receipt. The "
             "story is production creative input, not a dev-time CLI draft.")
     else:
         block["creative_text_source"] = "development-time CLI input"
         block["production_autonomy"] = (
             "BLOCKED: creative text source unavailable per "
-            "<internal-docs>/MODEL-SOURCE-AUDIT.md; this story is development-time "
+            ".local/dsh-plugin-arch/MODEL-SOURCE-AUDIT.md; this story is development-time "
             "input while the production pipeline itself is formal core + installed plugins")
     return block
 
@@ -2493,6 +2551,7 @@ def run_pipeline(run_dir: Path, *, story_spec_path: Path | None = None,
         raise NewWorkError("STORY_MISSING",
                            f"run dir has no staged story/plan: {spec_file} / {plan_file}")
     spec = load_story_file(spec_file)
+    verify_local_story_receipt(run_dir, spec)
     if series_check is None and (series or reuse_from or allow_similar):
         staged_spec, series_check = series_preflight(spec, **series_options)
         if staged_spec != spec:
@@ -2603,6 +2662,8 @@ def run_pipeline(run_dir: Path, *, story_spec_path: Path | None = None,
         "content_source": content_source,
         "policy": {
             "creative_source": (
+                "local provider declared; runtime receipt not verified"
+                if spec["source"].get("kind") == LOCAL_SOURCE_KIND else
                 f"provider:{spec['source'].get('provider')} (authorised Studio "
                 "writing-assistance path, generated before this pipeline run)"
                 if spec["source"].get("kind") == PROVIDER_SOURCE_KIND
@@ -2611,12 +2672,12 @@ def run_pipeline(run_dir: Path, *, story_spec_path: Path | None = None,
                 {key: spec["source"].get(key) for key in
                  ("provider", "model", "operation_id", "response_id", "request_id",
                   "usage", "estimated_cost_cents", "attempts")}
-                if spec["source"].get("kind") == PROVIDER_SOURCE_KIND else None),
+                if spec["source"].get("kind") in (PROVIDER_SOURCE_KIND, LOCAL_SOURCE_KIND) else None),
             "production": "formal core production.auto_producer.run_job",
             "allow_paid_apis": False,
             "paid_calls": 0,
             "comfyui_used": False,
-            "llama_cpp_used": False,
+            "llama_cpp_used": spec["source"].get("kind") == LOCAL_SOURCE_KIND,
             "core_engine_fallback": "disabled for KEYFRAMES/CLIPS (fail closed)",
             "data_dir": "run dir only; D:\\LS5\\data is read-only at source",
             "written_root": str(scope.root),
@@ -3194,11 +3255,11 @@ def repair_run(run_dir: Path | str, artifact_id: str, *,
 # Dev-time story generation through the installed agent.external-cli plugin
 # ---------------------------------------------------------------------------
 
-STORY_PROMPT = """你是短篇故事編劇。寫一個原創、2-{shots} 鏡的短劇故事，主角是角色一。
+STORY_PROMPT = """你是短篇故事編劇。寫一個原創、2-{shots} 鏡的短劇故事，主角是主角。
 只輸出一個 JSON 物件，不要程式碼圍籬或說明。結構：
 {{"schema": "ls5-new-work-story/1", "title": "...", "mode": "custom_story",
  "source": {{"kind": "dev-cli-generated", "generator": "{generator}"}},
- "characters": {{"C01": {{"name": "角色一", "role": "...", "gender": "..."}},
+ "characters": {{"C01": {{"name": "主角", "role": "...", "gender": "..."}},
                 "C02": {{"name": "...", "role": "...", "gender": "..."}}}},
  "settings": {{"place": "...", "time": "...", "weather": "..."}},
  "style": {{"id": "...", "title": "...", "palette": "...", "framing": "...",
@@ -3206,9 +3267,9 @@ STORY_PROMPT = """你是短篇故事編劇。寫一個原創、2-{shots} 鏡的�
            "light_kelvin": [3800, 4800], "cut_ms": [2300, 8000]}},
  "shots": [{{"shot": 1, "beat": "...", "purpose": "...", "framing": "...",
             "lighting": "...", "kelvin": 4300, "move": "locked", "lens_mm": 35}}],
- "dialogue": [{{"shot": 1, "speaker": "C01", "text": "角色一的台詞（<=12字）",
+ "dialogue": [{{"shot": 1, "speaker": "C01", "text": "主角的台詞（<=12字）",
               "text_en": "One line", "text_zh_compact": "字幕（<=12字）"}}]}}
-要求：角色一的一個小決定是整個故事的原因；2-3 鏡；每鏡 1-2 句對白；台詞自然口語，
+要求：主角的一個小決定是整個故事的原因；2-3 鏡；每鏡 1-2 句對白；台詞自然口語，
 zh 字幕每行 <=12 字，text_en 非空；角色與場景具體。"""
 
 
@@ -3310,15 +3371,15 @@ def build_provider_story_instruction(brief: str, shots: int = 2) -> str:
         '"text_en": "...", "text_zh_compact": "..."}'
         for index in range(1, shots + 1))
     instruction = (
-        "你是繁體中文短劇編劇。寫一個原創短劇，主角是角色一。\n"
+        "你是繁體中文短劇編劇。寫一個原創短劇，主角是主角。\n"
         f"今天的主題：{str(brief).strip()}\n"
         "只輸出一個 strict JSON 物件，不要程式碼圍籬、不要說明、不要 Markdown。\n"
         '結構：{"title": "...", '
-        '"characters": {"C01": {"name": "角色一", "role": "..."}}, '
+        '"characters": {"C01": {"name": "主角", "role": "..."}}, '
         '"settings": {"place": "...", "time": "..."}, '
         f'"shots": [{shot_rows}], '
         f'"dialogue": [{dialogue_rows}]}}\n'
-        f"要求：共 {shots} 鏡；角色一的一個小決定是整個故事的原因；每鏡最多 1 句對白；"
+        f"要求：共 {shots} 鏡；主角的一個小決定是整個故事的原因；每鏡最多 1 句對白；"
         "text_zh_compact 每行不超過 12 個字；text_en 是自然的英文一行；角色與場景具體；"
         "台詞口語自然；每個欄位都要有值；內容精簡（全部值合計不超過 350 個中文字）。"
     )
@@ -3447,7 +3508,7 @@ def _provider_story_source(provider: str, result: dict[str, Any], *,
                            instruction: str, attempts: int) -> dict[str, Any]:
     """The creative_source recorded in the staged spec and the production receipt."""
     return {
-        "kind": PROVIDER_SOURCE_KIND,
+        "kind": LOCAL_SOURCE_KIND if provider == LOCAL_PROVIDER else PROVIDER_SOURCE_KIND,
         "provider": provider,
         "model": str(result.get("model") or ""),
         "usage": result.get("usage"),
@@ -3519,6 +3580,9 @@ def generate_story_via_provider(provider: str, run_dir: Path, *,
         result = quote
     else:
         if status == "UNKNOWN":
+            if provider == LOCAL_PROVIDER:
+                fail("CREATIVE_PROVIDER_UNKNOWN", "本機模型操作狀態未知，必須先對帳；未重送。",
+                     {"quote": quote, "operation_id": quote.get("operation_id")})
             _forget_unknown_assistance(assist, request)
             operation = quote.get("operation_id")
         elif status == "BLOCKED":
@@ -3538,10 +3602,15 @@ def generate_story_via_provider(provider: str, run_dir: Path, *,
             evidence["submit"] = result
             if result.get("status") != "UNKNOWN":
                 break
+            if provider == LOCAL_PROVIDER:
+                break
             if attempt <= PROVIDER_UNKNOWN_RETRY_LIMIT:
                 _forget_unknown_assistance(assist, request)
         status = str((result or {}).get("status") or "UNKNOWN")
         if status == "UNKNOWN":
+            if provider == LOCAL_PROVIDER:
+                fail("CREATIVE_PROVIDER_UNKNOWN", "本機模型操作狀態未知，必須先對帳；未重送。",
+                     {"receipt": result, "operation_id": operation})
             fail("CREATIVE_PROVIDER_UNKNOWN",
                  f"CREATIVE provider 回應未知（operation_id={operation}），已做 "
                  f"{PROVIDER_UNKNOWN_RETRY_LIMIT} 次有界重試仍未知。未產生故事；不要盲目重送，"

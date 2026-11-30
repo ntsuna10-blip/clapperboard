@@ -25,6 +25,25 @@ def decoder_job_gone(operation):
         job.Close()
 
 
+def decoder_job_only_self(operation):
+    """Confirm that the verifier is the only remaining process in its job."""
+    if os.name != "nt":
+        return False
+    import pywintypes
+    import win32job
+    try:
+        job = win32job.OpenJobObject(4, False, "Global\\LS4Review-" + operation)
+    except pywintypes.error:
+        return False
+    try:
+        status = win32job.QueryInformationJobObject(job, win32job.JobObjectBasicAccountingInformation)
+        return status["ActiveProcesses"] == 1
+    except pywintypes.error:
+        return False
+    finally:
+        job.Close()
+
+
 class BasicLimits(ctypes.Structure):
     _fields_ = [
         ("per_process_time", ctypes.c_int64), ("per_job_time", ctypes.c_int64), ("flags", wintypes.DWORD),

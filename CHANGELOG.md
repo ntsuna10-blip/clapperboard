@@ -1,5 +1,29 @@
 # Changelog / 變更紀錄
 
+## 2.2.0 — 2026-12-01（local creation & voice timeline；來源 commit 860cb21）
+
+Minor feature release. Build 2.2.0-release-20261201q; ZIP SHA-256 4949cf52e89d2401095515ef371df59ae0aa90b399f7955971705a13d3094809, 114,448,223 bytes, 2111 members.
+
+### Added
+
+- local-llama-cpp creative provider: host-admitted local llama.cpp inference for Studio writing assistance and scheduled new-work, with Qwen3.5-4B / Ternary Bonsai 2.5 27B model profiles, loopback-only transport, on-demand load/unload and GPU/VRAM preflight. Model weights and external llama.cpp runtime are user-supplied, never bundled.
+- Voice/shot timeline adaptation: the core retimes each shot from the measured dialogue window (compute_retimed_shot_frames) instead of speeding or truncating voice; output-sanity hard bands widened to accept expressive TTS up to 2.2x while still rejecting the 16 kHz mislabel and 3x-slow regressions; ASR recognition stays a gate.
+- voice.voxcpm2 1.1.1 source-only plugin is now bundled: installer bootstraps it under data/plugins; VoxCPM2 model/runtime remain external (LS5_VOX_PYTHON, LS5_VOX_MODEL).
+- Capability catalog restores the optional llama.cpp local model/assistant identities; ComfyUI/voai remain retired; optional engine/Blender paths stay optional and non-blocking.
+
+### Fixed / Changed
+
+- Public capability catalog (web/capabilities.json) regenerated from the shipped catalog; 52 entries, 8 retired identities, 12 formal.
+- l10n catalogs regenerated with the new assist-provider strings; all ten locales pass extract/check/client/docs gates.
+- Release builder accepts the 2.2.0 source tree, bundled voice plugin, and updated catalog gate; privacy scan 0 hits.
+
+### Verification
+
+- Build gates: i18n/docs/client/extract/placeholder, runtime imports, ffmpeg/ffprobe, bundled plugin install, capability catalog, privacy marker 0, ZIP integrity — PASS.
+- Formal scheduled local master nw-20261130-081123-8dd327: master 81fbdd9058d3f78841479f48c413f29b1fe1fb06284f4736217e2d9137a23d67 (7.5s/180f/1080x1920, delivery verdict 9/9 PASS, voice_sanity pass); plan 48/43 frames retimed to 90/90 (dialogue-window), no speed-up/truncation.
+- Clean Windows install remains planned/non-blocking; see RELEASE-NOTES-2.2.0.md.
+
+
 本檔記錄公開發行與公開原始碼的變更。發行包的建置證據另見 RELEASE-EVIDENCE.md 與 GitHub Release notes。
 
 ## 2.1.9 — 2026-12-01（final convergence release；來源 commit f11d62a）

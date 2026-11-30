@@ -6,7 +6,7 @@ const TARGET = select('assist-target');
 const PROVIDER = select('assist-provider');
 const REVIEW = select('assist-review');
 const OPERATION = select('assist-operation');
-const PROVIDER_LABELS = { gemini: 'Gemini', openai: 'OpenAI' };
+const PROVIDER_LABELS = { gemini: 'Gemini', openai: 'OpenAI', 'local-llama-cpp': '本機模型' };
 const STATUS = select('assist-status');
 const PREVIEW = select('assist-preview');
 const RESULT = select('assist-result');
@@ -16,6 +16,7 @@ let preview;
 let busy = false;
 
 const reasons = {
+  LOCAL_RUNTIME_NOT_CONFIGURED: '本機模型尚未完成安全設定，目前無法使用。',
   GEMINI_DISABLED_OR_NO_KEY: '請在服務與費用啟用 Gemini 並確認已保存金鑰。',
   BILLING_REQUIRED: '供應商的 API 帳戶需啟用計費或補足餘額。',
   OPENAI_DISABLED_OR_NO_KEY: '請在服務與費用啟用 OpenAI 並確認已保存金鑰。',
@@ -54,7 +55,7 @@ function snapshotSettings() {
 }
 
 async function request(path, body) {
-  const options = { signal: AbortSignal.timeout(30000) };
+  const options = { signal: AbortSignal.timeout(body?.provider === 'local-llama-cpp' && path === API ? 4910000 : 30000) };
   if (body) Object.assign(options, { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body) });
   const response = await fetch(path, options);

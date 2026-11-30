@@ -1,4 +1,4 @@
-"""Studio-free scheduled production runner for the approved internal sample three-shot master.
+"""Studio-free scheduled production runner for the approved 內建樣板 three-shot master.
 
 This CLI is safe to invoke from Windows Task Scheduler. It never contacts Studio,
 ComfyUI, a local LLM, a paid API or the network, and it never regenerates approved
@@ -3120,12 +3120,24 @@ def main(argv: list[str] | None = None) -> int:
                         help="data dir holding installed plugins and the receipts db; the receipts db is "
                              "opened read-only, but plugin invocations record last_outcome telemetry in "
                              "<data-dir>/plugins/state.json, so use an isolated copy for a zero-write run")
-    parser.add_argument("--source-dir", type=Path, required=True,
+    parser.add_argument("--source-dir", type=Path,
                         help="approved source bundle with clips/, audio/, receipt.json and provenance")
     parser.add_argument("--out-root", type=Path, required=True,
                         help="root under which run-<run_id> directories are written")
+    parser.add_argument("--new-work-provider", choices=("local-llama-cpp",), default=None,
+                        help="run one new local-provider work through the existing daily pipeline")
+    parser.add_argument("--shots", type=int, default=2)
     args = parser.parse_args(argv)
     try:
+        if args.new_work_provider:
+            if args.source_dir is not None:
+                parser.error("--source-dir cannot be combined with --new-work-provider")
+            from tools.daily_production import run_daily
+            return run_daily(args.new_work_provider, run_root=args.out_root,
+                             provider_db=args.data_dir / "receipts.sqlite3",
+                             plugins_from=args.data_dir, shots=args.shots)
+        if args.source_dir is None:
+            parser.error("--source-dir is required for approved-source production")
         return run(data_dir=args.data_dir, source_dir=args.source_dir,
                    out_root=args.out_root)
     except ScheduledError as exc:

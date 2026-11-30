@@ -72,7 +72,7 @@ CAPABILITY_ALIASES: dict[str, str] = {
 #: Plugins retired by policy even when their old manifest declares an unknown capability id.
 RETIRED_PLUGIN_IDS: dict[str, str] = {
     "engine.comfyui": "插件 engine.comfyui 已退役（ComfyUI 引擎）；不可重新安裝、選用或推薦。",
-    "assistant.llama-cpp": "插件 assistant.llama-cpp 已退役（llama.cpp 本機助理）；不可重新安裝、選用或推薦。",
+    # 2026-11-30: assistant.llama-cpp / llama.cpp restored by user; old retirement revoked.
 }
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -267,13 +267,13 @@ _ENTRIES: tuple[dict[str, Any], ...] = (
                  "source_ref": "requirements-lock.txt"},
     ),
     _entry(
-        id="script.qwen35_4b_local", name="本機 Qwen3.5-4B 文字模型",
-        status="retired", category="generation", roles=("llm",),
+        id="script.qwen35_4b_local", name="本機 Qwen3.5-4B 文字模型（可選）",
+        status="optional", category="generation", roles=("llm",),
         purpose="本機產生分鏡文字、字幕草稿與語意整理。",
         scenarios=("字幕草稿", "分鏡文字", "提詞整理"),
         hardware=(8, 0, 3, ("cpu",)),
         license=_MODEL_LICENSE, deps=("llama-server（.runtime）", "Qwen3.5-4B Q4_K_M GGUF"),
-        limits="4B 等級；長篇與高難度創作仍以人工或雲端為準。已退役（llama.cpp）；本機文字模型不再提供，語音與字幕辨識由 asr.faster-whisper（本機 ASR）插件負責。",
+        limits="4B 等級本地文字模型；llama.cpp 已於 2026-11-30 恢復為正式可選本地推論引擎，可接入正式創作入口；長篇與高難度創作仍可切換更強模型。語音與字幕辨識由 asr.faster-whisper 負責。",
         source="production/auto_subtitles.py + ls5_paths.MODEL_ROOT",
         version="Qwen3.5-4B Q4_K_M",
         detect=("model_root", "Qwen3.5-4B-Q4_K_M.gguf"),
@@ -288,7 +288,7 @@ _ENTRIES: tuple[dict[str, Any], ...] = (
         scenarios=("關鍵影格審查", "成片抽幀檢查", "參考圖比對"),
         hardware=(16, 0, 7, ("cpu",)),
         license=_MODEL_LICENSE, deps=("llama-server（.runtime/ls4-vision）", "Gemma 4 E4B Q4_K_M + 投影器"),
-        limits="審查輔助；最終採用仍須人工或既有驗片入口。已退役（llama.cpp）；本機視覺審查不再提供，生成由 npr.illustration／blender.npr-scene 插件負責，審查回歸人工與既有驗片入口。",
+        limits="審查輔助；最終採用仍須人工或既有驗片入口。此能力保留退役狀態（非 llama.cpp 引擎禁令）；llama.cpp 已恢復為正式可選本地推論引擎，文字模型與 assistant 已可用。",
         source="local_vision_review.py + ls5_paths.VISION_ROOT",
         version="gemma-4-E4B-it-Q4_K_M",
         detect=("vision_root", "gemma-4-e4b/gemma-4-E4B-it-Q4_K_M.gguf"),
@@ -805,15 +805,15 @@ _ENTRIES: tuple[dict[str, Any], ...] = (
         hardware_source="installed_estimate",
     ),
     _entry(
-        id="assistant.local_llm", name="llama.cpp 本機助理插件（已退役）",
-        status="retired", category="assistant", roles=("llm", "assistant"),
+        id="assistant.local_llm", name="llama.cpp 本機助理插件（可選）",
+        status="optional", category="assistant", roles=("llm", "assistant"),
         direction="produce", outputs=("text",),
         plugin="assistant.llama-cpp",
         purpose="以本機 llama.cpp 提供助理對話與文字整理。",
         scenarios=("本機助理", "離線文字整理"),
         hardware=(16, 0, 7, ("cpu",)),
         license=_GPL, deps=("llama-server", "GGUF 模型"),
-        limits="已退役（llama.cpp）；不可重新安裝、選用或推薦。正式文字生成走 provider 路徑。",
+        limits="llama.cpp 已於 2026-11-30 恢復為正式可選本地推論引擎；可安裝/選用/推薦；正式創作入口可經 provider 或本地 plugin 路徑。歷史收據仍保留此 id。",
         source="plugin:assistant.llama-cpp（舊 receipt 仍保留此 id）",
         version="0.1.0", hardware_source="installed_estimate",
     ),

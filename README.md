@@ -2,7 +2,7 @@
 
 拍板（Clapperboard）是 Windows 上的本機短劇製作工作室，以 SQLite 保存製作任務、原操作 ID 與交付收據，讓同一項製作可由工作室介面、CLI 或 MCP 接續查詢。後端只綁定 loopback，預設不連外。
 
-本 repository 是 **Clapperboard 2.1.9 的公開原始碼**（公開原始碼 commit f11d62a；目前發行二進位為 2.1.9-release-20261201p，建置來源 f11d62a），採 GNU GPL-3.0-only，著作權人為林宏達。可直接安裝的自含可攜發行包（內附 CPython、固定版本 wheels、FFmpeg 子集與 npr.illustration 1.2.0 能力插件）在 GitHub Releases 提供，不包含在此 git tree 中。
+本 repository 是 **Clapperboard 2.2.0 的公開原始碼**（公開原始碼 commit 860cb21；目前發行二進位為 2.2.0-release-20261201q，建置來源 860cb21），採 GNU GPL-3.0-only，著作權人為林宏達。可直接安裝的自含可攜發行包（內附 CPython、固定版本 wheels、FFmpeg 子集，以及 npr.illustration 1.2.0、blender.npr-scene 0.4.0、voice.voxcpm2 1.1.1（source-only，外部模型/runtime）能力插件）在 GitHub Releases 提供，不包含在此 git tree 中。
 
 ## 這是什麼
 
@@ -24,17 +24,17 @@
 
 需求：Windows 10/11 x64、本機瀏覽器。安裝不需要系統管理員權限、不需要預先安裝 Python，安裝時也不需要網路。
 
-1. 從 [GitHub Releases](https://github.com/ntsuna10-blip/clapperboard/releases) 下載對應版本的 clapperboard-2.1.9-<build-id>.zip 與 .sha256。
+1. 從 [GitHub Releases](https://github.com/ntsuna10-blip/clapperboard/releases) 下載對應版本的 clapperboard-2.2.0-<build-id>.zip 與 .sha256。
 2. 在同一個 PowerShell 視窗核對 SHA-256（Windows 內建）：
-    Get-FileHash .\clapperboard-2.1.9-<build-id>.zip -Algorithm SHA256
-    Get-Content .\clapperboard-2.1.9-<build-id>.zip.sha256
+    Get-FileHash .\clapperboard-2.2.0-<build-id>.zip -Algorithm SHA256
+    Get-Content .\clapperboard-2.2.0-<build-id>.zip.sha256
 3. 解壓縮到任意目錄，執行 Install.cmd。預設安裝根為 %LOCALAPPDATA%\Clapperboard；可傳入其他路徑。
 4. 從安裝根執行 Start.cmd，瀏覽器會開啟 loopback 位址；關閉該次後端即可停止。
 5. 移除程式使用 Uninstall.cmd；資料預設保留，--purge 才刪除資料。
 
 升級與回滾使用 update.cmd；資料目錄不會被更新或回滾覆寫。環境變數 LS5_ROOT、LS5_DATA_DIR、LS5_RUNTIME_DIR、LS5_MODEL_DIR、LS5_STUDIO_PORT、LS5_NO_BROWSER 為選用覆寫。
 
-發行 ZIP 另含可選的 **npr.illustration 1.2.0 能力插件**，以執行期資料安裝於安裝根的 data/plugins（非應用程式原始碼，依插件自身 manifest 的 GPL-3.0-only 授權與作者標示）。此 repository 只包含插件宿主、registry、dependency planning、dispatch、recommendation 與 capability catalog，不含插件本體。
+發行 ZIP 另含可選的 **npr.illustration 1.2.0、blender.npr-scene 0.4.0、voice.voxcpm2 1.1.1** 能力插件，以執行期資料安裝於安裝根的 data/plugins（依各插件 manifest 的 GPL-3.0-only 授權與作者標示）。voice.voxcpm2 為 source-only，需自行提供 VoxCPM2 模型與 runtime，並設定 LS5_VOX_PYTHON、LS5_VOX_MODEL。此 repository 只包含插件宿主、registry、dependency planning、dispatch、recommendation 與 capability catalog，不含模型權重。
 
 ## 從原始碼執行（開發者）
 
@@ -51,6 +51,9 @@
 
 ## 驗證狀態（截至 2026-11-30，誠實列出）
 
+- **2.2.0 local creation & voice timeline release**（來源 commit 860cb21；binary 2.2.0-release-20261201q，ZIP SHA-256 4949cf52e89d2401095515ef371df59ae0aa90b399f7955971705a13d3094809、114,448,223 bytes、2111 members）：新增 local-llama-cpp provider（llama.cpp + Qwen3.5-4B / Ternary Bonsai 2.5 27B，按需載入、loopback、host admission）、voice/shot timeline 自適應（依實測對話窗口擴張鏡頭 frames；不加速、不截斷）、公開 capability catalog 恢復 llama.cpp 可選能力、voice.voxcpm2 1.1.1 source-only plugin bundled。Build gates：i18n/docs/client/extract/placeholder、runtime imports、ffmpeg/ffprobe、bundled plugin install、capability catalog、privacy marker 0 hits、ZIP integrity 全數通過。正式排程 local 母帶：nw-20261130-081123-8dd327（master 81fbdd9058d3f78841479f48c413f29b1fe1fb06284f4736217e2d9137a23d67，7.5s/180f/1080x1920，verdict 9/9 PASS、voice pass）。乾淨 Windows 另行驗收、不阻擋本版。證據見 RELEASE-NOTES-2.2.0.md 與 development/ACCEPTANCE-2.2.0.md。
+
+
 - 2.1.9 candidate o 驗收（source-only docs 更新至 f11d62a；binary 仍為 2.1.9-release-20261201p）：100/100 dev-env、0 產品/harness 缺陷；plugin ecosystem 9 PASS/1 PARTIAL/0 FAIL（real multi-plugin run 母帶 c7a53414...，16k gate FAIL/48k PASS，retired rejection）；R1 content-pack cut_ms 修正僅 dev tool、未進 payload。證據見 development/ACCEPTANCE-100-v218.md、development/PLUGIN-ECOSYSTEM-ACCEPTANCE.md、development/RESULT-content-pack-clamp.md。
 
 - Source-only 更新（f11d62a，binary 仍為 2.1.9）：voice plugin 1.1.1 修正 sample rate 為模型輸出的 48 kHz；以 1.0.0/1.1.0 產生的舊 new-work masters 因 16 kHz label 對交付無效（11 個保留、未刪除）；新有效母帶 b03b6f51...（10.583s，PASS 9/9）。整合 MAXIMUM CORE INTELLIGENCE 工作單與 plugin/core reconciliation 報告。voice plugin 仍 source-only、未 bundle；ZIP 現為 2.1.9-release-20261201p（3467ad76...）。
@@ -58,7 +61,7 @@
 - v2.1.9 candidate k 100 輪 dev-env Studio UI 驗收：100 PASS / 0 FAIL / 0 BLOCKED，0 個產品與 harness 缺陷（dev-env，不是乾淨 Windows；報告 development/ACCEPTANCE-100-v214.md）。
 - 兩個 bundled plugins（npr.illustration 1.2.0、blender.npr-scene 0.4.0）皆已驗證；update/rollback metadata R1–R4 已修。
 - 安裝器 crash-window hardening 已納入（detection／staging marker／fail-closed），但 **crash-safety 仍為 HOLD**：persistent journal、recover 流程、plugin transaction、fsync ordering 尚未完成；不得宣稱 crash-safe。
-- CREATIVE 仍 BLOCKED（需有效授權金鑰 + max_cost 高於估價）；AUTONOMY 為 prepared（runner 不建立排程）。
+- CREATIVE：local-llama-cpp provider 已可用（需本機模型/引擎，按需載入）；雲端 provider 仍依授權金鑰與 max_cost。AUTONOMY 仍為 prepared（runner 不會自行建立新排程）。
 
 
 - 內附插件真實 render 驗收（v2.1.9 assets）：

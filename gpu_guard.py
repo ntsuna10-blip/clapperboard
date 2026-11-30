@@ -125,7 +125,7 @@ class GPUResourceGuard:
             db.execute("BEGIN IMMEDIATE")
             return self.reserve(db, operation_id, provider_job_id, requested_mib, timeout_seconds)
 
-    def admit_local_review(self, operation, parent=None, *, requested_mib=1, low_load_cpu=False, cpu_only=False):
+    def admit_local_review(self, operation, parent=None, *, requested_mib=1, low_load_cpu=False, cpu_only=False, strict_empty=False):
         from windows_process_job import attach_decoder_job
         if low_load_cpu and requested_mib != 1:
             raise ValueError("Low-load CPU review cannot request GPU inference capacity")
@@ -136,7 +136,7 @@ class GPUResourceGuard:
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE IF NOT EXISTS local_review_leases_v1(operation_id TEXT PRIMARY KEY)")
-            claim = self.reserve(db, operation, operation, requested_mib, 3600, parent=parent, low_load_cpu=low_load_cpu, cpu_only=cpu_only)
+            claim = self.reserve(db, operation, operation, requested_mib, 3600, parent=parent, low_load_cpu=low_load_cpu, cpu_only=cpu_only, strict_empty=strict_empty)
             if claim == "CLAIMED":
                 db.execute("INSERT INTO local_review_leases_v1 VALUES (?)", (operation,))
             return claim
@@ -152,7 +152,7 @@ class GPUResourceGuard:
             if decoder_job_gone(active[0]):
                 self.release(db, active[0], active[0], "FAILED")
 
-    def reserve(self, db, operation_id, provider_job_id, requested_mib, timeout_seconds, *, parent=None, low_load_cpu=False, cpu_only=False):
+    def reserve(self, db, operation_id, provider_job_id, requested_mib, timeout_seconds, *, parent=None, low_load_cpu=False, cpu_only=False, strict_empty=False):
         identities = (operation_id, provider_job_id) if parent is None else (operation_id, provider_job_id, parent)
         if any(str(UUID(value)) != value for value in identities):
             raise ValueError("operation and provider IDs must be canonical UUIDs")
@@ -164,7 +164,8 @@ class GPUResourceGuard:
             SELECT 1 FROM gpu_operations_v1 WHERE operation_id=? OR provider_job_id=?
         """, (operation_id, provider_job_id)).fetchone():
             return "RECONCILE_ORIGINAL"
-        self.reconcile_local_review(db)
+        if not strict_empty:
+            self.reconcile_local_review(db)
         if db.execute("SELECT 1 FROM gpu_operations_v1 WHERE is_active=1").fetchone():
             return "GPU_BUSY"
         if not low_load_cpu and quiet_hours(self.clock(), timeout_seconds):
@@ -179,8 +180,12 @@ class GPUResourceGuard:
         if not low_load_cpu and quiet_hours(now, timeout_seconds):
             return "QUIET_HOURS"
         if self.host is not None:
-            result = self.host.claim(self.db_uri, db, operation_id, provider_job_id, parent,
-                                     "cpu" if cpu_only or low_load_cpu else "gpu")
+            if strict_empty:
+                result = self.host.claim(self.db_uri, db, operation_id, provider_job_id, parent,
+                                         "cpu" if cpu_only or low_load_cpu else "gpu", strict_empty=True)
+            else:
+                result = self.host.claim(self.db_uri, db, operation_id, provider_job_id, parent,
+                                         "cpu" if cpu_only or low_load_cpu else "gpu")
             if result != "CLAIMED":
                 return result
         db.execute("INSERT INTO gpu_operations_v1 VALUES (?, ?, ?, 1, NULL)",

@@ -248,9 +248,9 @@
         "target": "model_root"
       },
       "license": "上游模型授權（見 LS5.md 與 docs/asset-recovery；本機單副本）",
-      "limits": "4B 等級；長篇與高難度創作仍以人工或雲端為準。已退役（llama.cpp）；本機文字模型不再提供，語音與字幕辨識由 asr.faster-whisper（本機 ASR）插件負責。",
+      "limits": "4B 等級本地文字模型；llama.cpp 已於 2026-11-30 恢復為正式可選本地推論引擎，可接入正式創作入口；長篇與高難度創作仍可切換更強模型。語音與字幕辨識由 asr.faster-whisper 負責。",
       "manifest": null,
-      "name": "本機 Qwen3.5-4B 文字模型",
+      "name": "本機 Qwen3.5-4B 文字模型（可選）",
       "purpose": "本機產生分鏡文字、字幕草稿與語意整理。",
       "roles": [
         "llm"
@@ -261,7 +261,7 @@
         "提詞整理"
       ],
       "source": "production/auto_subtitles.py + ls5_paths.MODEL_ROOT",
-      "status": "retired",
+      "status": "optional",
       "version": "Qwen3.5-4B Q4_K_M"
     },
     {
@@ -287,7 +287,7 @@
         "target": "vision_root"
       },
       "license": "上游模型授權（見 LS5.md 與 docs/asset-recovery；本機單副本）",
-      "limits": "審查輔助；最終採用仍須人工或既有驗片入口。已退役（llama.cpp）；本機視覺審查不再提供，生成由 npr.illustration／blender.npr-scene 插件負責，審查回歸人工與既有驗片入口。",
+      "limits": "審查輔助；最終採用仍須人工或既有驗片入口。此能力保留退役狀態（非 llama.cpp 引擎禁令）；llama.cpp 已恢復為正式可選本地推論引擎，文字模型與 assistant 已可用。",
       "manifest": null,
       "name": "本機 Gemma 4 E4B 視覺審查",
       "purpose": "本機檢查關鍵影格與成片畫面，不把影像送出本機。",
@@ -1817,9 +1817,9 @@
       "id": "assistant.local_llm",
       "install": null,
       "license": "GPL-3.0-only",
-      "limits": "已退役（llama.cpp）；不可重新安裝、選用或推薦。正式文字生成走 provider 路徑。",
+      "limits": "llama.cpp 已於 2026-11-30 恢復為正式可選本地推論引擎；可安裝/選用/推薦；正式創作入口可經 provider 或本地 plugin 路徑。歷史收據仍保留此 id。",
       "manifest": null,
-      "name": "llama.cpp 本機助理插件（已退役）",
+      "name": "llama.cpp 本機助理插件（可選）",
       "outputs": [
         "text"
       ],
@@ -1834,7 +1834,7 @@
         "離線文字整理"
       ],
       "source": "plugin:assistant.llama-cpp（舊 receipt 仍保留此 id）",
-      "status": "retired",
+      "status": "optional",
       "version": "0.1.0"
     }
   ],
@@ -1843,8 +1843,8 @@
     "formal": 12,
     "incompatible": 2,
     "not_integrated": 12,
-    "optional": 12,
-    "retired": 10
+    "optional": 14,
+    "retired": 8
   },
   "generated_from": "production/capability_catalog.py",
   "repo_version": "2.0.2",

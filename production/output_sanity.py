@@ -56,14 +56,17 @@ DEFAULT_SPEECH_MS_PER_CHAR = 180
 SILENCE_ABS_THRESHOLD = 184
 SPEECH_EDGE_PAD_MS = 20
 MIN_SIGNAL_PEAK = 1000
-# Per-line measured speech vs len(text) * ms_per_char. Hard band is deliberately wide:
-# real VoxCPM2 1.1.1 takes measure 0.81-1.29x; the 16 kHz bug measured 2.4-4.8x.
-DURATION_HARD_RATIO = (0.5, 1.5)
+# Per-line measured speech vs len(text) * ms_per_char. The core retimes each shot to
+# the measured dialogue window instead of speeding or truncating voice, so expressive
+# VoxCPM2 takes up to ~2.2x are accepted here; the 16 kHz mislabel bug measured 2.4-4.8x
+# and still fails closed.
+DURATION_HARD_RATIO = (0.5, 2.2)
 DURATION_ADVISORY_RATIO = (0.67, 1.35)
 RAW_PADDING_ADVISORY_RATIO = 2.2
-# Per-shot measured speech vs the director plan duration. Only over-long windows are
-# hard: a long action beat with one short line legitimately has window << plan.
-WINDOW_HARD_MAX_RATIO = 1.5
+# Per-shot measured speech vs the director plan duration. Only gross over-plan windows
+# are hard; the core extends shot frames to the measured window (never truncates WAV),
+# and a long action beat with one short line legitimately has window << plan.
+WINDOW_HARD_MAX_RATIO = 1.75
 WINDOW_ADVISORY_MAX_RATIO = 1.25
 # A delivered master's duration vs the sum of planned shot durations. The timeline is
 # max(plan, window) per shot, so a real master is >= the plan; >1.5x means the speech

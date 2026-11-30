@@ -4,6 +4,9 @@ from hashlib import sha256
 from http.client import HTTPSConnection, HTTPException
 import json
 import re
+import subprocess
+import sys
+from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, UUID4
@@ -43,7 +46,7 @@ class SettingsInput(BaseModel):
 
 class WritingQuote(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
-    provider: Literal["openai", "gemini"] = "openai"
+    provider: Literal["openai", "gemini", "local-llama-cpp"] = "openai"
     target: Target
     text: Annotated[str, Field(max_length=1800), AfterValidator(require_text)]
 
@@ -103,6 +106,10 @@ def send_gemini(key, _operation, data):
 
 def writing_parameters(request):
     instructions = INSTRUCTIONS[request.target]
+    if request.provider == "local-llama-cpp":
+        return "bonsai-2.5-27b-ptq1_0-mtp", {
+            "instructions": instructions, "input": request.text,
+        }, 0
     if request.provider == "openai":
         payload = {"model": MODEL, "instructions": instructions, "input": request.text,
                    "max_output_tokens": MAX_OUTPUT_TOKENS, "reasoning": {"effort": "none"},
@@ -194,6 +201,10 @@ def gemini_result(http, request_id, body):
 
 
 def provider_config(db, provider, estimate):
+    if provider == "local-llama-cpp":
+        from local_writing import available
+        reason = available()
+        return (None, reason) if reason else ((True, 0, None), None)
     row = db.execute(
         "SELECT enabled, max_cost, protected_key FROM provider_preferences_v1 WHERE provider=?", (provider,),
     ).fetchone()
@@ -244,8 +255,8 @@ class WritingAssistance:
         model, payload, estimate = writing_parameters(request)
         digest = writing_digest(request.provider, model, payload)
         base = {"operation_id": operation, "target": request.target, "model": model, "estimated_cost_cents": estimate}
-        if request.provider == "gemini":
-            base["provider"] = "gemini"
+        if request.provider != "openai":
+            base["provider"] = request.provider
         with closing(self.settings.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             same = db.execute("SELECT payload_sha256, receipt FROM writing_assistance_v1 WHERE operation_id=?",
@@ -258,19 +269,31 @@ class WritingAssistance:
             config, reason = provider_config(db, request.provider, estimate)
             if reason:
                 return {**base, "status": "BLOCKED", "reason": reason}
-            try:
-                key = unprotect_key(config[2])
-            except KeyStorageError:
-                return {**base, "status": "BLOCKED", "reason": "KEY_UNREADABLE"}
+            key = None
+            if request.provider != "local-llama-cpp":
+                try:
+                    key = unprotect_key(config[2])
+                except KeyStorageError:
+                    return {**base, "status": "BLOCKED", "reason": "KEY_UNREADABLE"}
             db.execute("INSERT INTO writing_assistance_v1 VALUES (?, ?, ?)",
                        (operation, digest, json.dumps({**base, "status": "UNKNOWN"})))
         try:
-            if request.provider == "gemini":
+            if request.provider == "local-llama-cpp":
+                process = subprocess.run(
+                    [sys.executable, str(Path(__file__).with_name("local_writing.py"))],
+                    input=json.dumps({"db_uri": self.settings.db_uri, "operation_id": operation,
+                                      "payload": payload}, ensure_ascii=False).encode("utf-8"),
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=4900,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                response = json.loads(process.stdout) if process.returncode == 0 else {"status": "UNKNOWN"}
+                if not isinstance(response, dict) or response.get("status") not in ("DRAFT", "FAILED", "BLOCKED", "UNKNOWN"):
+                    response = {"status": "UNKNOWN"}
+            elif request.provider == "gemini":
                 response = gemini_result(*send_gemini(key, operation, payload))
             else:
                 response = response_result(*send_openai(key, operation, payload))
             result = {**base, **response}
-        except (OSError, HTTPException):
+        except (OSError, HTTPException, ValueError, subprocess.SubprocessError):
             return {**base, "status": "UNKNOWN"}
         with closing(self.settings.connect()) as db, db:
             db.execute("UPDATE writing_assistance_v1 SET receipt=? WHERE operation_id=?",

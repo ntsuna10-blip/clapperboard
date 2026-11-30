@@ -11,18 +11,19 @@ and never raises max_cost. UNKNOWN provider responses get the same one bounded r
 story command.
 
 No Windows scheduled task is created or enabled by this runner; it is the prepared entry
-point for a later authorised schedule. The formal <data-dir> tree is only read (provider
+point for a later authorised schedule. The formal %LS5_ROOT%\data tree is only read (provider
 settings DB mode=ro, installed plugin registry copied read-only); every write stays under
 --run-root.
 
 Usage:
-    python tools/daily_production.py --run-root <local-workspace>\daily-production
+    python tools/daily_production.py --run-root %LS5_ROOT%\.local\daily-production
     python tools/daily_production.py --provider gemini --run-root R --provider-db DB
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -35,7 +36,7 @@ if str(REPO_ROOT) not in sys.path:
 from tools import new_work_production as nw  # noqa: E402  (path bootstrap above)
 
 SCHEMA = "ls5-daily-production/1"
-DEFAULT_RUN_ROOT = Path(r"<local-workspace>\daily-production")
+DEFAULT_RUN_ROOT = Path(os.environ.get("LS5_DAILY_RUN_ROOT") or (Path(__file__).resolve().parent.parent / ".local" / "daily-production"))
 BLOCKED_EXIT = 2
 FAILED_EXIT = 1
 
@@ -136,6 +137,31 @@ def run_daily(provider: str = "openai", *, run_root: Path | str = DEFAULT_RUN_RO
                 "nothing_produced": True, "message": message})
         return BLOCKED_EXIT
 
+    # Local submissions are one-shot. An interrupted or failed attempt needs reconciliation.
+    if provider == nw.LOCAL_PROVIDER:
+        from contextlib import closing
+        from host_admission import configured_host
+        host = configured_host()
+        if host is None:
+            _print({"ok": False, "status": "HOST_ADMISSION_REQUIRED"})
+            return BLOCKED_EXIT
+        with closing(host.connect()) as db:
+            paused = db.execute("SELECT paused FROM host_control WHERE slot=1").fetchone()
+            occupied = db.execute("SELECT 1 FROM host_active").fetchone()
+        if occupied or (paused and paused[0]):
+            _print({"ok": False, "status": "HOST_BUSY_OR_PAUSED", "run_dir": str(run_dir)})
+            return BLOCKED_EXIT
+        intent = run_dir / "local-production-intent.json"
+        try:
+            fd = os.open(str(intent), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            _print({"ok": False, "status": "RECONCILE_ORIGINAL", "intent": str(intent)})
+            return BLOCKED_EXIT
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump({"provider": provider, "day": day, "created_at": _now()}, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+
     # 2) Generate the story through the same provider path (quote/submit/validate).
     try:
         spec = nw.generate_story_via_provider(
@@ -162,7 +188,7 @@ def run_daily(provider: str = "openai", *, run_root: Path | str = DEFAULT_RUN_RO
     try:
         if plugins_from is not None:
             nw.bootstrap_plugins(run_dir, Path(plugins_from))
-        result = nw.run_pipeline(run_dir)
+        result = nw.run_pipeline(run_dir, voice_device=os.environ.get("LS5_VOICE_DEVICE") or None)
     except nw.NewWorkError as exc:
         message = f"正式 new-work 產線失敗：{exc}"
         receipt, path = _write_receipt(

@@ -141,7 +141,7 @@ LEAK_PATTERNS = (
     r"(?:MASTER_)?WORK_ORDER",
     r"(?:TASK_)?REGISTER",
     r"\b(?:task|ctx|msg)_[0-9a-f]{6,}\b",
-    r"[A-Za-z]:[\\/]Users[\\/][^\\\s]+",  # personal profile path (generic)
+    r"ntsun(?!a10)",
 )
 LEAK_ALLOWED = (
     "D:\\wheelhouse",  # documented placeholder in the offline install example

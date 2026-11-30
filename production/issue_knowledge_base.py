@@ -416,7 +416,7 @@ def _historical_seed_rules() -> list[dict[str, Any]]:
             "failure_code": "F-SUBMIT-RESP",
             "match_pattern": "branch.*split|404.*series-plan|StoryQuality\\.keyframe_candidates",
             "evidence_paths": ["docs/asset-recovery/asset_index.json", "v2-trunk-integration"],
-            "root_cause": "Features split across the previous integration line, the previous integration line, and the previous integration line.",
+            "root_cause": "Features split across host-cutover, origin/main, and h3-short-drama-expansion.",
             "affected_scope": "Trunk merge & Studio route parity",
             "occurrence_count": 3,
             "historical_fix": "Created isolated codex/v2-trunk-integration worktree & asset_recovery_index.py.",
