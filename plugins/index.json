@@ -1,6 +1,6 @@
 {
   "schema": "clapperboard-plugin-index/1",
-  "generated_at": "2026-11-30T22:45:00+08:00",
+  "generated_at": "2026-11-30T22:47:00+08:00",
   "source": "https://github.com/ntsuna10-blip/clapperboard",
   "plugins": [
     {
@@ -125,33 +125,33 @@
       "files": [
         {
           "path": "acceleration_profiles.json",
-          "sha256": "a33310a801d6c7f611cb22b098b508b65a9b448f6b3611c1fde21292cefbbf50",
-          "bytes": 3043
+          "sha256": "59ca544c070041bed439b8352d932cf33f8a87898b789834cd64f813f64fb86e",
+          "bytes": 2951
         },
         {
           "path": "deployment_receipt.json",
-          "sha256": "12317ad17fbda388de0090f2c8cc119334dd125e472666453b83472f724cf331",
-          "bytes": 1077
+          "sha256": "3886dd96c2cd6747a42a3c91d3d2c897b751887fe142236f9462955faebdd29e",
+          "bytes": 1047
         },
         {
           "path": "manifest.json",
-          "sha256": "dd5a08e1fdb215f54b803f36062882b2618c15855982127a38d82b9196c0b4ed",
-          "bytes": 2140
+          "sha256": "f61217dd50da21ee12592473efc874e02c959bd4208ece02a0b44822b63f4195",
+          "bytes": 2059
         },
         {
           "path": "motion_presets.json",
-          "sha256": "035cc30949f8e7657b0ff47127486974711e4ab23dc85fa6024884f487941525",
-          "bytes": 1123
+          "sha256": "c0464dbfdb73a1a281ae701c4706292c93bc5f105cc3915d8250d63a9db887a4",
+          "bytes": 1084
         },
         {
           "path": "README.md",
-          "sha256": "bb4c1fa4dd03631562fdb85052832ea38b008ec20ca442852ca58e4c59d56fcb",
-          "bytes": 948
+          "sha256": "c9d4f23a1fb9580a13540e446453dfca4afb28f8af73de0baae50cdccfeff6df",
+          "bytes": 929
         },
         {
           "path": "workflow.json",
-          "sha256": "066e0b9731c410598b927a18b709992337bdcafcbb2fa10fb23fb5008355e401",
-          "bytes": 58411
+          "sha256": "1bb1f7b80f0cae83f339f5d9f995eb5ff28f99d0db679859532253d44baf1fcd",
+          "bytes": 56283
         }
       ]
     }
