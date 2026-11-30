@@ -1,84 +1,76 @@
-# Clapperboard 拍板 2.1.8
+# Clapperboard 拍板 2.1.9
 
-## Release (patch release on the 2.1.x line)
+## Release (final convergence release on the 2.1.x line)
 
-- Product: Clapperboard (拍板) 2.1.8
-- Build id: 2.1.8-release-20261201o
-- Source commit: b85c63198da9b771cd0d600389ef4f11b3a65462
-- ZIP asset: clapperboard-2.1.8-release-20261201o.zip (2105 members)
-- ZIP bytes: 114425622
-- ZIP SHA-256: 3467ad76e1c7df9c30db0ea413f51ec1a6b01da580c645c125aaaaa1bda6654b
+- Product: Clapperboard (拍板) 2.1.9
+- Build id: 2.1.9-release-20261201p
+- Source commit: f11d62a5f00aa4d78dd64daec1efa22efd1e3b9c
+- ZIP asset: clapperboard-2.1.9-release-20261201p.zip (2106 members)
+- ZIP bytes: 114437212
+- ZIP SHA-256: 39979ca65864d271e25c79df67ade53375559e2f5b8f4e876513d9265b461068
 - Build receipt: build.json, version.json and MANIFEST.sha256 inside the asset
 - Release date: 2026-12-01 (build date; publication date set by the maintainer)
 
-IMPORTANT: earlier candidates must NOT be published (e/f/g/h, 2.1.2/i, 2.1.3/j, 2.1.4/k, 2.1.5/l, 2.1.6/m, 2.1.7/n). Candidate o is the 2.1.8 release and the only publishable build.
+IMPORTANT: earlier candidates must NOT be published (e/f/g/h, 2.1.2/i through 2.1.8/o). Candidate p is the 2.1.9 convergence release and the only publishable build.
 
-## Source-only docs update after the 2.1.8 release (175e8b7)
+## What this release adds (v2.1.8 -> v2.1.9, convergence fixes)
 
-The binary release is unchanged: the current asset remains 2.1.8-release-20261201o (ZIP bytes/sha above, SHA-256 3467ad76...). This refresh adds acceptance evidence and a dev-tool-only R1 fix; R1 is NOT in the shipped payload.
-
-- 2.1.8 candidate o accepted: 100/100 dev-env Studio rounds (0 product/harness defects); About 2.1.8, both bundled plugins, capabilities catalog 52 entries, ten locales at 1500 keys, privacy-marker scan 0.
-- Plugin ecosystem acceptance: 9 PASS / 1 PARTIAL / 0 FAIL; real multi-plugin run master c7a53414...; 16 kHz gate FAIL and 48 kHz gate PASS; retired entries rejected; plugin centre evidence verified.
-- R1 dev-tool fix: content-pack cut_ms is now applied to style-less long stories; explicit-style and no-pack cases remain byte-identical. This is development tooling only (tools/new_work_production.py), not shipped app code; the 2.1.8 ZIP is unchanged.
-- New docs: development/ACCEPTANCE-100-v218.md, development/PLUGIN-ECOSYSTEM-ACCEPTANCE.md, development/RESULT-content-pack-clamp.md.
-
-## What this release adds (v2.1.7 -> v2.1.8, MAXIMUM CORE INTELLIGENCE first release)
-
-| Area | Change in 2.1.8 |
+| Area | Change in 2.1.9 |
 |---|---|
-| Capability catalog + retired gate | One identity table with a retired gate: 52 entries, 10 retired; obsolete comfy/llama/voai paths cleaned; structured resolver. |
-| Deterministic discovery / fallback | Discovery now produces a deterministic candidate chain with recorded fallback. |
-| Plugin effectiveness ledger | Installed/loaded/invoked/effective evidence ledger; plugin compatibility, verified uses and effect evidence (P3/P5). |
-| Plugin-centre evidence UI | UI evidence panel plus ten-locale keys; UI locale set now carries 1500 keys across all ten locales. |
-| Content packs (L0/L1) | Read-only L0/L1 content-pack loader and content.ls5-core style consumer (P4). |
-| Voice output sanity gate | Catches rate/duration/ASR-inconsistent voice takes before ASSEMBLE; 48 kHz output contract enforced, 16 kHz takes fail; ASR checks. |
-| Scheduled audio contract | Approved audio contract enforced in scheduled production plus advisory recognition (S2). |
-| Retained | Restartable plugin recovery, journal/recover v3, update metadata fixes, Migrate.cmd migration path and optional deterministic music-bed logic are retained. |
-| Gates | New capability gate and smoke: 86/86; about = 拍板 / 2.1.8 / 林宏達 / GPL-3.0; both bundled plugins installed/listed/enabled. |
+| Scheduled auto-resume / stale lock (G3) | Interrupted scheduled runs can resume; stale PID locks are reclaimed. Real probe: Studio-closed kill then resume produced a master that is bit-identical to the uninterrupted reference. |
+| Real local repair (G5/R3) | Real per-shot local repair for one invalid artifact instead of aborting the run; committed-tree regression evidence recorded. |
+| Hardware declarations / admission (G13) | Measured resource contracts, plugin preflight and formal manifest refresh; host admission entry documented. |
+| Manifest output contract | Output contract for the plugin authoring manifest is enforced and tested. |
+| Plugin authoring support | Data-only creative pack and model-config provider variants; source-only plugin examples added under plugins-work/ (npr.illustration 1.2, content pack, ASR, CPU voice variant). |
+| G4/G11 evidence | Operational reconciliation and evidence docs added; no new autonomous launch. |
+| Retained | MAXIMUM CORE INTELLIGENCE capabilities, capability catalog + retired gate (52/10), plugin centre/effectiveness ledger, L0/L1 content packs, voice sanity gate (48k), scheduled audio contract, recovery/migration/music tooling. |
+| Gates | Install/update/rollback + convergence smoke 91/91; about = 拍板 / 2.1.9 / 林宏達 / GPL-3.0; both bundled plugins; receipts. |
 
-## HOLD — accepted constraints (no crash-safe / power-loss claim; unchanged)
+## Acceptance matrix (final convergence)
 
-The 2.1.7 HOLD constraints remain unchanged in 2.1.8:
+- A / C / E: PASS.
+- D: engineering PASS, but autonomous new work remains blocked by G1/B.
+- B: BLOCKED (no integrated, validated local creative runtime and no authorized provider).
+- A stop-condition receipt is recorded (development/CONVERGENCE-BLOCKER-RECEIPT.md): stop non-essential development, keep the blocker receipt, do not add features to extend development. B-blocked is an authorization/integration decision, not solvable by more code.
 
-- Plugin-temp kill is fixed for tested boundaries, but Windows power-loss behaviour and filesystem directory ordering remain unproven.
-- Uncooperative external writers are not handled; direct payload edits and the old update.cmd can bypass the control plane (Migrate.cmd is the documented path for shipped 2.1.3/2.1.4/2.1.5 installs).
-- A fresh Install.ps1 run remains outside the lifecycle journal.
-- Recovery and migration paths are exercised by synthetic tests and a stub runtime, not exhaustive real-machine crash testing.
+## HOLD - crash-safety constraints (unchanged)
 
-Do not describe 2.1.8 as crash-safe or power-loss-safe.
+- Not crash-safe or power-loss-safe; Windows power-loss/directory ordering remain unproven.
+- Uncooperative external writers; direct payload edits and old update.cmd can bypass the control plane (Migrate.cmd is the documented path for shipped 2.1.3/2.1.4/2.1.5 installs).
+- Fresh Install.ps1 outside the lifecycle journal; recovery/migration paths covered by synthetic tests and a stub runtime.
+- Do not describe 2.1.9 as crash-safe or power-loss-safe.
 
-## Voice / master notes
+## Voice / master notes (retained)
 
-- Voice plugin 1.1.1 is **source-only and NOT bundled** in this ZIP; bundled plugins remain npr.illustration 1.2.0 (4 files) and blender.npr-scene 0.4.0 (5 files).
-- Voice plugin 1.1.1 fixes the sample-rate contract: it writes the model output 48 kHz (not a 16 kHz label). The new output sanity gate rejects inconsistent 16 kHz takes.
-- Old new-work masters from voice plugin 1.0.0/1.1.0 are invalid for delivery due the 16 kHz label; 11 old masters are preserved, not deleted.
-- Valid master: b03b6f51... - 10.583 s, PASS 9/9.
+- Voice plugin 1.1.1 is source-only and NOT bundled; bundled plugins remain npr.illustration 1.2.0 (4) and blender.npr-scene 0.4.0 (5).
+- Old new-work masters from voice 1.0.0/1.1.0 are invalid due the 16 kHz label; 11 old masters preserved, not deleted. Valid master: b03b6f51... (10.583 s, PASS 9/9).
+- Local ASR cannot transcribe voice.voxcpm2 output while approved Microsoft TTS is transcribable - separate investigation.
 
 ## Install / migrate (Windows 10/11 x64, no administrator rights)
 
-1. Download clapperboard-2.1.8-release-20261201o.zip and clapperboard-2.1.8-release-20261201o.zip.sha256 from the assets below.
-2. Verify the hash: Get-FileHash .\clapperboard-2.1.8-release-20261201o.zip -Algorithm SHA256
+1. Download clapperboard-2.1.9-release-20261201p.zip and clapperboard-2.1.9-release-20261201p.zip.sha256.
+2. Verify: Get-FileHash .\clapperboard-2.1.9-release-20261201p.zip -Algorithm SHA256
 3. Fresh install: extract and run Install.cmd (per-user, no admin).
-4. Existing shipped 2.1.3/2.1.4/2.1.5 install: run Migrate.cmd from the extracted package (journaled; --resume / --rollback-migration; receipt written).
-5. Run Start.cmd; update.cmd <package> / update.cmd --rollback for later updates; Uninstall.cmd keeps data (locked-file retry).
+4. Existing shipped 2.1.3/2.1.4/2.1.5 install: run Migrate.cmd from the extracted package (journaled; --resume / --rollback-migration; receipt).
+5. Run Start.cmd; update.cmd <package> / update.cmd --rollback; Uninstall.cmd keeps data (locked-file retry).
 
 ## Validation scope
 
 Environment label: dev-env (not clean Windows). Do not upgrade this claim.
 
-- Package exclusion scan (candidate o): 0 hits; private-marker gate 0 hits; both bundled plugin gates passed.
-- Capability gate and install/update/rollback smoke: 86/86; about 2.1.8; both bundled plugins; receipts.
-- Prior evidence retained: 100/100 dev-env Studio acceptance (2.1.4 candidate k), real bundled-plugin renders, v2.1.2->v2.1.3 117/117 update/rollback acceptance with R1-R4 fixed in 2.1.4, migration real smoke.
+- Package exclusion scan (candidate p): 0 hits; private-marker gate 0 hits; both bundled plugin gates passed.
+- Convergence smoke 91/91 including Studio-closed kill -> resume with bit-identical master; about 2.1.9; both bundled plugins; receipts.
+- Retained evidence: 100/100 dev-env Studio acceptance (2.1.8 candidate o and 2.1.4 candidate k), plugin ecosystem acceptance 9 PASS/1 PARTIAL/0 FAIL, real bundled-plugin renders, migration real smoke, update/rollback acceptance 117/117 with R1-R4 fixed.
 - Cloud E2E: NOT verified - stored OpenAI key rejected HTTP 401; no cost.
-- CREATIVE: BLOCKED (valid authorized OpenAI/Gemini key + max_cost above quoted estimate required). AUTONOMY: prepared; no schedule enabled.
+- CREATIVE: BLOCKED; AUTONOMY: prepared but blocked by G1/B; no schedule enabled.
 - GPU/ComfyUI E2E, model download/resume, sleep-resume, long masters: NOT verified.
 - Clean Windows/Sandbox, standard non-admin user, CJK/space/long paths, low disk, strict offline install: NOT verified.
 - Authenticode signing: deferred; verify SHA-256. Legal sign-off for CPython/wheels/FFmpeg/bundled plugins remains a maintainer decision.
 
 ## Known limitations
 
-- Not crash-safe / power-loss-safe; HOLD constraints above.
-- Local ASR cannot transcribe voice.voxcpm2 output while approved Microsoft TTS is transcribable - separate investigation; voice plugin not bundled.
+- Crash-safety HOLD as above.
+- Autonomous new work blocked by G1/B (local creative runtime/provider authorization).
 - Lazy private-pipeline imports in storyboard_handoff.py and production/locked_dialogue_review.py; those private features are not supported in the public build.
 - Model weights, ComfyUI and llama.cpp engines are not bundled.
 

@@ -3,7 +3,7 @@
   "id": "voice.voxcpm2",
   "version": "1.1.1",
   "name": "VoxCPM2 local TTS",
-  "author": "Clapperboard contributors (migrated from the existing voxcpm voice path)",
+  "author": "harness autonomous (migrated from the existing voxcpm voice path)",
   "license": "GPL-3.0-only",
   "source": {
     "kind": "local-folder",
@@ -50,11 +50,60 @@
   "capabilities": [
     "voice.voxcpm2_local"
   ],
+  "output": {
+    "type": "object",
+    "required": [
+      "ok",
+      "wav",
+      "sample_rate",
+      "samples",
+      "sha256"
+    ],
+    "properties": {
+      "ok": {
+        "type": "boolean"
+      },
+      "wav": {
+        "type": "string"
+      },
+      "sample_rate": {
+        "type": "integer",
+        "enum": [
+          48000
+        ]
+      },
+      "rate": {
+        "type": "integer",
+        "enum": [
+          48000
+        ]
+      },
+      "channels": {
+        "type": "integer",
+        "enum": [
+          1
+        ]
+      },
+      "format": {
+        "type": "string",
+        "enum": [
+          "wav"
+        ]
+      },
+      "samples": {
+        "type": "integer"
+      },
+      "sha256": {
+        "type": "string"
+      }
+    }
+  },
   "resources": {
-    "timeout_s": 300
+    "timeout_s": 300,
+    "max_mem_mb": 12288
   },
   "requires": {
-    "vram_gib": 4
+    "vram_gib": 8
   },
   "failure_class": [
     "timeout",
@@ -64,6 +113,6 @@
     "spawn_error"
   ],
   "i18n": {
-    "purpose": "本機 VoxCPM2 語音合成：文字轉單聲道 WAV，取樣率沿用模型實際輸出率（VoxCPM2 為 48 kHz）。1.1.1 修正 1.1.0 將 48 kHz 波形標成 16 kHz 導致語速慢 3 倍、難以辨識的問題：rate 依序取 model.tts_model.sample_rate、model.sample_rate，最後才用 VoxCPM2 預設 48000，絕不回落 16000；不重取樣波形。seed 行為與 1.1.0 相同（請求 seed、可選 settings.seed 或 sha256(文字+line_id) 派生），seed／sample_rate 皆為選填設定；殘餘差異以實測為準。"
+    "purpose": "本機 VoxCPM2 語音合成：文字轉單聲道 WAV，取樣率沿用模型實際輸出率（VoxCPM2 為 48 kHz）。1.1.1 修正 1.1.0 將 48 kHz 波形標成 16 kHz 導致語速慢 3 倍、難以辨識的問題：rate 依序取 model.tts_model.sample_rate、model.sample_rate，最後才用 VoxCPM2 預設 48000，絕不回落 16000；不重取樣波形。seed 行為與 1.1.0 相同（請求 seed、可選 settings.seed 或 sha256(文字+line_id) 派生），seed／sample_rate 皆為選填設定；殘餘差異以實測為準。manifest 另以選填 output 區塊宣告生成媒體契約（48000 Hz、單聲道、WAV、必要回覆欄位），供 output sanity gate 與 plugin_registry.run 在契約存在時驗證；未宣告 output 的舊 manifest 行為不變。資源契約以 2026-11-30 實測校正：requires.vram_gib=8（實測增量 VRAM 5,883 MiB＝5.74 GiB，峰值整卡 6,439 MiB，向上取整至 8 GiB 留 headroom，不宣稱精確值）、resources.max_mem_mb=12288（實測峰值工作集 10,643 MiB 向上取整）；plugin_registry 啟動 adapter 前以宣告與實測下限的較大者做 free-VRAM preflight，宣告低於實測時仍不會低估。"
   }
 }

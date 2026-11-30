@@ -2,6 +2,37 @@
 
 本檔記錄公開發行與公開原始碼的變更。發行包的建置證據另見 RELEASE-EVIDENCE.md 與 GitHub Release notes。
 
+## 2.1.9 — 2026-12-01（final convergence release；來源 commit f11d62a）
+
+Patch release on the 2.1.x line. Candidate p: 2.1.9-release-20261201p，ZIP SHA-256 39979ca65864d271e25c79df67ade53375559e2f5b8f4e876513d9265b461068、114,437,212 bytes、2106 members、payload 224 files（215 selected 含 production/plugin_resources.py + npr.illustration 1.2.0 + blender.npr-scene 0.4.0）。
+
+### Added / Fixed
+
+- G3：scheduled auto-resume 與 stale PID lock 回收；Studio-closed kill→resume 母帶與未中斷參考 bit-identical。
+- G5/R3：real per-shot local repair（單一 invalid artifact 不再中止整輪）。
+- G13：measured resource contracts、plugin preflight、formal manifest refresh、host admission entry。
+- Manifest output contract 強制與測試；plugin authoring 支援 data-only creative pack 與 model-config provider variants；plugins-work 新增 source-only 範例。
+- G4/G11 operational reconciliation 與 evidence docs。
+- 保留 MAXIMUM CORE INTELLIGENCE 能力（capability catalog 52/10、plugin centre/effectiveness、L0/L1 content packs、voice sanity gate 48k、scheduled audio contract、recovery/migration/music）。
+
+### Acceptance matrix
+
+- A/C/E PASS；D engineering PASS 但 autonomous new work 受 G1/B 阻擋；B BLOCKED（無已整合且驗證的本機創作 runtime，也無已授權 provider）。
+- Stop-condition receipt：停止非必要開發、保留 blocker 收據、不新增功能延長開發（development/CONVERGENCE-BLOCKER-RECEIPT.md）。
+
+### HOLD（不變；不得宣稱 crash-safe／power-loss-safe）
+
+- Windows power-loss/directory ordering 未證；external writers；direct payload/old update.cmd bypass（Migrate documented）；fresh Install.ps1 在 journal 外；synthetic/stub tests。
+
+### Voice/master notes（保留）
+
+- voice plugin 1.1.1 source-only、未 bundle；舊 1.0.0/1.1.0 masters 16k label 無效（11 保留）；有效母帶 b03b6f51...（10.583s PASS 9/9）。
+
+### Verification
+
+- convergence smoke 91/91（含 Studio-closed kill→resume bit-identical）；About 2.1.9；both bundled plugins；receipts。
+- candidate e/f/g/h、2.1.2(i)至 2.1.8(o) 均不得發布；僅 candidate p 可發布。
+
 ## 2.1.8 後續 source/docs 更新 — 2026-11-30（來源 commit 175e8b7）
 
 發行二進位不變（仍為 2.1.8-release-20261201o，ZIP SHA-256 3467ad76...）；R1 修正只在 dev tool，不在 shipped payload。本節記錄：

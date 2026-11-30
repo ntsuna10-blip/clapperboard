@@ -112,3 +112,47 @@ Manifest 可選 `data` 區塊（additive，仍是 `ls5-plugin/1`）：
   沒有套用資料包時，director plan 與 creative request 與原本位元相同。
 - 向後相容：沒有 `data` 區塊的既有資料包（例如 `content.ls5-core` 1.0.0）以 shipped 佈局
   `style/<selector>.json` 搭配設定 `style` 解析，不需要重新打包。
+
+## 9. 生成媒體輸出契約（可選 `output`，additive）
+
+manifest 可選宣告 `output`（仍是 `ls5-plugin/1`，沒有 schema 版本 bump），描述 adapter 回覆與
+生成媒體的欄位。**沒有宣告時，manifest 驗證、dispatch 與 output-sanity gate 的行為與舊版完全
+相同**；已安裝的舊 manifest 不需要重新打包。
+
+```json
+"output": {
+  "type": "object",
+  "required": ["ok", "wav", "sample_rate", "samples", "sha256"],
+  "properties": {
+    "ok":          {"type": "boolean"},
+    "wav":         {"type": "string"},
+    "sample_rate": {"type": "integer", "enum": [48000]},
+    "rate":        {"type": "integer", "enum": [48000]},
+    "channels":    {"type": "integer", "enum": [1]},
+    "format":      {"type": "string",  "enum": ["wav"]},
+    "samples":     {"type": "integer"},
+    "sha256":      {"type": "string"}
+  }
+}
+```
+
+- **安裝期**（`validate_manifest`）：schema 子集仍是 `type`／`required`／`properties`／`items`／
+  `enum`；生成媒體欄位另有語意檢查：`sample_rate`／`rate`／`channels`／`samples` 必須 integer、
+  `format`／`wav`／`sha256` 必須 string；enum 型別須與 type 一致；rate enum 1000–1,000,000、
+  channels enum 1–64、samples 正整數；`sample_rate` 與 `rate` 同時宣告 enum 時必須相同。
+- **回覆期**（`plugin_registry.run`／capability dispatch）：`output` 存在時驗證 adapter 回覆的
+  required／properties／enum；違反記 `protocol_error`，不會把同一 request 再送一次。
+- **生成檔案期**（`production/output_sanity.evaluate_voice_prep`）：`output` 存在時，宣告的
+  `sample_rate`／`rate` enum 需同時包含回覆值與 WAV header rate；`channels` enum 需包含 WAV
+  聲道；`format` enum 需包含實際容器（目前 gate 量測 WAV）。不符即 hard
+  `AUDIO_REPLY_CONTRACT_VIOLATION`；required 缺欄位即 `AUDIO_REPLY_CONTRACT_MISSING`。gate 證據
+  新增 additive `manifest.declared`。沒有 `output` 時只記 advisory
+  `AUDIO_MANIFEST_CONTRACT_ABSENT`，其餘輸出與舊版逐位元相同（見
+  `RESULT-manifest-output-contract.md`）。
+- 範例：`plugins-work/voice-voxcpm2-v1.1.1/manifest.json`（48 kHz／mono／WAV）。
+
+## 10. 回滾
+
+`rollback(plugin_id)` 會把 `current`／`previous` 交換，並讀取目標版本目錄的 manifest 還原
+state 中的 manifest（版本／能力／settings schema 回到該版）；目標版本 manifest 缺失或身分不符
+時 fail closed、不改 state。

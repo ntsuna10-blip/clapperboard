@@ -1,0 +1,118 @@
+{
+  "schema": "ls5-plugin/1",
+  "id": "voice.voxcpm2-cpu",
+  "version": "1.1.1",
+  "name": "VoxCPM2 local TTS (CPU / 8-step profile)",
+  "author": "harness autonomous (migrated from the existing voxcpm voice path)",
+  "license": "GPL-3.0-only",
+  "source": {
+    "kind": "local-folder",
+    "path": "plugins-work/voice-voxcpm2-cpu-v1.1.1"
+  },
+  "kind": "capability-adapter",
+  "entry": "adapter.py",
+  "protocol": "stdin-json/1",
+  "compat": {
+    "core_min": "2.0.0"
+  },
+  "settings": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "device": {
+          "type": "string",
+          "enum": [
+            "cuda",
+            "cpu"
+          ],
+          "default": "cpu"
+        },
+        "timesteps": {
+          "type": "integer",
+          "default": 8
+        },
+        "seed": {
+          "type": "integer"
+        },
+        "sample_rate": {
+          "type": "integer",
+          "minimum": 8000,
+          "maximum": 192000
+        }
+      }
+    }
+  },
+  "permissions": {
+    "fs": true,
+    "net": false,
+    "exec": true
+  },
+  "capabilities": [
+    "voice.voxcpm2_local"
+  ],
+  "output": {
+    "type": "object",
+    "required": [
+      "ok",
+      "wav",
+      "sample_rate",
+      "samples",
+      "sha256"
+    ],
+    "properties": {
+      "ok": {
+        "type": "boolean"
+      },
+      "wav": {
+        "type": "string"
+      },
+      "sample_rate": {
+        "type": "integer",
+        "enum": [
+          48000
+        ]
+      },
+      "rate": {
+        "type": "integer",
+        "enum": [
+          48000
+        ]
+      },
+      "channels": {
+        "type": "integer",
+        "enum": [
+          1
+        ]
+      },
+      "format": {
+        "type": "string",
+        "enum": [
+          "wav"
+        ]
+      },
+      "samples": {
+        "type": "integer"
+      },
+      "sha256": {
+        "type": "string"
+      }
+    }
+  },
+  "resources": {
+    "timeout_s": 300,
+    "max_mem_mb": 12288
+  },
+  "requires": {
+    "vram_gib": 8
+  },
+  "failure_class": [
+    "timeout",
+    "nonzero_exit",
+    "protocol_error",
+    "oversized_response",
+    "spawn_error"
+  ],
+  "i18n": {
+    "purpose": "模型設定型插件：與 voice.voxcpm2 1.1.1 共用完全相同的 adapter.py／worker.py 位元（sha256 相同）與同一份 output 契約，只把 manifest 的 settings 預設改為 CPU 與 8 步 timesteps，作為 second-provider／discovery 與 receipt 驗收示範；不含任何新可執行程式碼。資源契約與 voice.voxcpm2 1.1.1 相同（requires.vram_gib=8、resources.max_mem_mb=12288），因為兩者共用同一份 adapter／worker 與最壞情況（cuda）路徑；預設 device=cpu 時 preflight 走 CPU/offload 路徑檢查主機 RAM，不佔用 formal P0 身分。"
+  }
+}

@@ -306,11 +306,16 @@ def synthesize(model_path, asr_path, request_path, output_path):
 
 def guarded(db_uri, parent, python, model, asr, request, output):
     from gpu_guard import GPUResourceGuard
+    from production import plugin_resources
     from uuid import uuid4
 
+    # Admission asks the shared resource contract, not a private constant: the measured
+    # VoxCPM2 floor is 8 GiB (declared by the installed manifest since G13), and the same
+    # number is used by the plugin preflight, so the two cannot drift apart again.
+    requested_mib = plugin_resources.requirement("voice.voxcpm2", {})["vram_mib"]
     guard = GPUResourceGuard(db_uri)
     lease = str(uuid4())
-    reason = guard.admit_local_review(lease, parent, requested_mib=8192)
+    reason = guard.admit_local_review(lease, parent, requested_mib=requested_mib)
     if reason != "CLAIMED":
         print(reason)
         return 3

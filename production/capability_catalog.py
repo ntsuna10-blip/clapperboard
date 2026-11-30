@@ -1159,6 +1159,19 @@ def resolve_capability(data_dir: Path, capability_id: str, *, stage: str | None 
     except (plugin_registry.PluginError, OSError) as exc:
         result["reasons"].append(f"plugin registry unavailable: {type(exc).__name__}: {exc}")
         return result
+    # P0 identity tie-break (G13): the production stage table names the plugin identity that
+    # receipts and gates expect. A second plugin declaring the same capability (for example
+    # the model-config-only voice.voxcpm2-cpu variant) must not displace it on a tie just
+    # because its id sorts higher. An explicit user lock or configured priority still wins,
+    # because those sort before this tie-break; only the id fallback is replaced.
+    expected_plugin = (STAGE_CAPABILITIES.get(str(stage)) or {}).get("plugin") if stage else None
+    if expected_plugin:
+        candidates = sorted(
+            candidates,
+            key=lambda row: (bool(row.get("locked")), int(row.get("priority") or 0),
+                             str(row.get("id")) == str(expected_plugin),
+                             str(row.get("id"))),
+            reverse=True)
     catalog_problem = _catalog_core_problem(entry) if entry else None
     for candidate in candidates:
         plugin_id = candidate["id"]
@@ -1298,7 +1311,8 @@ def _discovery_request(stage: str | None, capability_ids: Any, role: str | None,
     return [], None
 
 
-def _selection_reason(selected: dict[str, Any], chain: list[dict[str, Any]]) -> str:
+def _selection_reason(selected: dict[str, Any], chain: list[dict[str, Any]],
+                      expected_plugin: str | None = None) -> str:
     """Concrete, deterministic reason the first candidate won (receipt-friendly)."""
     capability = selected.get("capability")
     same = [row for row in chain if row.get("capability") == capability]
@@ -1309,6 +1323,9 @@ def _selection_reason(selected: dict[str, Any], chain: list[dict[str, Any]]) -> 
     priority = int(selected.get("priority") or 0)
     if any(int(row.get("priority") or 0) == priority for row in same[1:]):
         names = ", ".join(str(row.get("plugin")) for row in same[:2])
+        if expected_plugin and selected.get("plugin") == expected_plugin:
+            return (f"configured priority {priority} tied; P0 identity plugin "
+                    f"{expected_plugin} wins the tie ({names})")
         return (f"configured priority {priority} tied; deterministically resolved by plugin "
                 f"id ({names})")
     return f"highest configured priority {priority} for capability {capability}"
@@ -1486,7 +1503,8 @@ def discover(data_dir: Path, *, stage: str | None = None, capability_ids: Any = 
     if result["fallback_chain"]:
         selected = dict(result["fallback_chain"][0])
         selected["status"] = status_of(str(selected.get("capability")))
-        selected["reason"] = _selection_reason(selected, result["fallback_chain"])
+        selected["reason"] = _selection_reason(selected, result["fallback_chain"],
+                                               result.get("expected_plugin"))
         result["selected"] = selected
         result["capability"] = selected["capability"]
     elif not result["reasons"]:

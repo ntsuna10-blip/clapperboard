@@ -15,10 +15,12 @@ Covers the formal seven-stage scheduler chain:
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 import wave
 from hashlib import sha256
 from pathlib import Path
@@ -990,3 +992,434 @@ def test_master_probe_requires_bt709_tags():
         with pytest.raises(sp.ScheduledError, match="BT.709"):
             sp._validate_master_probe(probe, total_frames=TOTAL_FRAMES,
                                       expected_duration=TOTAL_FRAMES / FPS)
+
+# ------------------------------------------------- interruption / lock recovery
+# A child process that hard-exits at a selected stage leaves the partial run directory
+# and the pid lock behind exactly like a real taskkill/termination (no finally block).
+_CRASH_EXIT_CODES = {"ANIMATION": 71, "EDIT": 72, "RECEIPT": 73}
+
+_CRASH_CHILD = '''
+"""Child runner used by the interruption tests: hard-exits at one stage."""
+import os
+import shutil
+import sys
+from hashlib import sha256
+from pathlib import Path
+
+sys.path.insert(0, {repo_root!r})
+from tools import scheduled_production as sp
+
+SOURCE = Path({source!r})
+MARKER = Path({marker!r})
+
+
+def _sha256(path):
+    return sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _fake_plugin(_data_dir):
+    return {{"plugin": "npr.illustration", "version": "fixture",
+             "directory": SOURCE, "manifest": {{}}, "timeout_s": 120.0}}
+
+
+def _fake_call(_plugin, request, *, timeout):
+    out_dir = Path(request["out_dir"])
+    out_dir.mkdir(parents=True, exist_ok=True)
+    clips = []
+    for shot in (1, 2, 3):
+        destination = out_dir / f"shot-{{shot}}.mp4"
+        shutil.copyfile(SOURCE / "clips" / f"shot-{{shot}}.mp4", destination)
+        clips.append({{"shot": shot, "mp4": str(destination),
+                      "sha256": _sha256(destination),
+                      "bytes": destination.stat().st_size}})
+    return {{"ok": True, "clips": clips, "fps": 24, "resolution": [540, 960]}}
+
+
+sp._select_render_plugin = _fake_plugin
+sp._call_plugin = _fake_call
+
+
+def die(*args, **kwargs):
+    MARKER.write_text({crash_stage!r}, encoding="utf-8")
+    os._exit({exit_code})
+
+
+if {crash_stage!r} == "ANIMATION":
+    sp.animation_stage = die
+elif {crash_stage!r} == "EDIT":
+    sp.edit_stage = die
+else:
+    sp._success_receipt = die
+
+raise SystemExit(sp.main(["--data-dir", {data_dir!r}, "--source-dir", {source!r},
+                          "--out-root", {out_root!r}]))
+'''
+
+
+def _crash_at_stage(tmp_path: Path, source: Path, crash_stage: str):
+    """Run the scheduler in a child that hard-exits at the selected stage."""
+    out_root = tmp_path / f"out-{crash_stage.lower()}"
+    data_dir = tmp_path / "data"
+    marker = tmp_path / f"crashed-{crash_stage.lower()}.txt"
+    script = tmp_path / f"crash-{crash_stage.lower()}.py"
+    exit_code = _CRASH_EXIT_CODES[crash_stage]
+    script.write_text(_CRASH_CHILD.format(
+        repo_root=str(REPO_ROOT), source=str(source), marker=str(marker),
+        crash_stage=crash_stage, exit_code=exit_code,
+        data_dir=str(data_dir), out_root=str(out_root)),
+        encoding="utf-8", newline="\n")
+    environment = dict(os.environ)
+    environment["PYTHONUTF8"] = "1"
+    process = subprocess.run([sys.executable, "-X", "utf8", "-B", str(script)],
+                             capture_output=True, timeout=300,
+                             cwd=str(REPO_ROOT), env=environment)
+    assert process.returncode == exit_code, (
+        f"crash child exit {process.returncode} != {exit_code}: "
+        + process.stderr.decode("utf-8", "replace")[-1500:])
+    assert marker.is_file() and marker.read_text(encoding="utf-8") == crash_stage
+    manifest = sp.build_source_manifest(source)
+    run_dir = out_root / f"run-{manifest['run_id']}"
+    lock_path = out_root / f"run-{manifest['run_id']}.lock"
+    return out_root, run_dir, manifest, lock_path
+
+
+def _must_not_run(name: str):
+    def fail(*args, **kwargs):
+        raise AssertionError(f"{name} must not run again on resume")
+    return fail
+
+
+def _recovery_records(out_root: Path) -> list[dict]:
+    path = out_root / sp.LOCK_RECOVERY_LOG
+    if not path.is_file():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
+            if line.strip()]
+
+
+def test_process_kill_leaves_stale_lock_and_rerun_resumes(stub_render, tmp_path,
+                                                         monkeypatch, capsys):
+    """A killed run leaves a dead-pid lock; the retry reclaims it and resumes at
+    the last committed stage (ANIMATION) instead of redoing STORY..SOUND."""
+    out_root, run_dir, manifest, lock_path = _crash_at_stage(
+        tmp_path, stub_render, "ANIMATION")
+    owner = json.loads(lock_path.read_text(encoding="utf-8"))
+    assert owner["run_id"] == manifest["run_id"]
+    assert owner["pid"] != os.getpid()
+    assert sp._pid_alive(owner["pid"]) is False, "the killed owner must be dead"
+    state = json.loads((run_dir / sp.RESUME_STATE_NAME).read_text(encoding="utf-8"))
+    assert state["completed"] == ["STORY", "SCRIPT", "STORYBOARD", "SOUND"]
+    assert not (run_dir / "master" / sp.MASTER_NAME).exists()
+    source_files_before = sp.build_source_manifest(stub_render)["files"]
+
+    for name in ("story_stage", "script_stage", "storyboard_stage", "sound_stage"):
+        monkeypatch.setattr(sp, name, _must_not_run(name))
+    assert _run(stub_render, tmp_path / "data", out_root) == 0
+    output = capsys.readouterr().out
+    assert "LOCK recovered" in output
+    assert "reason=owner-dead" in output
+    assert "resume=resumed" in output and "start_stage=ANIMATION" in output
+    assert "RESUME skip stage=STORY" in output
+    assert not lock_path.exists(), "the stale lock must be gone after the rerun"
+    receipt = json.loads((run_dir / "receipt.json").read_text(encoding="utf-8"))
+    assert receipt["status"] == "ok"
+    resume = receipt["resume"]
+    assert resume["mode"] == "resumed"
+    assert resume["start_stage"] == "ANIMATION"
+    assert resume["skipped_stages"] == ["STORY", "SCRIPT", "STORYBOARD", "SOUND"]
+    assert resume["attempt"] == 2
+    assert resume["lock_recovered"]["reason"] == "owner-dead"
+    assert receipt["stages"]["STORY"]["mode"] == "reused_approved"
+    master = run_dir / "master" / sp.MASTER_NAME
+    assert master.is_file() and receipt["master"]["sha256"] == _sha256(master)
+    assert sp.receipt_problems(receipt, run_id=manifest["run_id"],
+                               source_manifest_sha256=manifest["manifest_sha256"],
+                               master_path=master,
+                               delivery_color=manifest["delivery_color"]) == []
+    assert sp.build_source_manifest(stub_render)["files"] == source_files_before
+    assert not (run_dir / sp.RESUME_STATE_NAME).exists(), \
+        "the committed receipt is the final state; the resume snapshot is retired"
+    records = _recovery_records(out_root)
+    assert len(records) == 1 and records[0]["reason"] == "owner-dead"
+    assert records[0]["schema"] == sp.LOCK_RECOVERY_SCHEMA
+    assert "LOCK recovered reason=owner-dead" in \
+        (run_dir / "logs.txt").read_text(encoding="utf-8")
+
+
+def test_live_pid_lock_still_refuses_a_duplicate_trigger(stub_render, tmp_path, capsys):
+    """A live, identified owner is never overridden; the duplicate exits run_locked."""
+    out_root = tmp_path / "out"
+    out_root.mkdir()
+    manifest = sp.build_source_manifest(stub_render)
+    lock_path, token, recovery = sp._acquire_lock(out_root, manifest["run_id"])
+    assert recovery is None
+    try:
+        assert _run(stub_render, tmp_path / "data", out_root) == 1
+        output = capsys.readouterr().out
+        assert "FAIL stage=LOCK failure=run_locked" in output
+        assert "owner-alive" in output
+        assert f"pid={os.getpid()}" in output
+        assert lock_path.is_file(), "the live owner lock must be left untouched"
+        assert not (out_root / f"run-{manifest['run_id']}").exists()
+    finally:
+        sp._release_lock(lock_path, token)
+    assert not lock_path.exists()
+    # Once the live owner is gone the same trigger completes normally.
+    assert _run(stub_render, tmp_path / "data", out_root) == 0
+
+
+def test_recycled_pid_lock_is_recovered_by_process_identity(stub_render, tmp_path, capsys):
+    """A reused PID (alive process, different creation time) is a stale owner."""
+    out_root = tmp_path / "out"
+    out_root.mkdir()
+    manifest = sp.build_source_manifest(stub_render)
+    lock_path, _token, _recovery = sp._acquire_lock(out_root, manifest["run_id"])
+    payload = json.loads(lock_path.read_text(encoding="utf-8"))
+    assert payload["pid"] == os.getpid() and isinstance(payload["process_created"], int)
+    payload["process_created"] = 1  # pretend the PID now belongs to another process
+    lock_path.write_text(json.dumps(payload), encoding="utf-8")
+    assert _run(stub_render, tmp_path / "data", out_root) == 0
+    output = capsys.readouterr().out
+    assert "LOCK recovered" in output and "reason=owner-recycled" in output
+    assert not lock_path.exists()
+    receipt = json.loads((out_root / f"run-{manifest['run_id']}" / "receipt.json")
+                         .read_text(encoding="utf-8"))
+    assert receipt["resume"]["lock_recovered"]["reason"] == "owner-recycled"
+
+
+def test_unreadable_lock_is_bounded_young_held_expired_recovered(stub_render, tmp_path,
+                                                                capsys):
+    """A torn/legacy payload is held only for the ownerless grace window, then
+    reclaimed by the bounded fallback; it can never block a scheduled run forever."""
+    out_root = tmp_path / "out"
+    out_root.mkdir()
+    manifest = sp.build_source_manifest(stub_render)
+    lock_path = sp._lock_path(out_root, manifest["run_id"])
+    lock_path.write_text("", encoding="utf-8")
+    assert _run(stub_render, tmp_path / "data", out_root) == 1
+    assert "failure=run_locked" in capsys.readouterr().out
+    assert lock_path.is_file()
+    old = time.time() - sp.LOCK_OWNERLESS_GRACE_SECONDS - 5
+    os.utime(lock_path, (old, old))
+    assert _run(stub_render, tmp_path / "data", out_root) == 0
+    output = capsys.readouterr().out
+    assert "LOCK recovered" in output and "reason=ownerless-expired" in output
+    records = _recovery_records(out_root)
+    assert records and records[-1]["reason"] == "ownerless-expired"
+    assert (out_root / f"run-{manifest['run_id']}" / "master" / sp.MASTER_NAME).is_file()
+
+
+def test_duplicate_trigger_is_idempotent_and_preserves_accepted_results(
+        stub_render, tmp_path, monkeypatch, capsys):
+    out_root = tmp_path / "out"
+    data_dir = tmp_path / "data"
+    assert _run(stub_render, data_dir, out_root) == 0
+    manifest = sp.build_source_manifest(stub_render)
+    run_dir = out_root / f"run-{manifest['run_id']}"
+    master = run_dir / "master" / sp.MASTER_NAME
+    receipt_path = run_dir / "receipt.json"
+    master_sha, master_mtime = _sha256(master), master.stat().st_mtime_ns
+    receipt_bytes = receipt_path.read_bytes()
+    source_files = sp.build_source_manifest(stub_render)["files"]
+    monkeypatch.setattr(sp, "_call_plugin", _must_not_run("_call_plugin"))
+    monkeypatch.setattr(sp, "_select_render_plugin", _must_not_run("_select_render_plugin"))
+    assert _run(stub_render, data_dir, out_root) == 0
+    assert "SKIP run_id=" in capsys.readouterr().out
+    assert _sha256(master) == master_sha and master.stat().st_mtime_ns == master_mtime
+    assert receipt_path.read_bytes() == receipt_bytes
+    assert sp.build_source_manifest(stub_render)["files"] == source_files
+    assert not (out_root / f"run-{manifest['run_id']}.lock").exists()
+
+
+def test_process_kill_during_edit_resumes_without_rerendering(stub_render, tmp_path,
+                                                              monkeypatch, capsys):
+    """ANIMATION is committed before the EDIT kill: the retry keeps those clips and
+    produces the same master bytes as an uninterrupted run."""
+    reference_root = tmp_path / "reference"
+    assert _run(stub_render, tmp_path / "data-reference", reference_root) == 0
+    manifest = sp.build_source_manifest(stub_render)
+    reference_master = (reference_root / f"run-{manifest['run_id']}" / "master"
+                        / sp.MASTER_NAME)
+    reference_sha = _sha256(reference_master)
+
+    out_root, run_dir, _manifest, lock_path = _crash_at_stage(
+        tmp_path, stub_render, "EDIT")
+    assert json.loads(lock_path.read_text(encoding="utf-8"))["pid"] != os.getpid()
+    state = json.loads((run_dir / sp.RESUME_STATE_NAME).read_text(encoding="utf-8"))
+    assert state["completed"] == ["STORY", "SCRIPT", "STORYBOARD", "SOUND", "ANIMATION"]
+    assert (run_dir / "clips" / "shot-2.mp4").is_file()
+    assert not (run_dir / "master" / sp.MASTER_NAME).exists()
+    for name in ("_select_render_plugin", "_call_plugin", "story_stage", "script_stage",
+                 "storyboard_stage", "sound_stage", "animation_stage"):
+        monkeypatch.setattr(sp, name, _must_not_run(name))
+    assert _run(stub_render, tmp_path / "data", out_root) == 0
+    output = capsys.readouterr().out
+    assert "resume=resumed" in output and "start_stage=EDIT" in output
+    receipt = json.loads((run_dir / "receipt.json").read_text(encoding="utf-8"))
+    assert receipt["resume"]["start_stage"] == "EDIT"
+    assert receipt["resume"]["skipped_stages"] == [
+        "STORY", "SCRIPT", "STORYBOARD", "SOUND", "ANIMATION"]
+    master = run_dir / "master" / sp.MASTER_NAME
+    assert master.is_file() and _sha256(master) == reference_sha, \
+        "the resumed master must be bit-identical to the uninterrupted run"
+
+
+def test_corrupted_committed_clip_restarts_at_its_producer(stub_render, tmp_path,
+                                                           monkeypatch, capsys):
+    """If a committed artifact no longer matches its checkpoint, resume falls back
+    to the stage that produced it instead of trusting stale bytes."""
+    out_root, run_dir, _manifest, _lock = _crash_at_stage(
+        tmp_path, stub_render, "EDIT")
+    clip = run_dir / "clips" / "shot-2.mp4"
+    clip.write_bytes(clip.read_bytes() + b"tampered")
+    rendered: list[str] = []
+
+    def counting_call(plugin, request, *, timeout):
+        rendered.append(request["job_id"])
+        return _fake_call(stub_render)(plugin, request, timeout=timeout)
+
+    monkeypatch.setattr(sp, "_call_plugin", counting_call)
+    assert _run(stub_render, tmp_path / "data", out_root) == 0
+    output = capsys.readouterr().out
+    assert "resume artifact check failed stage=ANIMATION" in output
+    assert "resume=resumed" in output and "start_stage=ANIMATION" in output
+    assert len(rendered) == 1, "ANIMATION must rerun exactly once"
+    receipt = json.loads((run_dir / "receipt.json").read_text(encoding="utf-8"))
+    assert receipt["resume"]["start_stage"] == "ANIMATION"
+    assert receipt["resume"]["skipped_stages"] == [
+        "STORY", "SCRIPT", "STORYBOARD", "SOUND"]
+    assert (run_dir / "master" / sp.MASTER_NAME).is_file()
+
+
+def test_kill_after_last_stage_commit_only_finalizes_the_receipt(stub_render, tmp_path,
+                                                                monkeypatch, capsys):
+    """All seven stages committed but the receipt write was killed: no stage is
+    allowed to run again, the receipt is finalized from the committed snapshot."""
+    out_root, run_dir, manifest, _lock = _crash_at_stage(
+        tmp_path, stub_render, "RECEIPT")
+    state = json.loads((run_dir / sp.RESUME_STATE_NAME).read_text(encoding="utf-8"))
+    assert state["completed"] == list(sp.STAGE_ORDER)
+    assert not (run_dir / "receipt.json").exists()
+    for name in ("story_stage", "script_stage", "storyboard_stage", "sound_stage",
+                 "animation_stage", "edit_stage", "qc_stage", "_select_render_plugin",
+                 "_call_plugin"):
+        monkeypatch.setattr(sp, name, _must_not_run(name))
+    assert _run(stub_render, tmp_path / "data", out_root) == 0
+    output = capsys.readouterr().out
+    assert "resume=finalized_receipt" in output
+    receipt = json.loads((run_dir / "receipt.json").read_text(encoding="utf-8"))
+    assert receipt["status"] == "ok"
+    assert receipt["resume"]["mode"] == "finalized_receipt"
+    assert receipt["resume"]["start_stage"] == "RECEIPT"
+    assert receipt["resume"]["skipped_stages"] == list(sp.STAGE_ORDER)
+    master = run_dir / "master" / sp.MASTER_NAME
+    assert sp.receipt_problems(receipt, run_id=manifest["run_id"],
+                               source_manifest_sha256=manifest["manifest_sha256"],
+                               master_path=master,
+                               delivery_color=manifest["delivery_color"]) == []
+
+
+def test_skip_path_reclaims_an_orphaned_lock_of_a_completed_run(stub_render, tmp_path,
+                                                                capsys):
+    """A kill after the receipt write leaves a stale lock; the SKIP trigger removes
+    it without touching the accepted master/receipt."""
+    out_root = tmp_path / "out"
+    assert _run(stub_render, tmp_path / "data", out_root) == 0
+    manifest = sp.build_source_manifest(stub_render)
+    run_dir = out_root / f"run-{manifest['run_id']}"
+    master = run_dir / "master" / sp.MASTER_NAME
+    receipt_path = run_dir / "receipt.json"
+    master_sha, receipt_bytes = _sha256(master), receipt_path.read_bytes()
+    lock_path = sp._lock_path(out_root, manifest["run_id"])
+    lock_path.write_text(json.dumps({"pid": 99999999, "at": "2026-01-01T00:00:00+00:00"},
+                                    ), encoding="utf-8")
+    assert _run(stub_render, tmp_path / "data", out_root) == 0
+    output = capsys.readouterr().out
+    assert "SKIP run_id=" in output and "LOCK recovered" in output
+    assert not lock_path.exists()
+    assert _sha256(master) == master_sha and receipt_path.read_bytes() == receipt_bytes
+
+
+def test_release_lock_never_deletes_a_newer_owner(tmp_path):
+    out_root = tmp_path / "out"
+    out_root.mkdir()
+    lock_path, token, _recovery = sp._acquire_lock(out_root, "unit-run")
+    sp._release_lock(lock_path, "not-my-token")
+    assert lock_path.is_file(), "a foreign release must not delete a live owner's lock"
+    sp._release_lock(lock_path, token)
+    assert not lock_path.exists()
+
+def test_kill_before_first_stage_commit_recovers_lock_and_reruns(stub_render, tmp_path,
+                                                                 capsys):
+    """An interruption before the first stage commit leaves only a stale lock;
+    the retry reclaims it and runs the full chain (nothing to resume yet)."""
+    out_root = tmp_path / "out"
+    out_root.mkdir()
+    manifest = sp.build_source_manifest(stub_render)
+    run_dir = out_root / f"run-{manifest['run_id']}"
+    run_dir.mkdir()
+    (run_dir / "logs.txt").write_text("partial attempt\n", encoding="utf-8")
+    assert not (run_dir / sp.RESUME_STATE_NAME).exists()
+    lock_path = sp._lock_path(out_root, manifest["run_id"])
+    lock_path.write_text(json.dumps({
+        "schema": "ls5-scheduled-run-lock/1", "pid": 99999999,
+        "process_created": None, "run_id": manifest["run_id"],
+        "token": "dead-owner", "started_at": "2026-01-01T00:00:00+00:00",
+        "created_at": time.time() - 1.0}), encoding="utf-8")
+    assert _run(stub_render, tmp_path / "data", out_root) == 0
+    output = capsys.readouterr().out
+    assert "LOCK recovered" in output and "reason=owner-dead" in output
+    assert "resume mode=fresh" in output
+    assert not lock_path.exists()
+    assert (run_dir / "master" / sp.MASTER_NAME).is_file()
+
+
+def test_failed_run_resumes_from_its_failed_stage(fixture_source, tmp_path, monkeypatch,
+                                                  capsys):
+    """A classified failure keeps its committed prefix: once the render plugin is
+    available the retry resumes at ANIMATION instead of redoing STORY..SOUND."""
+    out_root = tmp_path / "out"
+    data_dir = tmp_path / "data"
+    monkeypatch.setattr(sp, "_select_render_plugin", lambda data_dir: None)
+    assert _run(fixture_source, data_dir, out_root) == 1
+    manifest = sp.build_source_manifest(fixture_source)
+    run_dir = out_root / f"run-{manifest['run_id']}"
+    failure = json.loads((run_dir / "receipt.json").read_text(encoding="utf-8"))
+    assert failure["status"] == "failed" and failure["stage"] == "ANIMATION"
+    state = json.loads((run_dir / sp.RESUME_STATE_NAME).read_text(encoding="utf-8"))
+    assert state["completed"] == ["STORY", "SCRIPT", "STORYBOARD", "SOUND"]
+    assert state["attempts"] == 1
+    for name in ("story_stage", "script_stage", "storyboard_stage", "sound_stage"):
+        monkeypatch.setattr(sp, name, _must_not_run(name))
+    monkeypatch.setattr(sp, "_select_render_plugin", lambda data_dir: _fake_plugin(fixture_source))
+    monkeypatch.setattr(sp, "_call_plugin", _fake_call(fixture_source))
+    assert _run(fixture_source, data_dir, out_root) == 0
+    output = capsys.readouterr().out
+    assert "resume=resumed" in output and "start_stage=ANIMATION" in output
+    receipt = json.loads((run_dir / "receipt.json").read_text(encoding="utf-8"))
+    assert receipt["status"] == "ok"
+    assert receipt["resume"]["mode"] == "resumed"
+    assert receipt["resume"]["attempt"] == 2
+    assert receipt["resume"]["skipped_stages"] == [
+        "STORY", "SCRIPT", "STORYBOARD", "SOUND"]
+    assert (run_dir / "master" / sp.MASTER_NAME).is_file()
+
+
+def test_over_age_ceiling_live_looking_lock_is_bounded(stub_render, tmp_path, monkeypatch,
+                                                       capsys):
+    """The bounded timeout still reclaims a live-looking owner once the lock age
+    exceeds the hard ceiling (a scheduled run cannot legitimately live that long)."""
+    monkeypatch.setattr(sp, "LOCK_STALE_SECONDS", 0.5)
+    out_root = tmp_path / "out"
+    out_root.mkdir()
+    manifest = sp.build_source_manifest(stub_render)
+    lock_path, _token, _recovery = sp._acquire_lock(out_root, manifest["run_id"])
+    payload = json.loads(lock_path.read_text(encoding="utf-8"))
+    payload["created_at"] = time.time() - 10.0
+    lock_path.write_text(json.dumps(payload), encoding="utf-8")
+    assert _run(stub_render, tmp_path / "data", out_root) == 0
+    output = capsys.readouterr().out
+    assert "LOCK recovered" in output and "reason=max-age-exceeded" in output
+    records = _recovery_records(out_root)
+    assert records and records[-1]["reason"] == "max-age-exceeded"
+    assert (out_root / f"run-{manifest['run_id']}" / "master" / sp.MASTER_NAME).is_file()

@@ -1,0 +1,53 @@
+{
+  "schema": "ls5-plugin/1",
+  "id": "asr.faster-whisper",
+  "version": "1.0.0",
+  "name": "Faster-Whisper local ASR",
+  "author": "harness autonomous (migrated from the existing queue_voice ASR path)",
+  "license": "GPL-3.0-only",
+  "source": {
+    "kind": "local-folder",
+    "path": "plugins-work/asr-faster-whisper-v1.0"
+  },
+  "kind": "capability-adapter",
+  "entry": "adapter.py",
+  "protocol": "stdin-json/1",
+  "compat": {
+    "core_min": "2.0.0"
+  },
+  "settings": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "language": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "permissions": {
+    "fs": true,
+    "net": false,
+    "exec": true
+  },
+  "capabilities": [
+    "asr.faster_whisper"
+  ],
+  "resources": {
+    "timeout_s": 600,
+    "max_mem_mb": 1024
+  },
+  "requires": {
+    "vram_gib": 0
+  },
+  "failure_class": [
+    "timeout",
+    "nonzero_exit",
+    "protocol_error",
+    "oversized_response",
+    "spawn_error"
+  ],
+  "i18n": {
+    "purpose": "以本機 faster-whisper 模型做語音辨識與時間戳。資源契約取自 2026-11-30 實測：CPU int8、增量 VRAM ±0（requires.vram_gib=0）、峰值工作集 529 MiB（resources.max_mem_mb=1024 留主機 RAM headroom）。"
+  }
+}

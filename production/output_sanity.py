@@ -177,9 +177,44 @@ def _contract_of(manifest: Any) -> dict[str, Any] | None:
     return dict(contract) if isinstance(contract, Mapping) else None
 
 
+def _declared_enum(contract: Mapping[str, Any], name: str, *,
+                   strings: bool = False) -> list[Any] | None:
+    """Declared enum for one output property, or None when the manifest declares none."""
+    properties = contract.get("properties")
+    schema = properties.get(name) if isinstance(properties, Mapping) else None
+    declared = schema.get("enum") if isinstance(schema, Mapping) else None
+    if not isinstance(declared, list):
+        return None
+    if strings:
+        values = [value for value in declared if isinstance(value, str)]
+    else:
+        values = [value for value in declared if _as_int(value) is not None]
+    return values or None
+
+
+def _contract_view(contract: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Compact additive view of the declared media contract for the gate evidence."""
+    if contract is None:
+        return {}
+    view: dict[str, Any] = {}
+    for name in ("sample_rate", "rate", "channels", "format"):
+        declared = _declared_enum(contract, name, strings=name == "format")
+        if declared is not None:
+            view[name] = declared
+    return view
+
+
 def _check_manifest_contract(reply: Mapping[str, Any], contract: Mapping[str, Any] | None,
-                             reported_rate: int | None, header_rate: int, index: int,
+                             header: Mapping[str, Any], index: int,
                              wav: str, findings: list[dict[str, Any]]) -> list[str]:
+    """Enforce the optional declarative `output` contract against the generated file.
+
+    Declared required fields must appear in the reply; a declared sample_rate/rate enum
+    must agree with BOTH the reply and the WAV header; a declared channel enum and
+    container/format enum must agree with the generated WAV. Only what the manifest
+    declares is enforced, so a plugin (or an old installed manifest) without an `output`
+    block takes the exact pre-contract path.
+    """
     if contract is None:
         return []
     hard_codes: list[str] = []
@@ -194,27 +229,40 @@ def _check_manifest_contract(reply: Mapping[str, Any], contract: Mapping[str, An
             f"line {index}: plugin reply is missing required output field(s) {missing}",
             file=wav, field=", ".join(missing), expected="declared by manifest output schema",
             actual="absent", line_index=index))
-    properties = contract.get("properties")
-    sample_schema = properties.get("sample_rate") if isinstance(properties, Mapping) else None
-    declared = sample_schema.get("enum") if isinstance(sample_schema, Mapping) else None
-    if isinstance(declared, list):
-        allowed = [value for value in declared if _as_int(value) is not None]
-        if allowed and reported_rate is not None and reported_rate not in allowed:
-            hard_codes.append("AUDIO_REPLY_CONTRACT_VIOLATION")
-            findings.append(_finding(
-                "AUDIO_REPLY_CONTRACT_VIOLATION", "hard",
-                f"line {index}: reply sample_rate {reported_rate} is not in the "
-                f"manifest's declared {allowed}",
-                file=wav, field="sample_rate", expected=allowed, actual=reported_rate,
-                line_index=index))
-        if allowed and header_rate not in allowed:
-            hard_codes.append("AUDIO_REPLY_CONTRACT_VIOLATION")
-            findings.append(_finding(
-                "AUDIO_REPLY_CONTRACT_VIOLATION", "hard",
-                f"line {index}: WAV header rate {header_rate} is not in the manifest's "
-                f"declared {allowed}",
-                file=wav, field="header.sample_rate", expected=allowed,
-                actual=header_rate, line_index=index))
+
+    def violation(field: str, expected: Any, actual: Any, message: str) -> None:
+        hard_codes.append("AUDIO_REPLY_CONTRACT_VIOLATION")
+        findings.append(_finding(
+            "AUDIO_REPLY_CONTRACT_VIOLATION", "hard", f"line {index}: {message}",
+            file=wav, field=field, expected=expected, actual=actual, line_index=index))
+
+    sample_rate = _declared_enum(contract, "sample_rate")
+    rate = _declared_enum(contract, "rate")
+    for name, declared in (("sample_rate", sample_rate), ("rate", rate)):
+        if declared is None:
+            continue
+        reported = _as_int(reply.get(name))
+        if reported is not None and reported not in declared:
+            violation(name, declared, reported,
+                      f"reply {name} {reported} is not in the manifest's declared {declared}")
+    rate_contract = sample_rate or rate
+    header_rate = _as_int(header.get("rate"))
+    if rate_contract is not None and header_rate is not None and header_rate not in rate_contract:
+        field = "header.sample_rate" if sample_rate is not None else "header.rate"
+        violation(field, rate_contract, header_rate,
+                  f"WAV header rate {header_rate} is not in the manifest's declared "
+                  f"{rate_contract}")
+    channels = _declared_enum(contract, "channels")
+    header_channels = _as_int(header.get("channels"))
+    if channels is not None and header_channels is not None and header_channels not in channels:
+        violation("header.channels", channels, header_channels,
+                  f"WAV header has {header_channels} channel(s), not in the manifest's "
+                  f"declared {channels}")
+    formats = _declared_enum(contract, "format", strings=True)
+    if formats is not None and "wav" not in formats:
+        violation("format", formats, "wav",
+                  f"generated file is a WAV container, not in the manifest's declared "
+                  f"{formats}")
     return hard_codes
 
 
@@ -443,7 +491,7 @@ def evaluate_voice_prep(*, lines: Any, plan_ms_by_shot: Mapping[Any, Any] | None
                 file=wav_path, field="sha256", expected=reply_sha,
                 actual=actual_sha, line_index=index, shot=shot))
         hard.extend(_check_manifest_contract(
-            reply, contract, reported_rate, header["rate"], index, wav_path, findings))
+            reply, contract, header, index, wav_path, findings))
 
         expected_ms = len(text) * int(ms_per_char) if text else 0
         speech_ms = measured["speech_ms"]
@@ -617,6 +665,7 @@ def evaluate_voice_prep(*, lines: Any, plan_ms_by_shot: Mapping[Any, Any] | None
             "output_contract": "present" if contract is not None else "absent",
             "required": list((contract or {}).get("required") or [])
             if contract is not None else [],
+            **({"declared": _contract_view(contract)} if contract is not None else {}),
         },
         "recognition": recognition,
         "findings": findings,

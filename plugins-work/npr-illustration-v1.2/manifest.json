@@ -1,0 +1,56 @@
+{
+  "schema": "ls5-plugin/1",
+  "id": "npr.illustration",
+  "version": "1.2.0",
+  "name": "NPR illustration renderer",
+  "author": "harness autonomous (migrated from the original internal sample picture.py)",
+  "license": "GPL-3.0-only",
+  "source": {
+    "kind": "local-folder",
+    "path": "plugins-work/npr-illustration-v1.2"
+  },
+  "kind": "capability-adapter",
+  "entry": "adapter.py",
+  "protocol": "stdin-json/1",
+  "compat": {
+    "core_min": "2.0.0"
+  },
+  "settings": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "fps": {
+          "type": "integer"
+        },
+        "shots": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "permissions": {
+    "fs": true,
+    "net": false,
+    "exec": true
+  },
+  "capabilities": [
+    "gen.npr_illustration"
+  ],
+  "resources": {
+    "timeout_s": 900,
+    "max_mem_mb": 512
+  },
+  "requires": {
+    "vram_gib": 0
+  },
+  "failure_class": [
+    "timeout",
+    "nonzero_exit",
+    "protocol_error",
+    "oversized_response",
+    "spawn_error"
+  ],
+  "i18n": {
+    "purpose": "以原始 NPR 插畫演算法依 v2 分鏡請求（或舊版逗號鏡號）渲染並編碼片段；1.2.0 額外消費 params.creative 的 palette／kelvin／lens/framing，無 creative 區塊時輸出與 1.1.0 逐位元相同。資源契約取自 2026-11-30 實測：CPU-only、增量 VRAM ±0（requires.vram_gib=0）、峰值工作集 50 MiB（resources.max_mem_mb=512 留主機 RAM headroom）；由 plugin_registry 啟動前 preflight。"
+  }
+}

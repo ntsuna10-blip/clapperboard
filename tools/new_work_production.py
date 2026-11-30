@@ -102,6 +102,7 @@ from production import (  # noqa: E402  (path bootstrap above)
     plugin_dispatch,
     plugin_effects,
     plugin_registry,
+    plugin_resources,
     review_video_qc,
     series_music,
 )
@@ -1121,6 +1122,22 @@ def plugin_evidence(data_dir: Path) -> dict[str, Any]:
             row.update({"ok": False, "error": f"manifest: {exc}"})
             evidence["required"][expected_id] = row
             continue
+        # Resource contract (G13): the required stage's selected plugin must carry a
+        # declared contract or be a measured local engine. A plugin with neither is not
+        # started in a formal run; the concrete gap is recorded instead of guessing a
+        # memory footprint. Plugins run from the isolated host are additionally checked
+        # against live free VRAM by plugin_registry.run before the adapter starts.
+        contract = plugin_resources.requirement(selected_id, manifest)
+        row["resources"] = contract
+        if contract["source"] == "missing":
+            row.update({
+                "ok": False,
+                "error": ("RESOURCE_DECLARATION_MISSING: plugin declares no "
+                          "requires.vram_gib/resources.max_mem_mb and has no measured "
+                          "default; add a resource contract or install a measured engine"),
+            })
+            evidence["required"][expected_id] = row
+            continue
         version = str(selected.get("version") or "")
         version_dir = plugin_registry.plugins_root(data_dir) / selected_id / "versions" / version
         entry = manifest.get("entry")
@@ -1172,9 +1189,15 @@ def require_plugins(data_dir: Path) -> dict[str, Any]:
     """
     evidence = plugin_evidence(data_dir)
     if not evidence["ok"]:
+        reasons = []
+        for expected in evidence["unavailable"]:
+            row = evidence["required"].get(expected) or {}
+            selected = row.get("selected")
+            label = (f"{expected} (selected {selected})" if selected else expected)
+            reasons.append(f"{label}: {row.get('error') or 'unavailable'}")
         raise NewWorkError(
             "PLUGIN_UNAVAILABLE",
-            "required installed plugin unavailable: " + ", ".join(evidence["unavailable"]),
+            "required installed plugin unavailable: " + "; ".join(reasons),
             details={"plugins": evidence},
         )
     missing_stages = [stage for stage, (_capability, expected) in STAGE_PLUGINS.items()
@@ -1241,8 +1264,9 @@ def bootstrap_plugins(run_dir: Path, source_root: Path = DEFAULT_PLUGINS_FROM) -
 class StageRecorder:
     """Ordered, runner-side evidence of which formal executor ran each stage."""
 
-    def __init__(self, scope: RunScope) -> None:
+    def __init__(self, scope: RunScope, *, relative: str = "evidence/stages.json") -> None:
         self.scope = scope
+        self.relative = relative
         self.stages: list[dict[str, Any]] = []
 
     def record(self, stage: str, payload: dict[str, Any]) -> None:
@@ -1250,12 +1274,16 @@ class StageRecorder:
         self.flush()
 
     def flush(self) -> None:
-        self.scope.write_json("evidence/stages.json",
+        self.scope.write_json(self.relative,
                               {"schema": STAGES_SCHEMA, "stages": self.stages})
 
 
 def _fallback_forbidden(stage: str, detail: str):
-    def core(job: dict[str, Any], data_dir: Path) -> dict[str, Any]:
+    # Stage callers pass (job, data_dir); capability dispatch calls its fallback with no
+    # arguments. Both must reach the same explicit refusal: a plugin reply rejected by the
+    # manifest output contract falls back here, and a signature error would mask that as a
+    # generic timeout instead of the real reason.
+    def core(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
         raise auto_producer.AutoStageError(
             "COMFY_SUBMIT_REJECTED",
             f"{stage} must run through its installed plugin; core/ComfyUI fallback is "
@@ -1264,7 +1292,8 @@ def _fallback_forbidden(stage: str, detail: str):
     return core
 
 
-def plugin_stage_executor(stage: str, recorder: StageRecorder):
+def plugin_stage_executor(stage: str, recorder: StageRecorder, *,
+                          only_shots: list[int] | None = None):
     """Formal _plugin_capable stage with a compatible installed plugin as the only vendor.
 
     The core fallback stays forbidden, but the deterministic discovery chain makes the
@@ -1272,9 +1301,13 @@ def plugin_stage_executor(stage: str, recorder: StageRecorder):
     at dispatch, the next compatible candidate serves the stage and the deviation is
     recorded. A stage that would need the core fails closed, and every recorded candidate
     must be in the chain discovery produced for the stage.
+
+    only_shots narrows one local repair to the affected shot (see auto_producer); the
+    normal pipeline calls this without it and the stage request is unchanged.
     """
     capability, expected_plugin = STAGE_PLUGINS[stage]
-    inner = auto_producer._plugin_capable(stage, _fallback_forbidden(stage, expected_plugin))
+    inner = auto_producer._plugin_capable(stage, _fallback_forbidden(stage, expected_plugin),
+                                          only_shots=only_shots)
 
     def run(job: dict[str, Any], data_dir: Path) -> dict[str, Any]:
         started = time.monotonic()
@@ -1529,6 +1562,7 @@ def voice_audio_prep_executor(recorder: StageRecorder, *, device: str = "cuda",
                 "text": line_texts.get(line["index"], ""),
                 "reply": {
                     "ok": True,
+                    "wav": line.get("wav"),
                     "sample_rate": line.get("sample_rate"),
                     "rate": line.get("rate"),
                     "samples": line.get("samples"),
@@ -2675,6 +2709,488 @@ def run_pipeline(run_dir: Path, *, story_spec_path: Path | None = None,
 
 
 # ---------------------------------------------------------------------------
+# Local repair: recompute exactly one invalid/failed artifact and its downstream
+# ---------------------------------------------------------------------------
+
+REPAIR_SCHEMA = "ls5-local-repair/1"
+REPAIRABLE_STAGES: tuple[str, ...] = ("AUDIO_PREP", "SUBTITLES", "KEYFRAMES", "CLIPS",
+                                      "ASSEMBLE")
+# Artifacts this tool may rewrite while it proves the accepted upstream stages were
+# not touched. The master and its receipt are downstream of every repaired stage.
+REPAIR_DELIVERY_RELATIVE = ("delivery/delivery-receipt.json",)
+
+
+def _artifact_parts(artifact_id: str) -> tuple[str, int | None]:
+    """Split STAGE:slot into a repairable stage and, for a shot artifact, its number."""
+    stage, _, slot = str(artifact_id).partition(":")
+    if stage not in REPAIRABLE_STAGES or not slot:
+        raise NewWorkError(
+            "REPAIR_ARTIFACT_UNKNOWN",
+            f"unsupported artifact id {artifact_id!r}; expected STAGE:slot with stage in "
+            + ", ".join(REPAIRABLE_STAGES))
+    shot = None
+    if stage in ("KEYFRAMES", "CLIPS") and slot.startswith("shot-"):
+        digits = slot[len("shot-"):]
+        if digits.isdigit() and int(digits) > 0:
+            shot = int(digits)
+    return stage, shot
+
+
+def _path_state(path: Path) -> dict[str, Any]:
+    """Hash + byte size + mtime of one path; a missing path is explicit evidence."""
+    if not path.is_file():
+        return {"exists": False}
+    stat = path.stat()
+    return {"exists": True, "sha256": _sha256_file(path), "bytes": stat.st_size,
+            "mtime_ns": stat.st_mtime_ns}
+
+
+def _snapshot_paths(paths: list[Path], root: Path) -> dict[str, dict[str, Any]]:
+    snapshot: dict[str, dict[str, Any]] = {}
+    resolved_root = Path(root).resolve()
+    for path in paths:
+        target = Path(path)
+        try:
+            relative = target.resolve().relative_to(resolved_root).as_posix()
+        except ValueError:
+            continue
+        if relative not in snapshot:
+            snapshot[relative] = _path_state(target)
+    return snapshot
+
+
+def _repair_watch_paths(ws: Path, payload: dict[str, Any]) -> list[Path]:
+    """Every file a scoped repair must leave byte-identical (plus the master/receipt)."""
+    paths = [Path(item["path"]) for item in payload.get("artifacts") or []]
+    for relative in ("inputs/story_spec.json", "inputs/director_plan.json",
+                     "inputs/timeline.json", "inputs/subtitles.json",
+                     "inputs/dialogue_window.json", "inputs/music/bed.wav",
+                     "inputs/music/music.json", *REPAIR_DELIVERY_RELATIVE):
+        paths.append(ws / relative)
+    for relative in ("inputs/dialogue", "plugin-stages/clips", "plugin-stages/keyframes"):
+        directory = ws / relative
+        if directory.is_dir():
+            paths.extend(sorted(item for item in directory.iterdir() if item.is_file()))
+    return paths
+
+
+def _frames_evidence(ws: Path) -> dict[str, Any]:
+    """Per-scene-shot frame directories: only the repaired scene shot may be re-rendered."""
+    root = ws / "plugin-stages" / "clips" / "frames"
+    evidence: dict[str, Any] = {}
+    if not root.is_dir():
+        return evidence
+    for directory in sorted(root.iterdir()):
+        if not directory.is_dir():
+            continue
+        files = sorted(directory.glob("frame-*.png"))
+        if not files:
+            continue
+        evidence[directory.name] = {"frames": len(files),
+                                    "first_mtime_ns": files[0].stat().st_mtime_ns,
+                                    "last_mtime_ns": files[-1].stat().st_mtime_ns}
+    return evidence
+
+
+def _blender_result_shots(ws: Path) -> list[str]:
+    path = ws / "plugin-stages" / "clips" / "blender-result.json"
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [str(row.get("shot")) for row in data.get("shots") or [] if isinstance(row, dict)]
+
+
+def _snapshot_diff(before: dict[str, dict[str, Any]],
+                   after: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    rows: list[dict[str, Any]] = []
+    for relative in sorted(set(before) | set(after)):
+        old = before.get(relative) or {"exists": False}
+        new = after.get(relative) or {"exists": False}
+        content_changed = (old.get("sha256") != new.get("sha256")
+                           or old.get("exists") != new.get("exists"))
+        rewritten = (not content_changed
+                     and old.get("mtime_ns") != new.get("mtime_ns"))
+        rows.append({"path": relative, "before": old, "after": new,
+                     "content_changed": content_changed, "rewritten": rewritten})
+    return {"rows": rows,
+            "content_changed": [row["path"] for row in rows if row["content_changed"]],
+            "rewritten": [row["path"] for row in rows if row["rewritten"]],
+            "unchanged": [row["path"] for row in rows
+                          if not row["content_changed"] and not row["rewritten"]]}
+
+
+def _repair_music(ws: Path, receipt: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Rebuild the ASSEMBLE music spec staged by the original run (same bed, same gain)."""
+    evidence_path = ws / "inputs" / "music" / "music.json"
+    if not evidence_path.is_file():
+        return None
+    try:
+        evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise NewWorkError("REPAIR_MUSIC_EVIDENCE_INVALID",
+                           f"cannot read staged music evidence {evidence_path}: {exc}") from exc
+    bed = evidence.get("bed") if isinstance(evidence, dict) else None
+    if not isinstance(bed, dict) or not isinstance(bed.get("path"), str) or not bed["path"]:
+        raise NewWorkError("REPAIR_MUSIC_EVIDENCE_INVALID",
+                           f"staged music evidence {evidence_path} has no bed path")
+    gain = None
+    if isinstance(receipt, dict):
+        gain = (receipt.get("music") or {}).get("gain_db")
+    if gain is None:
+        gain = series_music.DEFAULT_MUSIC_GAIN_DB
+    return {"asset": {"sha256": bed.get("sha256"),
+                      "license": evidence.get("license") or "unknown"},
+            "gain_db": float(gain), "staged_bed_path": str(bed["path"])}
+
+
+def _paid_receipt_count(run_dir: Path) -> int | None:
+    database = Path(run_dir) / "auto_production.sqlite3"
+    if not database.is_file():
+        return None
+    try:
+        with closing(sqlite3.connect(f"file:{database.as_posix()}?mode=ro", uri=True,
+                                     timeout=5.0)) as conn:
+            row = conn.execute(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='paid_receipts_v1'"
+            ).fetchone()
+            if not row or not row[0]:
+                return 0
+            return int(conn.execute("SELECT count(*) FROM paid_receipts_v1").fetchone()[0])
+    except sqlite3.Error:
+        return None
+
+
+def _recorded_executor(stage: str, executor: Any, recorder: StageRecorder):
+    """Wrap an injected stage executor so the repair evidence records it like a real one."""
+
+    def run(job: dict[str, Any], data_dir: Path) -> Any:
+        result = executor(job, data_dir)
+        recorder.record(stage, {"executor": "injected"})
+        return result
+
+    return run
+
+
+def _repair_executors(scope: RunScope, job: dict[str, Any], stage: str, shot: int | None,
+                      recorder: StageRecorder, receipt: dict[str, Any] | None):
+    """Executors for the repaired stage and its downstream, built exactly as run does.
+
+    Only the repaired shot is requested from the generation plugin; every other stage
+    executor is the same production function the accepted run used.
+    """
+    plugin_info = require_plugins(scope.root)
+    spec = load_story_file(scope.path("inputs/story_spec.json"))
+    voice = _effective_voice(spec, None, None, None)
+    keyframe_shots = [shot] if stage == "KEYFRAMES" and shot is not None else None
+    clip_shots = [shot] if stage in ("KEYFRAMES", "CLIPS") and shot is not None else None
+    executors: dict[str, Any] = {
+        "AUDIO_PREP": voice_audio_prep_executor(recorder, device=voice["device"],
+                                                timesteps=voice["timesteps"]),
+        "KEYFRAMES": plugin_stage_executor("KEYFRAMES", recorder, only_shots=keyframe_shots),
+        "CLIPS": plugin_stage_executor("CLIPS", recorder, only_shots=clip_shots),
+    }
+
+    def qc(job_row: dict[str, Any], data_dir: Path) -> dict[str, Any]:
+        result = auto_producer._default_qc(job_row, data_dir)
+        verdict = result.get("delivery_verdict") or {}
+        recorder.record("QC", {"executor": "production.auto_producer._default_qc",
+                               "verdict_ok": verdict.get("ok"),
+                               "master_sha256": result.get("output_sha256")})
+        return result
+
+    executors["QC"] = qc
+    music = _repair_music(Path(job["workspace_dir"]), receipt)
+    if music is not None:
+        executors["ASSEMBLE"] = music_assemble_executor(recorder, music)
+    return executors, {"plugins_ok": bool(plugin_info.get("ok")),
+                       "narrowed_shots": clip_shots, "music_bed": music is not None}
+
+
+def repair_run(run_dir: Path | str, artifact_id: str, *,
+               expect_sha256: str | None = None,
+               executors: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Repair one invalid/failed artifact in an existing run dir; never re-accept blindly.
+
+    A COMPLETED row with drifted bytes goes through the existing human control cascade:
+    artifact_action(reject) records the invalidation (CAS on the artifact revision,
+    downstream stages marked stale) and the runner recomputes from that stage, narrowed
+    to the affected shot when the artifact is a shot. A job that was interrupted while
+    already repairing (QUEUED/FAILED/RUNNING with an expired lease) resumes the same
+    persisted stage without a second rejection. Every other controlled artifact is
+    snapshotted before/after; a change outside the repaired artifact and its downstream
+    fails the command instead of reporting success. Locks are never bypassed: a
+    locked/adopted artifact is refused before any write.
+    """
+    scope = RunScope(run_dir)
+    if not scope.root.is_dir():
+        raise NewWorkError("REPAIR_RUN_MISSING", f"run dir does not exist: {scope.root}")
+    stage, shot = _artifact_parts(artifact_id)
+    jobs = auto_producer.list_jobs(scope.root)
+    if not jobs:
+        raise NewWorkError("REPAIR_JOB_MISSING", f"run dir {scope.root} has no auto job")
+    if len(jobs) != 1:
+        raise NewWorkError(
+            "REPAIR_JOB_AMBIGUOUS",
+            f"run dir {scope.root} has {len(jobs)} jobs; a local repair acts on exactly one",
+            details={"job_ids": [row["job_id"] for row in jobs]})
+    job_id = str(jobs[0]["job_id"])
+    job = auto_producer.get_job(scope.root, job_id)
+    if job is None:
+        raise NewWorkError("REPAIR_JOB_MISSING", f"job {job_id} disappeared")
+    ws = Path(job["workspace_dir"])
+    try:
+        ws.resolve().relative_to(scope.root)
+    except ValueError:
+        raise NewWorkError(
+            "REPAIR_SCOPE_VIOLATION",
+            f"job workspace {ws} is outside the run dir {scope.root}; refusing to repair") from None
+
+    payload = auto_producer.list_artifacts(scope.root, job_id)
+    item = next((entry for entry in payload.get("artifacts") or []
+                 if entry.get("artifact_id") == artifact_id), None)
+    if item is None:
+        raise NewWorkError("REPAIR_ARTIFACT_UNKNOWN",
+                           f"job {job_id} has no artifact {artifact_id}")
+    if item.get("locked") or item.get("adopted"):
+        raise NewWorkError(
+            "REPAIR_ARTIFACT_PROTECTED",
+            f"artifact {artifact_id} is locked/adopted (human-accepted); "
+            "unlock it before a repair can replace it")
+    target = Path(item["path"])
+    actual = _path_state(target)
+    recorded = item.get("sha256")
+    invalid = (not actual["exists"] or not isinstance(recorded, str)
+               or actual.get("sha256") != recorded)
+    if expect_sha256 is not None:
+        # The flag pins the invalid bytes observed before the repair. An interrupted
+        # repair has already quarantined that file, so a missing artifact in a
+        # resumable state has no current bytes to compare; the quarantine keeps them.
+        expected = str(expect_sha256).strip().lower()
+        comparable = actual["exists"] or job["status"] == "COMPLETED"
+        if comparable and actual.get("sha256") != expected:
+            raise NewWorkError(
+                "REPAIR_ARTIFACT_SHA_MISMATCH",
+                f"current bytes of {artifact_id} are {actual.get('sha256')}, not the "
+                f"expected invalid sha256 {expected}")
+
+    receipt: dict[str, Any] | None = None
+    receipt_path = scope.path("receipt.json")
+    if receipt_path.is_file():
+        try:
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            receipt = None
+
+    before_snapshot = _snapshot_paths(_repair_watch_paths(ws, payload), scope.root)
+    before = {
+        "job": {key: job.get(key) for key in
+                ("status", "stage", "job_revision", "retries", "failure_code",
+                 "failure_message", "cost_usd", "allow_paid_apis", "output_mp4",
+                 "output_sha256", "runner_token", "lease_until")},
+        "artifact": item,
+        "master": _path_state(Path(job["output_mp4"])) if job.get("output_mp4")
+        else {"exists": False},
+        "delivery_verdict": (job.get("artifacts") or {}).get("delivery_verdict"),
+        "blender_result_shots": _blender_result_shots(ws),
+        "frames": _frames_evidence(ws),
+        "paid_receipts": _paid_receipt_count(scope.root),
+    }
+    status = str(job["status"])
+    live = auto_producer.lease_live(job.get("lease_until"))
+    started = time.monotonic()
+    if status == "RUNNING" and live:
+        raise NewWorkError(
+            "REPAIR_LEASE_HELD",
+            f"job {job_id} is RUNNING with a live lease until {job.get('lease_until')}; "
+            "wait for the runner to release it or for the lease to expire")
+    if status == "COMPLETED":
+        if not invalid:
+            raise NewWorkError(
+                "REPAIR_NOT_NEEDED",
+                f"artifact {artifact_id} matches its recorded sha256 {recorded}; "
+                "nothing to repair")
+        rejected = auto_producer.artifact_action(
+            scope.root, job_id, action="reject", artifact_id=artifact_id,
+            expected_revision=int(item["revision"]))
+        start = {"mode": "reject_recompute",
+                 "artifact_revision": int(item["revision"]),
+                 "stale_stages": rejected.get("stale_stages"),
+                 "status_after_reject": rejected.get("status"),
+                 "stage_after_reject": rejected.get("stage")}
+    elif status in ("QUEUED", "FAILED", "RUNNING"):
+        if not invalid and not item.get("rejected"):
+            raise NewWorkError(
+                "REPAIR_NOT_NEEDED",
+                f"job {job_id} is {status} but artifact {artifact_id} is valid and not "
+                "rejected; nothing to repair")
+        start = {"mode": "resume", "prior_status": status, "prior_stage": job["stage"],
+                 "stale_stages": payload.get("stale_stages")}
+    else:
+        raise NewWorkError(
+            "REPAIR_STATE_UNSUPPORTED",
+            f"job {job_id} is {status}; a local repair needs COMPLETED, QUEUED, FAILED "
+            "or an expired RUNNING state")
+
+    recorder = StageRecorder(
+        scope, relative="evidence/repair-" + artifact_id.replace(":", "-") + "-stages.json")
+    if executors is not None:
+        # Programmatic callers may inject executors; record them the same way so the
+        # repair evidence always names the stages that actually ran.
+        executors = {name: _recorded_executor(name, executor, recorder)
+                     for name, executor in executors.items()}
+        executor_evidence: dict[str, Any] = {"injected": True}
+    else:
+        executors, executor_evidence = _repair_executors(scope, job, stage, shot, recorder,
+                                                         receipt)
+    result = auto_producer.run_job(
+        scope.root, job_id, executors=executors,
+        formal_db_path=scope.path("formal-queue-absent.sqlite3"),
+        allow_resume_running=True)
+    elapsed = round(time.monotonic() - started, 3)
+    if result.get("status") != "COMPLETED":
+        raise NewWorkError(
+            "REPAIR_FAILED",
+            f"repair did not complete: status={result.get('status')} "
+            f"stage={result.get('stage')} code={result.get('failure_code')} "
+            f"message={result.get('failure_message')}",
+            details={"job": {key: result.get(key) for key in
+                             ("job_id", "status", "stage", "failure_code",
+                              "failure_message", "minimal_fix")}})
+    auto_producer.verify_completed_delivery(scope.root, job_id)
+    final_job = auto_producer.get_job(scope.root, job_id)
+    if final_job is None:
+        raise NewWorkError("REPAIR_JOB_MISSING", f"job {job_id} disappeared after repair")
+    final_payload = auto_producer.list_artifacts(scope.root, job_id)
+    final_item = next((entry for entry in final_payload.get("artifacts") or []
+                       if entry.get("artifact_id") == artifact_id), None)
+    if final_item is None or not final_item.get("exists"):
+        raise NewWorkError("REPAIR_ARTIFACT_INVALID",
+                           f"repaired artifact {artifact_id} is missing after the run")
+    repaired_sha = _sha256_file(Path(final_item["path"]))
+    if repaired_sha != final_item.get("sha256"):
+        raise NewWorkError(
+            "REPAIR_ARTIFACT_INVALID",
+            f"repaired artifact {artifact_id} bytes {repaired_sha} do not match its "
+            f"recorded sha256 {final_item.get('sha256')}")
+
+    after_snapshot = _snapshot_paths(_repair_watch_paths(ws, final_payload), scope.root)
+    diff = _snapshot_diff(before_snapshot, after_snapshot)
+    master_path = Path(final_job["output_mp4"]) if final_job.get("output_mp4") else None
+    workspace_relative = ws.resolve().relative_to(scope.root).as_posix()
+    allowed = {Path(item["path"]).resolve().relative_to(scope.root).as_posix(),
+               workspace_relative + "/delivery/delivery-receipt.json"}
+    if master_path is not None and master_path.is_file():
+        allowed.add(master_path.resolve().relative_to(scope.root).as_posix())
+    plugin_stage_prefix = workspace_relative + "/plugin-stages/clips/"
+    unexpected = [path for path in diff["content_changed"] + diff["rewritten"]
+                  if path not in allowed and not path.startswith(plugin_stage_prefix)]
+    if unexpected:
+        raise NewWorkError(
+            "REPAIR_SCOPE_VIOLATION",
+            "repair changed files outside the repaired artifact and its downstream: "
+            + ", ".join(sorted(unexpected)),
+            details={"unexpected": sorted(unexpected)})
+
+    stage_index = auto_producer.STAGE_INDEX[stage]
+    upstream = [entry for entry in payload.get("artifacts") or []
+                if auto_producer.STAGE_INDEX[entry["stage"]] < stage_index]
+    upstream_rows: list[dict[str, Any]] = []
+    for entry in upstream:
+        relative = Path(entry["path"]).resolve().relative_to(scope.root).as_posix()
+        old = before_snapshot.get(relative) or {"exists": False}
+        new = after_snapshot.get(relative) or {"exists": False}
+        unchanged = old.get("sha256") == new.get("sha256") and old.get("exists") == new.get("exists")
+        if not unchanged:
+            raise NewWorkError(
+                "REPAIR_SCOPE_VIOLATION",
+                f"accepted upstream artifact {entry['artifact_id']} changed during repair")
+        upstream_rows.append({"artifact_id": entry["artifact_id"], "stage": entry["stage"],
+                              "sha256": old.get("sha256"),
+                              "mtime_unchanged": old.get("mtime_ns") == new.get("mtime_ns")})
+
+    executed: list[str] = []
+    for record in recorder.stages:
+        if record["stage"] not in executed:
+            executed.append(record["stage"])
+    expected_stages = [name for name in auto_producer.STAGES[stage_index:]
+                       if name not in ("INIT", "DONE")]
+    not_executed = [name for name in auto_producer.STAGES[1:-1] if name not in executed]
+    quarantine_dir = ws / "rejected-artifacts"
+    quarantine = []
+    if quarantine_dir.is_dir():
+        prefix = artifact_id.replace(":", "-")
+        for path in sorted(quarantine_dir.glob(prefix + "-*")):
+            if path.is_file():
+                quarantine.append({"path": str(path), "sha256": _sha256_file(path),
+                                   "bytes": path.stat().st_size})
+    after = {
+        "job": {key: final_job.get(key) for key in
+                ("status", "stage", "job_revision", "retries", "failure_code",
+                 "failure_message", "cost_usd", "allow_paid_apis", "output_mp4",
+                 "output_sha256", "runner_token", "lease_until")},
+        "artifact": final_item,
+        "master": _path_state(master_path) if master_path is not None else {"exists": False},
+        "delivery_verdict": (final_job.get("artifacts") or {}).get("delivery_verdict"),
+        "blender_result_shots": _blender_result_shots(ws),
+        "frames": _frames_evidence(ws),
+        "paid_receipts": _paid_receipt_count(scope.root),
+    }
+    executed_evidence = [{"stage": record.get("stage"), "executor": record.get("executor"),
+                          "plugin": record.get("plugin"),
+                          "elapsed_s": record.get("elapsed_s"),
+                          "artifacts": record.get("artifacts")}
+                         for record in recorder.stages]
+    evidence = {
+        "schema": REPAIR_SCHEMA,
+        "generated_at": _now(),
+        "run_dir": str(scope.root),
+        "job_id": job_id,
+        "artifact": artifact_id,
+        "stage": stage,
+        "shot": shot,
+        "start": start,
+        "before": before,
+        "after": after,
+        "repair": {"elapsed_s": elapsed,
+                   "repaired_sha256": repaired_sha,
+                   "recorded_sha256_matched": repaired_sha == final_item.get("sha256"),
+                   "quarantine": quarantine,
+                   "executors": executor_evidence,
+                   "expected_stages": expected_stages,
+                   "stages_executed": executed,
+                   "stages_not_executed": not_executed,
+                   "stage_records": executed_evidence,
+                   "upstream_artifacts": upstream_rows},
+        "diff": {"content_changed": diff["content_changed"],
+                 "rewritten": diff["rewritten"],
+                 "unchanged_count": len(diff["unchanged"]),
+                 "rows": diff["rows"]},
+        "master": {"before_sha256": (job.get("artifacts") or {}).get("output_sha256"),
+                   "after_sha256": final_job.get("output_sha256"),
+                   "same_sha256": ((job.get("artifacts") or {}).get("output_sha256")
+                                   == final_job.get("output_sha256"))},
+        "delivery_verdict": after["delivery_verdict"],
+        "formal_completed_verification": "PASS",
+        "credits": {"paid_receipts_before": before["paid_receipts"],
+                    "paid_receipts_after": after["paid_receipts"],
+                    "cost_usd_before": float(job.get("cost_usd") or 0.0),
+                    "cost_usd_after": float(final_job.get("cost_usd") or 0.0),
+                    "allow_paid_apis": bool(job.get("allow_paid_apis")),
+                    "provider_calls": 0, "paid_calls": 0,
+                    "comfy_used": False, "llama_cpp_used": False},
+        "job_revision": {"before": job.get("job_revision"),
+                         "after": final_job.get("job_revision")},
+    }
+    evidence_path = scope.write_json(
+        "evidence/repair-" + artifact_id.replace(":", "-") + ".json", evidence)
+    return {"ok": True, "evidence_path": str(evidence_path), "evidence": evidence,
+            "job": final_job}
+
+
+# ---------------------------------------------------------------------------
 # Dev-time story generation through the installed agent.external-cli plugin
 # ---------------------------------------------------------------------------
 
@@ -3170,6 +3686,17 @@ def main(argv: list[str] | None = None) -> int:
              f"{series_music.DEFAULT_MUSIC_GAIN_DB:g} dB; range -60..0)")
     _add_series_arguments(run)
 
+    repair = sub.add_parser(
+        "repair",
+        help="repair one invalid/failed artifact locally: recompute that stage + downstream "
+             "only, keep every accepted upstream artifact and the lock/CAS cascade")
+    repair.add_argument("--run-dir", required=True, type=Path)
+    repair.add_argument("--artifact", required=True,
+                        help="artifact id from list_artifacts, e.g. CLIPS:shot-02")
+    repair.add_argument("--expect-sha256", default=None,
+                        help="exact sha256 of the invalid bytes observed before repair; "
+                             "the command refuses when the current bytes differ")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "story":
@@ -3254,6 +3781,32 @@ def main(argv: list[str] | None = None) -> int:
                 "blocked": receipt.get("blocked"),
             })
             return 0 if receipt["ok"] else 1
+        if args.command == "repair":
+            result = repair_run(args.run_dir, args.artifact,
+                                expect_sha256=args.expect_sha256)
+            evidence = result["evidence"]
+            job = result["job"]
+            _print({
+                "ok": True,
+                "job": {"job_id": job["job_id"], "status": job["status"],
+                        "stage": job["stage"]},
+                "artifact": evidence["artifact"],
+                "repair_mode": evidence["start"]["mode"],
+                "repaired_sha256": evidence["repair"]["repaired_sha256"],
+                "stages_executed": evidence["repair"]["stages_executed"],
+                "stages_not_executed": evidence["repair"]["stages_not_executed"],
+                "upstream_artifacts_unchanged": len(evidence["repair"]["upstream_artifacts"]),
+                "content_changed": evidence["diff"]["content_changed"],
+                "master_before_sha256": evidence["master"]["before_sha256"],
+                "master_after_sha256": evidence["master"]["after_sha256"],
+                "delivery_verdict": (evidence["delivery_verdict"] or {}).get("ok"),
+                "formal_completed_verification": evidence["formal_completed_verification"],
+                "evidence": result["evidence_path"],
+            })
+            return 0
+    except auto_producer.AutoStageError as exc:
+        _print({"ok": False, "error": {"code": exc.reason_code, "message": exc.message}})
+        return 2
     except NewWorkError as exc:
         _print({"ok": False, "error": exc.as_dict()})
         return 2

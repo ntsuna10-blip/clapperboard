@@ -1,0 +1,53 @@
+{
+  "schema": "ls5-plugin/1",
+  "id": "content.night-market",
+  "version": "1.0.0",
+  "name": "Night-market neon creative pack",
+  "author": "harness autonomous (plugin-authoring acceptance)",
+  "license": "GPL-3.0-only",
+  "source": {
+    "kind": "local-folder",
+    "path": "plugins-work/content-night-market-v1.0"
+  },
+  "kind": "skill-pack",
+  "compat": {
+    "core_min": "2.0.0"
+  },
+  "settings": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "style": {
+          "type": "string",
+          "enum": [
+            "night-market-neon"
+          ],
+          "default": "night-market-neon"
+        }
+      }
+    }
+  },
+  "permissions": {
+    "fs": true,
+    "net": false,
+    "exec": false
+  },
+  "capabilities": [
+    "content.style-profiles"
+  ],
+  "data": {
+    "assets": [
+      {
+        "path": "style/night-market-neon.json",
+        "role": "style_profile",
+        "media_type": "application/json",
+        "schema": "ls5-style-profile/1",
+        "selector": "night-market-neon",
+        "sha256": "ac1320149c189dfdfe9512199a89906d467680963b3a2977421035eda9bb38ae"
+      }
+    ]
+  },
+  "i18n": {
+    "purpose": "純資料創作包：以夜市霓虹雨棚為題的導演風格檔（燈位、鏡位、色板、剪輯節奏），不含任何可執行程式碼；由既有 content.style-profiles consumer 讀入既有 DirectorPlan／creative_binding 管線。"
+  }
+}

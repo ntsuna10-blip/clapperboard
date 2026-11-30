@@ -90,7 +90,7 @@ import sqlite3
 import subprocess
 import threading
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 import uuid
 import wave
 
@@ -1886,8 +1886,15 @@ def _plugin_stage_discovery(data_dir: Path, stage: str) -> dict[str, Any]:
                 "reasons": [f"plugin registry unavailable: {type(exc).__name__}: {exc}"]}
 
 
-def _plugin_stage_request(job: dict[str, Any], data_dir: Path, stage: str) -> dict[str, Any]:
-    """Build the documented adapter request; out_dir is created before dispatch."""
+def _plugin_stage_request(job: dict[str, Any], data_dir: Path, stage: str, *,
+                           only_shots: Iterable[int] | None = None) -> dict[str, Any]:
+    """Build the documented adapter request; out_dir is created before dispatch.
+
+    only_shots narrows the request to the named shot numbers (a local repair re-runs
+    exactly the affected shot). Every named shot must exist in the timeline; the
+    creative block is compiled for the same narrowed set, so the adapter is asked for
+    one scene shot instead of the whole stage.
+    """
     workspace_value = job.get("workspace_dir")
     if isinstance(workspace_value, str) and workspace_value.strip():
         workspace = Path(workspace_value)
@@ -1908,6 +1915,15 @@ def _plugin_stage_request(job: dict[str, Any], data_dir: Path, stage: str) -> di
             end = start + int(shot_frames[key])
             shots.append({"shot": int(key), "start_frame": start, "end_frame": end})
             start = end
+    if only_shots is not None:
+        wanted = {int(shot) for shot in only_shots}
+        known = {item["shot"] for item in shots}
+        missing = sorted(wanted - known)
+        if not wanted or missing:
+            raise ValueError(
+                "only_shots " + str(sorted(missing) or sorted(wanted))
+                + " not in timeline shots " + str(sorted(known)))
+        shots = [item for item in shots if item["shot"] in wanted]
     request = {
         "stage": stage,
         "job_id": job.get("job_id"),
@@ -2181,7 +2197,8 @@ def _with_stage_plugin_fallback(result: Any, **receipt: Any) -> dict[str, Any]:
     return merged
 
 
-def _plugin_capable(target: str, core: Callable[[dict[str, Any], Path], dict[str, Any]]):
+def _plugin_capable(target: str, core: Callable[[dict[str, Any], Path], dict[str, Any]],
+                    *, only_shots: Iterable[int] | None = None):
     """Run a core stage unless an enabled, compatible plugin serves it.
 
     target is a stage name from PLUGIN_STAGE_CAPABILITIES (KEYFRAMES, CLIPS) or, for
@@ -2190,12 +2207,17 @@ def _plugin_capable(target: str, core: Callable[[dict[str, Any], Path], dict[str
     normalizes the reply into verified workspace artifacts and falls back to the core
     exactly once (no compatible plugin, host failure, or unusable artifacts).
     Capability mode keeps the historical raw adapter reply for existing callers.
+
+    only_shots narrows a stage request to the named shots for a local repair; it is
+    accepted only in stage mode because capability-mode requests are caller supplied.
     """
 
     def runner(job: dict[str, Any], data_dir: Path) -> dict[str, Any]:
         from production import plugin_dispatch
         stage = str(job.get("stage") or target)
         if target not in PLUGIN_STAGE_CAPABILITIES:
+            if only_shots is not None:
+                raise ValueError("only_shots is supported only for a stage target")
             request = _plugin_stage_request(job, data_dir, stage)
             outcome = plugin_dispatch.dispatch(data_dir, target, request, lambda: core(job, data_dir))
             return outcome.get("result") or {}
@@ -2208,7 +2230,7 @@ def _plugin_capable(target: str, core: Callable[[dict[str, Any], Path], dict[str
             return core(job, data_dir)
         capability = str(selected.get("capability") or "")
         try:
-            request = _plugin_stage_request(job, data_dir, target)
+            request = _plugin_stage_request(job, data_dir, target, only_shots=only_shots)
         except (OSError, ValueError, TypeError):
             return core(job, data_dir)
         chain = [row for row in discovery.get("fallback_chain") or []

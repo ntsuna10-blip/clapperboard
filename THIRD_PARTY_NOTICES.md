@@ -1,6 +1,6 @@
 # Third-Party Notices & Attributions
 
-This notice covers the **Clapperboard (拍板) 2.1.8 public source repository** and
+This notice covers the **Clapperboard (拍板) 2.1.9 public source repository** and
 the separately distributed **2.1.0 release package** (GitHub Release asset). It
 states what is actually distributed where, what is obtained separately, and
 which third-party terms apply.

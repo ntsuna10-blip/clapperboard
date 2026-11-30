@@ -66,6 +66,11 @@ def test_rollback_returns_to_the_previous_version(tmp_path):
     result = plugin_registry.rollback(data, "demo.workflow-pack")
     assert result["version"] == "1.0.0" and result["previous"] == "1.1.0"
     assert plugin_registry.list_plugins(data)[0]["version"] == "1.0.0"
+    # The state manifest must describe the version that is current again (the old code
+    # left the newer manifest behind, so content-pack identity checks failed closed).
+    restored = plugin_registry.installed_manifest(data, "demo.workflow-pack")
+    assert restored["version"] == "1.0.0"
+    assert restored["capabilities"] == ["workflow.demo-pack"]
 
 
 def test_manifest_validation_rejects_bad_input(tmp_path):

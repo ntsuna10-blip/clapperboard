@@ -2,7 +2,14 @@
 
 This CLI is safe to invoke from Windows Task Scheduler. It never contacts Studio,
 ComfyUI, a local LLM, a paid API or the network, and it never regenerates approved
-story, script, storyboard or sound artifacts. The only writes are under --out-root.
+story, script, storyboard or sound artifacts. All artifact writes are under --out-root.
+One formal-data side effect is unavoidable when --data-dir points at a writable
+installed-plugin registry: the QC recognition dispatch invokes the installed ASR plugin
+through production/plugin_dispatch.py, which records its additive last_outcome telemetry
+in <data-dir>/plugins/state.json via production/plugin_registry.record_outcome (one
+_save_state call, revision+1, per plugin invocation; a loaded failure is also recorded).
+Use a read-only copy of the plugins registry as --data-dir when a run must not touch the
+formal registry; the receipts DB itself stays read-only in every case.
 
 Pipeline (one run directory per immutable source manifest; the success receipt
 records the seven ordered formal stages):
@@ -94,6 +101,25 @@ receipt validates (schema, script_version, run_id, source manifest, the seven
 ordered stages, master sha) and whose master still fully decodes prints SKIP and
 exits 0 without rendering. SCRIPT_VERSION is bumped whenever the recorded formal
 chain changes, so earlier run directories are never silently reused.
+
+Interruption recovery (2026-12-01): every lock records pid, process creation
+identity, run id and a random token. A lock whose owner pid is dead or whose pid
+was recycled by an unrelated process is reclaimed automatically (a bounded
+"ownerless/expired" fallback covers corrupt payloads; LOCK_STALE_SECONDS stays
+the hard age ceiling for a live-looking owner). A live, identified owner still
+refuses with run_locked. Each successful stage commits a resume-state.json
+(script version, source manifest, completed ordered stages, their results and a
+sha256 snapshot of the artifacts later stages consume). A later trigger therefore
+resumes from the first uncommitted stage instead of wiping the run directory and
+redoing completed stages: an interrupted ANIMATION resumes at ANIMATION, an
+interrupted EDIT keeps the committed clips, an interrupted QC keeps the committed
+master, and an interruption between the final stage commit and the success
+receipt write only finalizes the receipt. A missing/corrupt artifact or an
+incomplete/inconsistent state falls back to a clean rerun with the reason in
+logs.txt. The lock recovery evidence is appended to <out-root>/lock-recovery.log
+and carried in the resume/block of the receipt. Accepted success receipts are
+still never overwritten: the SKIP path runs before any acquisition and only
+reclaims an orphaned lock after the completed run was verified.
 """
 from __future__ import annotations
 
@@ -110,6 +136,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import uuid
 from typing import Any
 
 # Version 4 (2026-11-30): SOUND and QC also enforce the approved audio output contract
@@ -142,7 +169,17 @@ DB_TIMEOUT_S = 5.0
 DEFAULT_TIMEOUT_S = 1800.0
 QC_RETRIES = 2
 QC_RETRY_DELAY_S = 0.5
+# Hard ceiling for a lock whose owner still looks alive (a scheduled run is bounded by
+# DEFAULT_TIMEOUT_S, so a 2 h old live-looking lock is an orphan/recycled identity).
 LOCK_STALE_SECONDS = 2 * 60 * 60
+# A payload that cannot be read at all (empty/corrupt/torn write) is treated as held for
+# this short grace window and only then reclaimed; every valid lock names its owner.
+LOCK_OWNERLESS_GRACE_SECONDS = 30.0
+LOCK_RELEASE_RETRY_SECONDS = 5.0
+LOCK_RECOVERY_SCHEMA = "ls5-scheduled-lock-recovery/1"
+LOCK_RECOVERY_LOG = "lock-recovery.log"
+RESUME_SCHEMA = "ls5-scheduled-resume/1"
+RESUME_STATE_NAME = "resume-state.json"
 TOOL_TAIL_CHARS = 500
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -414,6 +451,9 @@ class RunContext:
         self.timeout_s = float(timeout_s)
         self.logger = log
         self.started_at = _now_iso()
+        # The first attempt of a resumed run keeps its original start time in the
+        # resume state so the receipt can say when the interrupted run began.
+        self.resume_started_at: str | None = None
         self._deadline = time.monotonic() + self.timeout_s
         self.stage = "SOURCE"
         self.shots: list[dict[str, int]] = []
@@ -2149,6 +2189,7 @@ def _prepare_run_dir(run_dir: Path, log: RunLog, *, existed: bool) -> None:
             shutil.rmtree(target, ignore_errors=True)
         elif target.exists():
             target.unlink(missing_ok=True)
+    (run_dir / RESUME_STATE_NAME).unlink(missing_ok=True)
     log.write(f"run_dir {'reused' if existed else 'created'} {run_dir}")
 
 
@@ -2158,7 +2199,8 @@ def _remove_master(run_dir: Path) -> None:
         shutil.rmtree(master_dir, ignore_errors=True)
 
 
-def _success_receipt(ctx: RunContext, stages: dict[str, Any]) -> dict[str, Any]:
+def _success_receipt(ctx: RunContext, stages: dict[str, Any], *,
+                     resume: dict[str, Any] | None = None) -> dict[str, Any]:
     assert ctx.master_path is not None
     story = stages["STORY"]
     return {
@@ -2178,6 +2220,9 @@ def _success_receipt(ctx: RunContext, stages: dict[str, Any]) -> dict[str, Any]:
                   "story_sha256": story["story_sha256"]},
         "stages": {name: stages[name] for name in STAGE_ORDER},
         "delivery_color": ctx.delivery_color,
+        "resume": resume or {"mode": "fresh", "attempt": 1,
+                             "start_stage": STAGE_ORDER[0], "skipped_stages": [],
+                             "previous_started_at": None, "lock_recovered": None},
         "master": {"path": str(ctx.master_path),
                    "sha256": _sha256_file(ctx.master_path),
                    "bytes": ctx.master_path.stat().st_size},
@@ -2188,7 +2233,8 @@ def _success_receipt(ctx: RunContext, stages: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _failure_receipt(ctx: RunContext, error: ScheduledError) -> dict[str, Any]:
+def _failure_receipt(ctx: RunContext, error: ScheduledError, *,
+                     resume: dict[str, Any] | None = None) -> dict[str, Any]:
     stage = error.stage or ctx.stage or "UNKNOWN"
     stages = {name: ctx.stage_results[name] for name in ctx.stage_results}
     stages[stage] = {"status": "failed", "failure": error.failure,
@@ -2212,6 +2258,7 @@ def _failure_receipt(ctx: RunContext, error: ScheduledError) -> dict[str, Any]:
         "error": error.message[:2000],
         "stages": stages,
         "delivery_color": ctx.delivery_color,
+        "resume": resume,
         "master": None,
         "studio_used": False,
         "comfy_used": False,
@@ -2223,32 +2270,343 @@ def _lock_path(out_root: Path, run_id: str) -> Path:
     return out_root / f"run-{run_id}.lock"
 
 
-def _acquire_lock(out_root: Path, run_id: str) -> Path:
+def _pid_alive(pid: Any) -> bool:
+    """Best-effort liveness probe for a recorded lock owner.
+
+    Windows must use OpenProcess: os.kill(pid, 0) maps to a console control event
+    there and would signal a live process instead of probing it.
+    """
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+            handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
+            if not handle:
+                return False
+            try:
+                code = ctypes.c_ulong(0)
+                if ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                    return code.value == 259  # STILL_ACTIVE
+                return True
+            finally:
+                ctypes.windll.kernel32.CloseHandle(handle)
+        except Exception:
+            return True
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _process_created_at(pid: Any) -> int | None:
+    """The process creation timestamp used as an owner identity token.
+
+    A bare PID is not an identity: Windows/POSIX may reuse it for an unrelated
+    process. The creation time (FILETIME 100 ns ticks on Windows, /proc start
+    ticks on POSIX) changes across a recycled PID, so a stale lock can be told
+    apart from one held by the real runner. None means the identity is unavailable.
+    """
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return None
+    if pid <= 0:
+        return None
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            handle = kernel.OpenProcess(0x1000, False, pid)
+            if not handle:
+                return None
+            try:
+                times = (wintypes.FILETIME() for _ in range(4))
+                created, exited, kernel_time, user_time = times
+                get_times = kernel.GetProcessTimes
+                get_times.argtypes = [wintypes.HANDLE] + [
+                    ctypes.POINTER(wintypes.FILETIME)] * 4
+                get_times.restype = wintypes.BOOL
+                if not get_times(handle, ctypes.byref(created), ctypes.byref(exited),
+                                 ctypes.byref(kernel_time), ctypes.byref(user_time)):
+                    return None
+                return (int(created.dwHighDateTime) << 32) | int(created.dwLowDateTime)
+            finally:
+                kernel.CloseHandle(handle)
+        except (AttributeError, OSError, TypeError, ValueError):
+            return None
+    try:
+        raw = Path(f"/proc/{pid}/stat").read_text(encoding="ascii", errors="replace")
+    except OSError:
+        return None
+    fields = raw.rsplit(")", 1)[-1].split()
+    try:
+        return int(fields[19])
+    except (IndexError, ValueError):
+        return None
+
+
+def _lock_owner_status(owner: dict[str, Any]) -> str:
+    """alive, dead, recycled (PID reused), or invalid (no usable pid)."""
+    try:
+        pid = int(owner.get("pid"))
+    except (TypeError, ValueError):
+        return "invalid"
+    if pid <= 0:
+        return "invalid"
+    if not _pid_alive(pid):
+        return "dead"
+    expected = owner.get("process_created")
+    actual = _process_created_at(pid)
+    if isinstance(expected, int) and actual is not None and expected != actual:
+        return "recycled"
+    return "alive"
+
+
+def _lock_age(path: Path, owner: dict[str, Any] | None) -> float:
+    created = owner.get("created_at") if isinstance(owner, dict) else None
+    if isinstance(created, (int, float)):
+        return max(0.0, time.time() - float(created))
+    try:
+        return max(0.0, time.time() - path.stat().st_mtime)
+    except OSError:
+        return 0.0
+
+
+def _lock_staleness(path: Path) -> tuple[bool, str, dict[str, Any] | None, float]:
+    """Decide whether an existing lock may be reclaimed, with the evidence reason.
+
+    A dead or recycled owner is stale immediately (no two-hour wait). A live,
+    identified owner is only overridden by the hard age ceiling. An unreadable
+    payload is held for the short ownerless grace window and then reclaimed, so a
+    torn/legacy lock can never block a scheduled run forever.
+    """
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return True, "vanished", None, 0.0
+    except OSError:
+        return False, "unreadable", None, 0.0
+    try:
+        owner = json.loads(raw)
+    except ValueError:
+        owner = None
+    if not isinstance(owner, dict):
+        age = _lock_age(path, None)
+        if age > LOCK_OWNERLESS_GRACE_SECONDS:
+            return True, "ownerless-expired", None, age
+        return False, "ownerless-young", None, age
+    age = _lock_age(path, owner)
+    status = _lock_owner_status(owner)
+    if status == "dead":
+        return True, "owner-dead", owner, age
+    if status == "recycled":
+        return True, "owner-recycled", owner, age
+    if status == "invalid":
+        if age > LOCK_OWNERLESS_GRACE_SECONDS:
+            return True, "ownerless-expired", owner, age
+        return False, "owner-unreadable", owner, age
+    if age > LOCK_STALE_SECONDS:
+        return True, "max-age-exceeded", owner, age
+    return False, "owner-alive", owner, age
+
+
+def _append_lock_recovery(out_root: Path, evidence: dict[str, Any]) -> None:
+    """Append one durable recovery record before the stale lock is removed."""
+    line = json.dumps(evidence, ensure_ascii=False, sort_keys=True) + "\n"
+    try:
+        out_root.mkdir(parents=True, exist_ok=True)
+        with (out_root / LOCK_RECOVERY_LOG).open("a", encoding="utf-8",
+                                                 newline="\n") as stream:
+            stream.write(line)
+            stream.flush()
+    except OSError:
+        pass
+
+
+def _recover_stale_lock(path: Path, out_root: Path, run_id: str) -> dict[str, Any] | None:
+    """Reclaim a proven-stale lock under a guard file and a byte compare-and-set.
+
+    Only one reclaimer may hold <lock>.recover at a time, and the lock is deleted
+    only if its bytes are still exactly the observed stale payload, so a runner
+    that replaced the lock in between is never clobbered. Evidence is written
+    before the unlink. Returns the evidence record, or None when another process
+    won/changed the lock.
+    """
+    guard = path.with_name(path.name + ".recover")
+    try:
+        guard_handle = os.open(str(guard), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        # An abandoned recovery guard is itself bounded; otherwise let the other
+        # reclaimer finish and retry the acquisition loop.
+        try:
+            if time.time() - guard.stat().st_mtime > LOCK_OWNERLESS_GRACE_SECONDS:
+                guard.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return None
+    except OSError:
+        return None
+    try:
+        try:
+            observed = path.read_bytes()
+        except FileNotFoundError:
+            return None
+        except OSError:
+            return None
+        stale, reason, owner, age = _lock_staleness(path)
+        if not stale:
+            return None
+        evidence = {
+            "schema": LOCK_RECOVERY_SCHEMA,
+            "at": _now_iso(),
+            "out_root": str(out_root),
+            "run_id": run_id,
+            "lock": str(path),
+            "reason": reason,
+            "age_s": round(age, 3),
+            "owner": owner,
+            "recovered_by_pid": os.getpid(),
+            "observed": observed.decode("utf-8", "replace")[:1000],
+        }
+        _append_lock_recovery(out_root, evidence)
+        try:
+            if path.read_bytes() != observed:
+                return None
+            path.unlink()
+        except FileNotFoundError:
+            return None
+        except OSError:
+            return None
+        return evidence
+    finally:
+        try:
+            os.close(guard_handle)
+        finally:
+            try:
+                guard.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _acquire_lock(out_root: Path, run_id: str) -> tuple[Path, str, dict[str, Any] | None]:
+    """Create the per-run lock or reclaim a proven-stale one.
+
+    Returns (lock path, ownership token, recovery evidence or None). A live,
+    identified owner still raises the stable run_locked failure.
+    """
     path = _lock_path(out_root, run_id)
-    for attempt in (1, 2):
+    token = uuid.uuid4().hex
+    payload = {
+        "schema": "ls5-scheduled-run-lock/1",
+        "pid": os.getpid(),
+        "process_created": _process_created_at(os.getpid()),
+        "run_id": run_id,
+        "token": token,
+        "started_at": _now_iso(),
+        "created_at": time.time(),
+    }
+    recovery: dict[str, Any] | None = None
+    for attempt in range(1, 6):
         try:
             handle = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         except FileExistsError:
-            try:
-                age = time.time() - path.stat().st_mtime
-            except OSError:
-                age = 0.0
-            if attempt == 1 and age > LOCK_STALE_SECONDS:
-                path.unlink(missing_ok=True)
+            stale, reason, owner, age = _lock_staleness(path)
+            if not stale:
+                if reason == "unreadable" and attempt < 5:
+                    # A transient Windows sharing violation while the owner writes
+                    # its payload is not proof of a held lock; retry briefly.
+                    time.sleep(0.05)
+                    continue
+                detail = (f"pid={owner.get('pid')} run_id={owner.get('run_id')}"
+                          if isinstance(owner, dict) else "owner unknown")
+                raise ScheduledError(
+                    "run_locked",
+                    f"another scheduled run holds {path} ({detail}, {reason}, "
+                    f"{age:.0f}s old)")
+            recovered = _recover_stale_lock(path, out_root, run_id)
+            if recovered is None:
+                time.sleep(0.02 * attempt)
                 continue
-            raise ScheduledError("run_locked",
-                                 f"another scheduled run holds {path} ({age:.0f}s old)")
-        with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            json.dump({"pid": os.getpid(), "at": _now_iso()}, stream, ensure_ascii=False)
-        return path
+            recovery = recovered
+            print(f"LOCK recovered path={path} reason={recovered['reason']} "
+                  f"old_owner={json.dumps(recovered.get('owner'), ensure_ascii=False)}",
+                  flush=True)
+            continue
+        except FileNotFoundError:
+            continue
+        try:
+            os.write(handle, json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+        except OSError as exc:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise ScheduledError("run_lock_failed", f"cannot write {path}: {exc}") from exc
+        finally:
+            os.close(handle)
+        return path, token, recovery
     raise ScheduledError("run_locked", f"could not acquire {path}")
 
 
-def _release_lock(path: Path) -> None:
-    try:
-        path.unlink()
-    except OSError:
-        pass
+def _release_lock(path: Path, token: str) -> None:
+    """Delete only our own lock file; retry transient Windows sharing violations.
+
+    If another runner already reclaimed the lock (for example after this process
+    stopped heartbeating past the hard age ceiling), the token mismatches and the
+    newer owner's lock is left untouched.
+    """
+    deadline = time.monotonic() + LOCK_RELEASE_RETRY_SECONDS
+    while True:
+        try:
+            owner = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return
+        except ValueError:
+            owner = None
+        except OSError:
+            # A transient read error is not proof that the file is ours to delete;
+            # retry within the bounded release window instead of unlinking blindly.
+            if time.monotonic() >= deadline:
+                return
+            time.sleep(0.02)
+            continue
+        if isinstance(owner, dict) and owner.get("token") != token:
+            return
+        try:
+            path.unlink()
+            return
+        except FileNotFoundError:
+            return
+        except OSError:
+            if time.monotonic() >= deadline:
+                return
+            time.sleep(0.02)
+
+
+def _recover_orphan_lock(out_root: Path, run_id: str) -> dict[str, Any] | None:
+    """After a completed run was verified, clean up its orphaned lock if stale."""
+    path = _lock_path(out_root, run_id)
+    if not path.exists():
+        return None
+    stale, _reason, _owner, _age = _lock_staleness(path)
+    if not stale:
+        return None
+    recovered = _recover_stale_lock(path, out_root, run_id)
+    if recovered is not None:
+        print(f"LOCK recovered path={path} reason={recovered['reason']} "
+              f"(completed run; no manual unlock)", flush=True)
+    return recovered
 
 
 def _valid_completed_run(run_dir: Path, manifest: dict[str, Any]) -> dict[str, Any] | None:
@@ -2272,6 +2630,273 @@ def _valid_completed_run(run_dir: Path, manifest: dict[str, Any]) -> dict[str, A
     except ScheduledError:
         return None
     return receipt
+
+
+# --------------------------------------------------------------- resume checkpoints
+
+
+def _stage_index(name: str) -> int:
+    return STAGE_ORDER.index(name)
+
+
+def _resume_artifact_paths(run_dir: Path, stage: str) -> list[str]:
+    """Relative files one committed stage produces for later stages to consume."""
+    if stage == "SOUND":
+        audio_dir = run_dir / "audio"
+        relatives = (sorted(path.relative_to(run_dir).as_posix()
+                            for path in audio_dir.rglob("*") if path.is_file())
+                     if audio_dir.is_dir() else [])
+        if (run_dir / "evidence" / "audio-contract.json").is_file():
+            relatives.append("evidence/audio-contract.json")
+        return relatives
+    if stage == "ANIMATION":
+        clips_dir = run_dir / "clips"
+        return (sorted(path.relative_to(run_dir).as_posix()
+                       for path in clips_dir.rglob("*") if path.is_file())
+                if clips_dir.is_dir() else [])
+    if stage == "EDIT":
+        return ([f"master/{MASTER_NAME}"]
+                if (run_dir / "master" / MASTER_NAME).is_file() else [])
+    if stage == "QC":
+        return (["evidence/delivery-audio.json"]
+                if (run_dir / "evidence" / "delivery-audio.json").is_file() else [])
+    return []
+
+
+def _snapshot_stage_artifacts(run_dir: Path, stage: str) -> dict[str, dict[str, Any]]:
+    snapshot: dict[str, dict[str, Any]] = {}
+    for relative in _resume_artifact_paths(run_dir, stage):
+        path = run_dir / relative
+        try:
+            snapshot[relative] = {"sha256": _sha256_file(path),
+                                  "bytes": path.stat().st_size}
+        except OSError:
+            continue
+    return snapshot
+
+
+def _stage_artifacts_intact(run_dir: Path, stage: str, recorded: Any, result: Any) -> bool:
+    """True only when every recorded artifact still exists with the committed bytes."""
+    if stage not in ("SOUND", "ANIMATION", "EDIT", "QC"):
+        # STORY/SCRIPT/STORYBOARD are read-only validations of the hashed source.
+        return True
+    if not isinstance(recorded, dict) or not recorded:
+        return False
+    for relative, entry in recorded.items():
+        if not isinstance(relative, str) or not isinstance(entry, dict):
+            return False
+        if not _hex_sha256(entry.get("sha256")):
+            return False
+        path = run_dir / relative
+        try:
+            if not path.is_file() or _sha256_file(path) != entry["sha256"]:
+                return False
+            if entry.get("bytes") != path.stat().st_size:
+                return False
+        except OSError:
+            return False
+    if stage == "SOUND":
+        if not all((run_dir / "audio" / name).is_file() for name in AUDIO_FILES):
+            return False
+        return all(f"audio/{name}" in recorded for name in AUDIO_FILES)
+    if stage == "ANIMATION":
+        clips = result.get("clips") if isinstance(result, dict) else None
+        if not isinstance(clips, list) or len(clips) != len(SOURCE_CLIPS):
+            return False
+        for clip in clips:
+            if not isinstance(clip, dict):
+                return False
+            relative = f"clips/shot-{clip.get('shot')}.mp4"
+            entry = recorded.get(relative)
+            if not isinstance(entry, dict) or entry.get("sha256") != clip.get("sha256"):
+                return False
+        return True
+    if stage == "EDIT":
+        entry = recorded.get(f"master/{MASTER_NAME}")
+        result_sha = result.get("master_sha256") if isinstance(result, dict) else None
+        return isinstance(entry, dict) and entry.get("sha256") == result_sha
+    return True
+
+
+def _resume_context_problems(context: Any, start_index: int) -> list[str]:
+    """Check the restored context has everything the remaining stages consume."""
+    if not isinstance(context, dict):
+        return ["context must be an object"]
+    problems: list[str] = []
+    if start_index > _stage_index("STORYBOARD"):  # SOUND reads the approved timeline
+        shots = context.get("shots")
+        valid = (isinstance(shots, list) and len(shots) == len(SOURCE_CLIPS)
+                 and all(isinstance(entry, dict)
+                         and isinstance(entry.get("shot"), int)
+                         and isinstance(entry.get("start_frame"), int)
+                         and isinstance(entry.get("end_frame"), int)
+                         and entry["start_frame"] >= 0
+                         and entry["end_frame"] > entry["start_frame"]
+                         and isinstance(entry.get("frames"), int)
+                         and entry["frames"] > 0 for entry in shots))
+        if not valid:
+            problems.append("shots context is missing/invalid")
+        approved = context.get("approved_source_sha256")
+        valid = (isinstance(approved, dict)
+                 and sorted(str(key) for key in approved) == ["1", "2", "3"]
+                 and all(_hex_sha256(value) for value in approved.values()))
+        if not valid:
+            problems.append("approved_source_sha256 context is missing/invalid")
+    if start_index > _stage_index("SCRIPT"):  # QC compares delivered dialogue windows
+        cues = context.get("audio_cues")
+        valid = (isinstance(cues, list) and bool(cues)
+                 and all(isinstance(cue, dict)
+                         and isinstance(cue.get("start_ms"), int)
+                         and isinstance(cue.get("end_ms"), int)
+                         and cue["start_ms"] < cue["end_ms"] for cue in cues))
+        if not valid:
+            problems.append("audio_cues context is missing/invalid")
+    return problems
+
+
+def _restore_resume_context(ctx: RunContext, context: dict[str, Any]) -> None:
+    ctx.shots = [dict(entry) for entry in context.get("shots") or []]
+    ctx.approved_source_sha256 = {
+        int(shot): value
+        for shot, value in (context.get("approved_source_sha256") or {}).items()}
+    ctx.audio_cues = [dict(cue) for cue in context.get("audio_cues") or []]
+    # Later stages read the approved source receipts (master hash, audio/dialogue
+    # contract). Reloading them read-only is not a stage rerun: the manifest hash
+    # above already proves the source did not change since the checkpoint.
+    _load_approved_provenance(ctx)
+
+
+def _load_resume_state(run_dir: Path,
+                       manifest: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
+    path = run_dir / RESUME_STATE_NAME
+    if not path.is_file():
+        return None, "no committed resume state"
+    try:
+        state = _read_json(path)
+    except (OSError, ValueError) as exc:
+        return None, f"resume state unreadable: {type(exc).__name__}: {exc}"
+    if not isinstance(state, dict):
+        return None, "resume state is not an object"
+    if state.get("schema") != RESUME_SCHEMA:
+        return None, "resume state schema mismatch"
+    if state.get("script_version") != SCRIPT_VERSION:
+        return None, "resume state script version mismatch"
+    if state.get("run_id") != manifest["run_id"]:
+        return None, "resume state run id mismatch"
+    if state.get("source_manifest_sha256") != manifest["manifest_sha256"]:
+        return None, "resume state source manifest mismatch"
+    if state.get("delivery_color") != manifest["delivery_color"]:
+        return None, "resume state delivery color mismatch"
+    completed = state.get("completed")
+    if not isinstance(completed, list) or tuple(completed) != STAGE_ORDER[:len(completed)]:
+        return None, "resume state stages are not a committed prefix"
+    results = state.get("stage_results")
+    if not isinstance(results, dict) or set(results) != set(completed):
+        return None, "resume state stage results are incomplete"
+    if not isinstance(state.get("context"), dict):
+        return None, "resume state context is missing"
+    if not isinstance(state.get("artifacts"), dict):
+        return None, "resume state artifact snapshot is missing"
+    return state, ""
+
+
+def _resume_plan(run_dir: Path, manifest: dict[str, Any],
+                 log: RunLog) -> dict[str, Any] | None:
+    """The first stage to run, plus the committed results preceding it."""
+    state, reason = _load_resume_state(run_dir, manifest)
+    if state is None:
+        log.write(f"resume state absent/unusable: {reason}")
+        return None
+    completed = list(state["completed"])
+    start_index = len(completed)
+    artifacts = state.get("artifacts") or {}
+    for index, name in enumerate(completed):
+        if not _stage_artifacts_intact(run_dir, name, artifacts.get(name),
+                                       state["stage_results"].get(name)):
+            log.write(f"resume artifact check failed stage={name}; restarting from {name}")
+            start_index = index
+            break
+    problems = _resume_context_problems(state.get("context"), start_index)
+    if problems:
+        log.write("resume context unusable: " + "; ".join(problems)
+                  + "; a clean full run starts")
+        return None
+    if start_index == 0:
+        log.write("resume state has no committed stage to trust; a clean full run starts")
+        return None
+    trusted = completed[:start_index]
+    return {
+        "start_index": start_index,
+        "completed": trusted,
+        "stage_results": {name: state["stage_results"][name] for name in trusted},
+        "context": state.get("context") or {},
+        "artifacts": {name: artifacts.get(name) or {} for name in trusted},
+        "started_at": state.get("started_at"),
+        "attempts": int(state.get("attempts") or 1),
+    }
+
+
+def _write_resume_state(ctx: RunContext, completed: list[str],
+                        artifacts: dict[str, dict[str, dict[str, Any]]],
+                        attempts: int) -> None:
+    ordered = list(STAGE_ORDER[:len(completed)])
+    if list(completed) != ordered:
+        raise ScheduledError("resume_state_invalid",
+                             "completed stages are not a committed prefix",
+                             ctx.stage or "UNKNOWN")
+    state = {
+        "schema": RESUME_SCHEMA,
+        "run_id": ctx.run_id,
+        "script_version": SCRIPT_VERSION,
+        "source_manifest_sha256": ctx.manifest["manifest_sha256"],
+        "delivery_color": ctx.delivery_color,
+        "started_at": ctx.resume_started_at or ctx.started_at,
+        "attempts": int(attempts),
+        "updated_at": _now_iso(),
+        "completed": ordered,
+        "stage_results": {name: ctx.stage_results[name] for name in ordered},
+        "context": {
+            "shots": ctx.shots,
+            "approved_source_sha256": {
+                str(shot): value
+                for shot, value in sorted(ctx.approved_source_sha256.items())},
+            "audio_cues": ctx.audio_cues,
+        },
+        "artifacts": {name: artifacts.get(name) or {} for name in ordered},
+    }
+    _write_json(ctx.run_dir / RESUME_STATE_NAME, state)
+
+
+def _remove_path(path: Path) -> None:
+    try:
+        if path.is_dir():
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _prepare_resume_dir(run_dir: Path, log: RunLog, start_index: int) -> None:
+    """Remove only the outputs of stages that will run again; keep committed ones."""
+    run_dir.mkdir(parents=True, exist_ok=True)
+    if start_index <= _stage_index("SOUND"):
+        _remove_path(run_dir / "audio")
+        _remove_path(run_dir / "evidence" / "audio-contract.json")
+    if start_index <= _stage_index("ANIMATION"):
+        _remove_path(run_dir / "clips")
+        _remove_path(run_dir / "plugin-stages")
+    if start_index <= _stage_index("EDIT"):
+        _remove_path(run_dir / "stage")
+        _remove_path(run_dir / "master")
+    if start_index <= _stage_index("QC"):
+        _remove_path(run_dir / "evidence" / "delivery-audio.json")
+        stage_dir = run_dir / "stage"
+        if stage_dir.is_dir():
+            for leftover in stage_dir.glob("qc-*"):
+                _remove_path(leftover)
+    target = (STAGE_ORDER[start_index] if start_index < len(STAGE_ORDER) else "RECEIPT")
+    log.write(f"resume directory prepared start_stage={target} run_dir={run_dir}")
 
 
 def run(*, data_dir: Path, source_dir: Path, out_root: Path,
@@ -2298,50 +2923,137 @@ def run(*, data_dir: Path, source_dir: Path, out_root: Path,
         return 1
     run_dir = out_root / f"run-{run_id}"
     run_dir_existed = run_dir.exists()
+    receipt_path = run_dir / "receipt.json"
 
     if not manifest["missing"]:
         completed = _valid_completed_run(run_dir, manifest)
         if completed is not None:
             master = completed["master"]
+            # A kill after the success receipt was written can leave an orphaned lock.
+            # The completed run is already verified, so reclaim only a proven-stale lock.
+            _recover_orphan_lock(out_root, run_id)
             print(f"SKIP run_id={run_id} out_dir={run_dir} master={master['path']} "
                   f"sha256={master['sha256']}", flush=True)
             return 0
 
+    lock: Path | None = None
     try:
-        lock = _acquire_lock(out_root, run_id)
+        lock, lock_token, lock_recovery = _acquire_lock(out_root, run_id)
     except ScheduledError as exc:
         print(f"FAIL stage=LOCK failure={exc.failure} error={exc.message}", flush=True)
         return 1
     try:
         with RunLog(run_dir / "logs.txt") as log:
+            resume_info: dict[str, Any] | None = None
             try:
-                _prepare_run_dir(run_dir, log, existed=run_dir_existed)
+                plan: dict[str, Any] | None = None
+                if run_dir.is_dir():
+                    existing_receipt: Any = None
+                    if receipt_path.is_file():
+                        try:
+                            existing_receipt = _read_json(receipt_path)
+                        except (OSError, ValueError):
+                            existing_receipt = "corrupt"
+                    if isinstance(existing_receipt, dict) and existing_receipt.get("status") == "ok":
+                        # A validated success receipt would have taken the SKIP path above;
+                        # an invalid one is external damage, so rerun the formal chain
+                        # conservatively instead of trusting the resume snapshot.
+                        log.write("resume discarded: a success receipt that fails validation is "
+                                  "present; the full formal chain reruns")
+                        _remove_path(receipt_path)
+                    else:
+                        plan = _resume_plan(run_dir, manifest, log)
+                if plan is None:
+                    _prepare_run_dir(run_dir, log, existed=run_dir_existed)
+                else:
+                    _prepare_resume_dir(run_dir, log, plan["start_index"])
                 _write_json(run_dir / "source-manifest.json", manifest)
                 log.write(f"scheduled production {SCRIPT_VERSION} run_id={run_id}")
                 log.write(f"source={source_dir} data={data_dir} out={out_root}")
                 log.write(f"source_manifest_sha256={manifest['manifest_sha256']}")
+                if lock_recovery is not None:
+                    log.write("LOCK recovered reason=" + str(lock_recovery.get("reason"))
+                              + " old_owner=" + json.dumps(lock_recovery.get("owner"),
+                                                            ensure_ascii=False))
                 ctx = RunContext(data_dir=data_dir, source_dir=source_dir,
                                  out_root=out_root, run_dir=run_dir,
                                  manifest=manifest, timeout_s=timeout_s, log=log)
+                stage_functions = (("STORY", story_stage),
+                                   ("SCRIPT", script_stage),
+                                   ("STORYBOARD", storyboard_stage),
+                                   ("SOUND", sound_stage),
+                                   ("ANIMATION", animation_stage),
+                                   ("EDIT", edit_stage),
+                                   ("QC", qc_stage))
+                stage_index = {name: index for index, (name, _fn) in
+                               enumerate(stage_functions)}
+                attempts = 1
+                start_index = 0
+                artifacts: dict[str, dict[str, dict[str, Any]]] = {}
+                if plan is not None:
+                    attempts = plan["attempts"] + 1
+                    start_index = plan["start_index"]
+                    ctx.resume_started_at = plan.get("started_at")
+                    ctx.stage_results = dict(plan["stage_results"])
+                    _restore_resume_context(ctx, plan["context"])
+                    artifacts = {name: plan["artifacts"].get(name) or {}
+                                 for name in plan["completed"]}
+                resume_info = {
+                    "mode": ("fresh" if plan is None else (
+                        "finalized_receipt"
+                        if start_index >= len(STAGE_ORDER) else "resumed")),
+                    "attempt": attempts,
+                    "start_stage": (
+                        "SOURCE" if plan is None else (
+                            "RECEIPT" if start_index >= len(STAGE_ORDER)
+                            else STAGE_ORDER[start_index])),
+                    "skipped_stages": list(plan["completed"]) if plan else [],
+                    "previous_started_at": plan.get("started_at") if plan else None,
+                    "lock_recovered": lock_recovery,
+                }
+                log.write(f"resume mode={resume_info['mode']} attempt={attempts} "
+                          f"start_stage={resume_info['start_stage']} "
+                          f"skipped={resume_info['skipped_stages']} "
+                          f"lock_recovered={json.dumps(lock_recovery, ensure_ascii=False)}")
+                if resume_info["mode"] == "finalized_receipt":
+                    # Every stage was committed before the interruption; only the
+                    # success receipt is missing. Never re-render or re-encode.
+                    ctx.stage = "RECEIPT"
+                    ctx.master_path = run_dir / "master" / MASTER_NAME
+                    receipt = _success_receipt(ctx, ctx.stage_results, resume=resume_info)
+                    _write_json(receipt_path, receipt)
+                    _remove_path(run_dir / RESUME_STATE_NAME)
+                    master = receipt["master"]
+                    log.write(f"OK run_id={run_id} master={master['path']} "
+                              f"sha256={master['sha256']} bytes={master['bytes']} "
+                              f"resume=finalized_receipt stages={list(receipt['stages'])}")
+                    print(f"OK run_id={run_id} master={master['path']} "
+                          f"sha256={master['sha256']} bytes={master['bytes']} "
+                          f"frames={receipt['delivery_verdict']['frames']} "
+                          f"resume=finalized_receipt stages={list(receipt['stages'])}",
+                          flush=True)
+                    return 0
                 try:
                     if manifest["missing"]:
                         raise ScheduledError(
                             "source_missing",
                             "missing approved source inputs: " + ", ".join(manifest["missing"]),
                             "SOURCE")
-                    stage_functions = (("STORY", story_stage),
-                                       ("SCRIPT", script_stage),
-                                       ("STORYBOARD", storyboard_stage),
-                                       ("SOUND", sound_stage),
-                                       ("ANIMATION", animation_stage),
-                                       ("EDIT", edit_stage),
-                                       ("QC", qc_stage))
                     for name, function in stage_functions:
+                        if stage_index[name] < start_index:
+                            log.write(f"RESUME skip stage={name} (committed)")
+                            continue
                         ctx.stage = name
                         result = function(ctx)
                         ctx.stage_results[name] = result
-                    receipt = _success_receipt(ctx, ctx.stage_results)
-                    _write_json(run_dir / "receipt.json", receipt)
+                        artifacts[name] = _snapshot_stage_artifacts(run_dir, name)
+                        _write_resume_state(ctx, list(STAGE_ORDER[:stage_index[name] + 1]),
+                                            artifacts, attempts)
+                        log.write(f"RESUME commit stage={name} "
+                                  f"attempt={attempts} run_id={run_id}")
+                    receipt = _success_receipt(ctx, ctx.stage_results, resume=resume_info)
+                    _write_json(receipt_path, receipt)
+                    _remove_path(run_dir / RESUME_STATE_NAME)
                     master = receipt["master"]
                     output_contract = receipt["stages"]["QC"]["voice_output"]
                     recognition = receipt["stages"]["QC"]["recognition"]
@@ -2350,6 +3062,8 @@ def run(*, data_dir: Path, source_dir: Path, out_root: Path,
                               f"frames={ctx.total_frames} decode=passed "
                               f"audio_contract={output_contract['status']} "
                               f"recognition={recognition.get('status')} "
+                              f"resume={resume_info['mode']} "
+                              f"skipped={resume_info['skipped_stages']} "
                               f"stages={list(receipt['stages'])}")
                     print(f"OK run_id={run_id} master={master['path']} "
                           f"sha256={master['sha256']} bytes={master['bytes']} "
@@ -2357,14 +3071,17 @@ def run(*, data_dir: Path, source_dir: Path, out_root: Path,
                           f"{receipt['stages']['QC']['duration_s']} full_decode=passed "
                           f"audio_contract={output_contract['status']} "
                           f"recognition={recognition.get('status')} "
+                          f"resume={resume_info['mode']} "
+                          f"start_stage={resume_info['start_stage']} "
+                          f"skipped={resume_info['skipped_stages']} "
                           f"stages={list(receipt['stages'])}", flush=True)
                     return 0
                 except ScheduledError as exc:
                     _remove_master(run_dir)
-                    failure = _failure_receipt(ctx, exc)
-                    _write_json(run_dir / "receipt.json", failure)
+                    failure = _failure_receipt(ctx, exc, resume=resume_info)
+                    _write_json(receipt_path, failure)
                     log.write(f"FAIL stage={failure['stage']} failure={exc.failure} "
-                              f"error={exc.message}")
+                              f"error={exc.message} resume={resume_info['mode']}")
                     print(f"FAIL stage={failure['stage']} failure={exc.failure} "
                           f"error={exc.message} run_id={run_id}", flush=True)
                     return 1
@@ -2374,8 +3091,8 @@ def run(*, data_dir: Path, source_dir: Path, out_root: Path,
                     wrapped = ScheduledError("unexpected_error",
                                              f"{type(exc).__name__}: {exc}",
                                              ctx.stage or "UNKNOWN")
-                    failure = _failure_receipt(ctx, wrapped)
-                    _write_json(run_dir / "receipt.json", failure)
+                    failure = _failure_receipt(ctx, wrapped, resume=resume_info)
+                    _write_json(receipt_path, failure)
                     log.write(f"FAIL stage={failure['stage']} failure=unexpected_error "
                               f"error={type(exc).__name__}: {exc}")
                     print(f"FAIL stage={failure['stage']} failure=unexpected_error "
@@ -2386,7 +3103,8 @@ def run(*, data_dir: Path, source_dir: Path, out_root: Path,
                       f"error={type(exc).__name__}: {exc} run_id={run_id}", flush=True)
                 return 1
     finally:
-        _release_lock(lock)
+        if lock is not None:
+            _release_lock(lock, lock_token)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -2399,7 +3117,9 @@ def main(argv: list[str] | None = None) -> int:
         prog="scheduled_production",
         description="Studio-free scheduled production of the approved three-shot master.")
     parser.add_argument("--data-dir", type=Path, required=True,
-                        help="formal data dir holding the installed plugins and receipts db (read only)")
+                        help="data dir holding installed plugins and the receipts db; the receipts db is "
+                             "opened read-only, but plugin invocations record last_outcome telemetry in "
+                             "<data-dir>/plugins/state.json, so use an isolated copy for a zero-write run")
     parser.add_argument("--source-dir", type=Path, required=True,
                         help="approved source bundle with clips/, audio/, receipt.json and provenance")
     parser.add_argument("--out-root", type=Path, required=True,

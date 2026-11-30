@@ -31,6 +31,7 @@ from datetime import datetime, timezone
 import functools
 import hashlib
 import json
+import math
 import os
 import platform
 from pathlib import Path
@@ -47,6 +48,8 @@ from typing import Any
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
+
+from production import plugin_resources
 
 SCHEMA = "ls5-plugin/1"
 STATE_SCHEMA = "ls5-plugin-state/1"
@@ -91,6 +94,17 @@ CONTENT_ROLE_SETTINGS: dict[str, str] = {"style_profile": "style"}
 CONTENT_ROLE_PATHS: dict[str, tuple[str, ...]] = {
     "style_profile": ("style/{selector}.json", "styles/{selector}.json"),
 }
+# Declarative media output contract (optional manifest `output`, additive to ls5-plugin/1).
+# The generic JSON-Schema subset already validates shape; these field names also carry
+# generated-media meaning that production/output_sanity.py enforces: a declared rate,
+# channel count or container must agree with the generated file, not only with the adapter
+# reply. Declaring nothing keeps the pre-contract behaviour exactly as it was.
+OUTPUT_MEDIA_FIELDS: dict[str, str] = {
+    "sample_rate": "integer", "rate": "integer", "channels": "integer",
+    "samples": "integer", "format": "string", "wav": "string", "sha256": "string",
+}
+OUTPUT_RATE_RANGE = (1000, 1_000_000)
+OUTPUT_CHANNELS_RANGE = (1, 64)
 
 
 class PluginError(ValueError):
@@ -448,6 +462,57 @@ def _validate_output_schema(schema: Any, *, root: bool = False) -> None:
         _validate_output_schema(schema["items"])
     if "enum" in schema and (not isinstance(schema["enum"], list) or not schema["enum"]):
         raise PluginError("invalid output schema enum")
+    if root:
+        _validate_media_output(schema)
+
+
+def _validate_media_output(schema: dict[str, Any]) -> None:
+    """Validate generated-media semantics declared by a root manifest `output` block.
+
+    A declaration is optional: the generic JSON-Schema subset alone still validates the
+    adapter reply. When a known media field is declared, its type and enum are checked here
+    at install so a typo (for example a string "48000" for the sample rate) cannot silently
+    disable the deterministic gate. The rate/channel enums must be positive and sane, and
+    sample_rate/rate must agree when both are declared.
+    """
+    properties = schema.get("properties")
+    if not isinstance(properties, dict):
+        return
+    rate_enums: list[list[int]] = []
+    for name, expected_type in OUTPUT_MEDIA_FIELDS.items():
+        child = properties.get(name)
+        if child is None:
+            continue
+        if not isinstance(child, dict) or child.get("type") != expected_type:
+            raise PluginError(
+                f"output property {name!r} must declare type {expected_type}")
+        declared = child.get("enum")
+        if declared is None:
+            continue
+        if not isinstance(declared, list) or not declared:
+            raise PluginError(f"output property {name!r} enum must be a non-empty list")
+        if expected_type == "integer":
+            values = [value for value in declared
+                      if isinstance(value, int) and not isinstance(value, bool)]
+            if len(values) != len(declared):
+                raise PluginError(f"output property {name!r} enum must be integers")
+            if name in ("sample_rate", "rate"):
+                low, high = OUTPUT_RATE_RANGE
+                if not all(low <= value <= high for value in values):
+                    raise PluginError(
+                        f"output property {name!r} enum must be {low}..{high} Hz")
+                rate_enums.append(values)
+            elif name == "channels":
+                low, high = OUTPUT_CHANNELS_RANGE
+                if not all(low <= value <= high for value in values):
+                    raise PluginError(
+                        f"output property {name!r} enum must be {low}..{high} channels")
+            elif not all(value > 0 for value in values):
+                raise PluginError(f"output property {name!r} enum must be positive")
+        elif not all(isinstance(value, str) and value.strip() for value in declared):
+            raise PluginError(f"output property {name!r} enum must be non-empty strings")
+    if len(rate_enums) > 1 and any(values != rate_enums[0] for values in rate_enums[1:]):
+        raise PluginError("output sample_rate and rate enums must agree")
 
 
 def _matches_output(value: Any, schema: dict[str, Any]) -> bool:
@@ -598,6 +663,24 @@ def validate_manifest(raw: dict[str, Any]) -> dict[str, Any]:
         value = resources.get(key)
         if value is not None and (not isinstance(value, (int, float)) or value <= 0):
             raise PluginError(f"resources.{key} must be a positive number")
+    # Hardware contract (G13): requires.vram_gib is the declared peak device memory. It is
+    # validated here so a typo cannot silently disable the admission check; the measured
+    # floor and the rest of the contract live in production/plugin_resources.py.
+    requires = raw.get("requires")
+    if requires is not None:
+        if not isinstance(requires, dict):
+            raise PluginError("manifest requires must be an object")
+        unknown = sorted(str(key) for key in requires
+                         if key not in plugin_resources.REQUIRES_KEYS)
+        if unknown:
+            raise PluginError(f"manifest requires has unknown keys: {unknown}")
+        for key in plugin_resources.REQUIRES_KEYS:
+            value = requires.get(key)
+            if value is None:
+                continue
+            if (isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not math.isfinite(value) or value < 0):
+                raise PluginError(f"requires.{key} must be a non-negative finite number")
     failure_class = raw.get("failure_class") or []
     if not isinstance(failure_class, list) or not all(isinstance(item, str) for item in failure_class):
         raise PluginError("manifest failure_class must be a list of strings")
@@ -1081,7 +1164,22 @@ def rollback(data_dir: Path, plugin_id: str) -> dict[str, Any]:
     if not previous:
         raise PluginError("no previous version to roll back to")
     current = record["current"]
+    # The state manifest must describe the version that becomes current. Older installs
+    # kept the newer manifest here, so a rolled-back content pack failed its identity
+    # check and a rolled-back adapter advertised the wrong settings/capabilities. The
+    # target version directory is the source of truth; a missing/invalid manifest fails
+    # closed before any state change.
+    version_dir = plugins_root(Path(data_dir)) / plugin_id / "versions" / str(previous)
+    try:
+        manifest = _read_manifest(version_dir)
+    except PluginError as exc:
+        raise PluginError(
+            f"previous version {plugin_id}@{previous} has no valid manifest: {exc}") from exc
+    if manifest.get("id") != plugin_id or manifest.get("version") != previous:
+        raise PluginError(
+            f"previous version manifest identity mismatch: {plugin_id}@{previous}")
     record["current"], record["previous"] = previous, current
+    record["manifest"] = manifest
     record["enabled"] = True
     _save_state(data_dir, state)
     return {"plugin": plugin_id, "version": previous, "previous": current}
@@ -1782,6 +1880,7 @@ def list_plugins(data_dir: Path) -> list[dict[str, Any]]:
     for plugin_id, record in sorted(state["plugins"].items()):
         manifest = record.get("manifest") or {}
         settings = _settings_view(record)
+        contract = plugin_resources.requirement(plugin_id, manifest)
         rows.append({
             "id": plugin_id,
             "version": record.get("current"),
@@ -1807,6 +1906,16 @@ def list_plugins(data_dir: Path) -> list[dict[str, Any]]:
             "last_outcome": record.get("last_outcome"),
             # Additive (P5): retirement/core/contract/platform verdict with concrete reasons.
             "compatibility": compatibility_view(manifest, plugin_id, installed),
+            # Additive (G13): the effective resource floor (max of declared and measured),
+            # the declared manifest resources, and the full contract with its evidence.
+            # "requires" keeps the historical name a recommendation/arbitration caller
+            # already reads; it is the effective floor, never a silent zero for a measured
+            # engine. A plugin with no declaration and no measured default keeps
+            # requires={} plus source="missing" so the gap is visible instead of guessed.
+            "requires": ({"vram_gib": contract["vram_gib"]}
+                         if contract["vram_gib"] is not None else {}),
+            "resources": dict(manifest.get("resources") or {}),
+            "resource_contract": contract,
         })
     return rows
 
@@ -1893,6 +2002,7 @@ def plugin_entries(data_dir: Path) -> list[dict[str, Any]]:
                               if reason})
         if retirement:
             limitations.insert(0, retirement)
+        floor = plugin_resources.catalog_hardware(plugin_id, manifest)
         entries.append({
             "id": f"plugin.{plugin_id}",
             "name": manifest.get("name") or plugin_id,
@@ -1900,14 +2010,17 @@ def plugin_entries(data_dir: Path) -> list[dict[str, Any]]:
             "category": "plugin",
             "purpose": i18n.get("purpose") or "使用者安裝的插件能力。",
             "scenarios": [manifest.get("kind", "plugin")],
-            "hardware": {"ram_gib": 0, "vram_gib": 0, "disk_gib": 0, "backends": ["cpu"]},
+            "hardware": floor["hardware"],
             "license": manifest.get("license") or "unknown",
             "deps": [],
             "limits": "；".join(limitations) or "插件；未在本機執行任何插件程式碼。",
             "source": f"plugin:{plugin_id}@{record.get('current')}",
             "version": record.get("current") or "0.0.0",
             "roles": list(manifest.get("capabilities") or []),
-            "hardware_source": "minimal",
+            # Measured/declared resource floor instead of the old zero placeholder, so
+            # adaptive deployment and the catalogue cannot under-estimate a plugin.
+            "hardware_source": floor["hardware_source"],
+            "resource_contract": floor["resource_contract"],
             "install": None,
             "detect": None,
             "plugin": {
@@ -1922,6 +2035,71 @@ def plugin_entries(data_dir: Path) -> list[dict[str, Any]]:
 
 
 PLUGIN_TIMEOUT_CEILING_S = 1800.0
+
+
+def _admit_invocation(plugin_id: str, manifest: dict[str, Any],
+                      settings: dict[str, Any] | None) -> dict[str, Any]:
+    """Resource preflight before the isolated adapter process starts (G13).
+
+    A plugin whose manifest declares a contract is checked against the live free VRAM (or
+    the effective CPU/offload path); a plugin with no declaration falls back to the
+    measured floor when it is a known engine, otherwise the decision stays advisory here
+    (legacy manifests keep running) while the formal production gate
+    (`tools.new_work_production.require_plugins`) fails closed on the same gap. The
+    engine's own offload flag is never a waiver; see production/plugin_resources.py.
+    """
+    contract = plugin_resources.requirement(plugin_id, manifest)
+    declared = plugin_resources.declared(manifest)
+    cpu_only = str((settings or {}).get("device") or "").lower() == "cpu"
+    free_vram_mib = total_vram_mib = None
+    if declared["present"] and not cpu_only and (contract["vram_mib"] or 0) > 0:
+        from gpu_guard import read_gpu  # local import keeps the registry importable alone
+        reading = read_gpu()
+        if reading is not None:
+            free_vram_mib, total_vram_mib = reading.free_mib, reading.total_mib
+    decision = plugin_resources.preflight(
+        plugin_id, manifest, free_vram_mib=free_vram_mib,
+        total_vram_mib=total_vram_mib, cpu_only=cpu_only,
+        allow_missing=not declared["present"],
+        allow_unmeasured=not declared["present"] or cpu_only)
+    if not decision["ok"]:
+        raise PluginError(f"resource preflight refused: {decision['reason']}")
+    return decision
+
+
+def preflight(data_dir: Path, plugin_id: str, *,
+              free_vram_mib: int | None = None, total_vram_mib: int | None = None,
+              available_ram_mib: int | None = None, cpu_only: bool | None = None,
+              offload_to_cpu: bool = False, strict: bool = True) -> dict[str, Any]:
+    """Read-only resource preflight for one installed plugin (ls5-plugin-resource-preflight/1).
+
+    The public way for a caller (or an acceptance probe) to see the admission decision
+    without starting the plugin: it resolves the effective contract, fills in the live
+    free-VRAM reading when the caller did not supply one, and returns the decision dict
+    with the measured values in `reading` and the contract evidence in `contract`.
+    `strict=True` (the default) fails closed for a missing declaration or an unreadable
+    meter; pass readings explicitly to decide a scenario deterministically.
+    """
+    data = Path(data_dir)
+    record = _load_state(data)["plugins"].get(plugin_id)
+    if not record:
+        raise PluginError(f"plugin not installed: {plugin_id}")
+    manifest = record.get("manifest") or {}
+    if cpu_only is None:
+        effective = _settings_view(record)["effective"]
+        cpu_only = str(effective.get("device") or "").lower() == "cpu"
+    if free_vram_mib is None and total_vram_mib is None and not cpu_only:
+        contract = plugin_resources.requirement(plugin_id, manifest)
+        if (contract["vram_mib"] or 0) > 0:
+            from gpu_guard import read_gpu  # local import keeps the registry importable alone
+            reading = read_gpu()
+            if reading is not None:
+                free_vram_mib, total_vram_mib = reading.free_mib, reading.total_mib
+    return plugin_resources.preflight(
+        plugin_id, manifest, free_vram_mib=free_vram_mib,
+        total_vram_mib=total_vram_mib, available_ram_mib=available_ram_mib,
+        cpu_only=bool(cpu_only), offload_to_cpu=bool(offload_to_cpu),
+        allow_missing=not strict, allow_unmeasured=not strict)
 
 
 def run(data_dir: Path, plugin_id: str, request: dict[str, Any], *,
@@ -1956,6 +2134,7 @@ def run(data_dir: Path, plugin_id: str, request: dict[str, Any], *,
     stored = resolve_settings(data_dir, plugin_id)["effective"]
     payload = {**request, "settings": _resolved_request_settings(
         plugin_id, manifest, request, stored)}
+    _admit_invocation(plugin_id, manifest, payload["settings"])
     limit = timeout if timeout is not None else float((manifest.get("resources") or {}).get("timeout_s") or 60)
     reply = plugin_host.call(directory, payload,
                              timeout=min(float(limit), PLUGIN_TIMEOUT_CEILING_S), manifest=manifest)
@@ -2135,17 +2314,30 @@ def validate_for_distribution(plugin_dir: Path) -> dict[str, Any]:
 
 
 def _check_requirements(manifest: dict[str, Any]) -> None:
-    requires = manifest.get("requires") or {}
-    if not isinstance(requires, dict):
+    """Install/update-time capacity check against the declared/measured resource floor.
+
+    Uses one shared contract resolution (production/plugin_resources.py): the declared
+    vram_gib is raised to the measured floor for known engines, so a stale declaration
+    cannot pass the check on a host that cannot hold the measured load. A plugin with no
+    declaration and no measured default keeps the historical permissive install path; the
+    strict fail-closed gate for formal production is require_plugins (new-work).
+    """
+    requires = manifest.get("requires")
+    if requires is not None and not isinstance(requires, dict):
         raise PluginError("manifest requires must be an object")
-    vram = requires.get("vram_gib")
-    if vram is not None:
-        from production.adaptive_deploy import probe_hardware
+    contract = plugin_resources.requirement(manifest.get("id"), manifest)
+    if contract["source"] == "missing":
+        return
+    from production.adaptive_deploy import probe_hardware
+    try:
         hardware = probe_hardware() or {}
-        gpu = hardware.get("gpu") or hardware.get("vram_gib") or 0
-        have = float(gpu.get("vram_gib", 0) if isinstance(gpu, dict) else gpu or 0)
-        if isinstance(vram, (int, float)) and have < float(vram):
-            raise PluginError(f"hardware mismatch: needs {vram} GiB VRAM, found {have} GiB")
+    except Exception:  # noqa: BLE001 - a failed probe is an unverifiable requirement
+        hardware = {}
+    verdict = plugin_resources.capacity_decision(
+        contract, {"vram_gib": hardware.get("vram_gib"),
+                   "ram_gib": hardware.get("ram_gib")})
+    if not verdict["ok"]:
+        raise PluginError("hardware mismatch: " + verdict["reason"])
 
 
 def _require_dependency_version(dep_id: str, current: Any, specifier: SpecifierSet | None) -> None:
