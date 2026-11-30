@@ -1,5 +1,28 @@
 # Changelog / 變更紀錄
 
+## 2.4.0 — 2026-12-01（DeepSeek provider formal integration；來源 commit 860cb21）
+
+Minor release. Build 2.4.0-release-20261201u; ZIP SHA-256 19695045f96490101f10e4fac1213f2122f702b20437e201a5877fea8c6311e2; 114,586,092 bytes.
+
+### Added
+
+- DeepSeek OpenAI-compatible provider in shot_assist, new-work production and the Windows scheduled entry, using a key stored only in Windows Credential Manager (Clapperboard/DeepSeek/APIKey).
+- DeepSeek is available to the AI-director provider route; Bonsai 2.5 27B PTQ1_0 MTP and Qwen3.5-4B remain available.
+- Minimal real call verified: deepseek-flash, non-thinking (reasoning_effort none), usage 9/1, response 43b92286-be35-4326-9a70-2be80968efb6.
+
+### Verification
+
+- Formal packaged entry: tools/Scheduled-Production.cmd --new-work-provider deepseek --shots 3.
+- Job nw-20261130-104752-425e4b COMPLETED; operation c4705232-e56d-4fb4-a7cf-6165174b5ba9; model deepseek-flash; usage 411/392; response 57f416b3-4a76-411e-a51c-144ec39a930a.
+- Master a397b20b6fc38d551017de9e20e4fcd0dcbaccde6dff424516b47181baa53074; 11.25s/270f/1080x1920; verdict 9/9 PASS; voice pass.
+- Build gates and privacy scan PASS.
+
+### Known limitation
+
+- The formal sample still used the previous max(plan, dialogue-window) timeline: planned 56/69/69 frames, delivered 90/90/90. Director-locked, voice-adapts-to-picture timeline is not yet enforced; this remains a P0 defect.
+- Studio services dialog does not yet expose a DeepSeek row; the secure credential window and provider/CLI/scheduled route are operational.
+
+
 ## 2.3.0 — 2026-12-01（packaged formal local-entry chain；來源 commit 860cb21）
 
 Minor release. Build 2.3.0-release-20261201t; ZIP SHA-256 3bf68e2831233e7e1bc8ed85f0e485e6af38357ba45a70ac7c49b67e24952f25; 114,584,481 bytes.

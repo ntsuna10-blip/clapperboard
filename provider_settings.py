@@ -13,9 +13,9 @@ except ImportError:
     _HAS_DPAPI = False
 
 
-Provider = Literal["openai", "comfy", "runcomfy", "gemini"]
-PROVIDERS = ("openai", "comfy", "runcomfy", "gemini")
-LIMITS = {"openai": "USD_CENTS", "comfy": "POINTS", "runcomfy": "USD_CENTS", "gemini": "USD_CENTS"}
+Provider = Literal["openai", "comfy", "runcomfy", "gemini", "deepseek"]
+PROVIDERS = ("openai", "comfy", "runcomfy", "gemini", "deepseek")
+LIMITS = {"openai": "USD_CENTS", "comfy": "POINTS", "runcomfy": "USD_CENTS", "gemini": "USD_CENTS", "deepseek": "USD_CENTS"}
 Secret = Annotated[SecretStr, Field(min_length=1, max_length=512)]
 
 
@@ -100,16 +100,17 @@ class ProviderSettings:
                 "SELECT provider, enabled, max_cost, protected_key IS NOT NULL FROM provider_preferences_v1"
             )
         }
-        return {
-            "revision": revision,
-            "language": language,
-            "providers": {
-                provider: {"enabled": enabled, "max_cost": cost, "key_configured": has_key,
-                           "unit": LIMITS[provider], "execution_available": provider in {"openai", "gemini"}}
-                for provider in PROVIDERS
-                for enabled, cost, has_key in [rows.get(provider, (False, 0, False))]
-            },
-        }
+        providers = {}
+        for provider in PROVIDERS:
+            enabled, cost, has_key = rows.get(provider, (False, 0, False))
+            if provider == "deepseek":
+                from deepseek_credentials import read_api_key
+                has_key = bool(read_api_key())
+                if provider not in rows and has_key:
+                    enabled, cost = True, 1000
+            providers[provider] = {"enabled": enabled, "max_cost": cost, "key_configured": has_key,
+                                   "unit": LIMITS[provider], "execution_available": provider in {"openai", "gemini", "deepseek"}}
+        return {"revision": revision, "language": language, "providers": providers}
 
     def get(self) -> dict:
         with closing(self.connect()) as db, db:
@@ -147,7 +148,10 @@ class ProviderSettings:
                         needs_confirmation = change.api_key is not None or not (existing and existing[0])
                         if not has_key or (needs_confirmation and not change.paid_project_confirmed):
                             raise GeminiBillingConfirmationRequired
-                protected_key = self.protect(change.api_key) if change.api_key else None
+                if provider == "deepseek":
+                    protected_key = None
+                else:
+                    protected_key = self.protect(change.api_key) if change.api_key else None
                 db.execute("""
                     INSERT INTO provider_preferences_v1 VALUES (?, ?, ?, ?)
                     ON CONFLICT(provider) DO UPDATE SET

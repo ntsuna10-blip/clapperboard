@@ -3124,7 +3124,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="approved source bundle with clips/, audio/, receipt.json and provenance")
     parser.add_argument("--out-root", type=Path, required=True,
                         help="root under which run-<run_id> directories are written")
-    parser.add_argument("--new-work-provider", choices=("local-llama-cpp",), default=None,
+    parser.add_argument("--new-work-provider", choices=("local-llama-cpp", "deepseek"), default=None,
                         help="run one new local-provider work through the existing daily pipeline")
     parser.add_argument("--shots", type=int, default=2)
     args = parser.parse_args(argv)

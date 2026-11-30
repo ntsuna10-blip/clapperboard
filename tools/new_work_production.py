@@ -134,7 +134,7 @@ STORY_SHOTS_MAX = 3
 PROVIDER_SOURCE_KIND = "provider"
 LOCAL_PROVIDER = "local-llama-cpp"
 LOCAL_SOURCE_KIND = "local-llama-cpp"
-PROVIDER_CHOICES = ("openai", "gemini", LOCAL_PROVIDER)
+PROVIDER_CHOICES = ("openai", "gemini", "deepseek", LOCAL_PROVIDER)
 STORY_SOURCE_KINDS = ("dev-cli-generated", PROVIDER_SOURCE_KIND, LOCAL_SOURCE_KIND)
 DEFAULT_PROVIDER_DB = Path(__file__).resolve().parent.parent / "data" / "receipts.sqlite3"
 LOCAL_TIMEZONE = timezone(timedelta(hours=8))  # Asia/Taipei, the production calendar day

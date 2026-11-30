@@ -19,6 +19,8 @@ ASSIST_PATH = "/api/shot-assist"
 MODEL = "gpt-6-luna"
 MAX_OUTPUT_TOKENS = 400
 GEMINI_MODEL = "gemini-3.8-flash"
+DEEPSEEK_MODEL = "deepseek-flash"
+DEEPSEEK_MAX_OUTPUT_TOKENS = 4096
 GEMINI_MAX_OUTPUT_TOKENS = 1024
 # Use the higher published Standard rates that take effect on 2027-01-01.
 GEMINI_INPUT_NANODOLLARS_PER_TOKEN = 1500
@@ -46,7 +48,7 @@ class SettingsInput(BaseModel):
 
 class WritingQuote(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
-    provider: Literal["openai", "gemini", "local-llama-cpp"] = "openai"
+    provider: Literal["openai", "gemini", "local-llama-cpp", "deepseek"] = "openai"
     target: Target
     text: Annotated[str, Field(max_length=1800), AfterValidator(require_text)]
 
@@ -104,12 +106,46 @@ def send_gemini(key, _operation, data):
             return (response.status, response.getheader("x-request-id"), response.read(96_001))
 
 
+def send_deepseek(key, operation, data):
+    payload = json.dumps(data, ensure_ascii=False).encode()
+    with closing(HTTPSConnection("api.deepseek.com", timeout=180)) as connection:
+        connection.request("POST", "/chat/completions", payload, {
+            "Authorization": "Bearer " + key, "Content-Type": "application/json",
+            "Accept": "application/json", "X-Client-Request-Id": operation,
+        })
+        with connection.getresponse() as response:
+            return (response.status, response.getheader("x-request-id"), response.read(512_001))
+def deepseek_result(http, request_id, body):
+    result = {"request_id": request_id}
+    try:
+        value = json.loads(body)
+        if not isinstance(value, dict):
+            return {**result, "status": "FAILED", "reason": "PROVIDER_REJECTED"}
+        result["response_id"] = value.get("id")
+        if http not in (200, 201):
+            return {**result, "status": "FAILED", "reason": {401: "KEY_REJECTED", 402: "BILLING_REQUIRED", 403: "MODEL_ACCESS_DENIED", 404: "MODEL_UNAVAILABLE", 429: "PROVIDER_LIMIT"}.get(http, "PROVIDER_REJECTED")}
+        choices = value.get("choices"); usage = value.get("usage")
+        if not isinstance(choices, list) or len(choices) != 1 or not isinstance(usage, dict):
+            return {**result, "status": "FAILED", "reason": "INCOMPLETE_DRAFT"}
+        text = (choices[0].get("message") or {}).get("content") or ""
+        if not isinstance(text, str): return {**result, "status": "FAILED", "reason": "INCOMPLETE_DRAFT"}
+        text = text.strip(); input_tokens = usage.get("prompt_tokens"); output_tokens = usage.get("completion_tokens")
+        if not (type(input_tokens) is int and type(output_tokens) is int): return {**result, "status": "FAILED", "reason": "INCOMPLETE_DRAFT"}
+        result["usage"] = {"input_tokens": input_tokens, "output_tokens": output_tokens}
+        if choices[0].get("finish_reason") != "stop": return {**result, "status": "FAILED", "reason": "INCOMPLETE_DRAFT"}
+        if not text or len(text) > 4000: return {**result, "status": "FAILED", "reason": "EMPTY_OR_LONG_DRAFT"}
+        return {**result, "status": "DRAFT", "text": text}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return {**result, "status": "FAILED", "reason": "PROVIDER_REJECTED"}
 def writing_parameters(request):
     instructions = INSTRUCTIONS[request.target]
     if request.provider == "local-llama-cpp":
         return "bonsai-2.5-27b-ptq1_0-mtp", {
             "instructions": instructions, "input": request.text,
         }, 0
+    if request.provider == "deepseek":
+        payload = {"model": DEEPSEEK_MODEL, "messages": [{"role": "system", "content": instructions}, {"role": "user", "content": request.text}], "max_tokens": DEEPSEEK_MAX_OUTPUT_TOKENS, "temperature": 0.7, "stream": False, "reasoning_effort": "none"}
+        return DEEPSEEK_MODEL, payload, 0
     if request.provider == "openai":
         payload = {"model": MODEL, "instructions": instructions, "input": request.text,
                    "max_output_tokens": MAX_OUTPUT_TOKENS, "reasoning": {"effort": "none"},
@@ -201,6 +237,10 @@ def gemini_result(http, request_id, body):
 
 
 def provider_config(db, provider, estimate):
+    if provider == "deepseek":
+        from deepseek_credentials import available
+        reason = available()
+        return (None, reason) if reason else ((True, 0, None), None)
     if provider == "local-llama-cpp":
         from local_writing import available
         reason = available()
@@ -270,7 +310,12 @@ class WritingAssistance:
             if reason:
                 return {**base, "status": "BLOCKED", "reason": reason}
             key = None
-            if request.provider != "local-llama-cpp":
+            if request.provider == "deepseek":
+                from deepseek_credentials import read_api_key
+                key = read_api_key()
+                if not key:
+                    return {**base, "status": "BLOCKED", "reason": "DEEPSEEK_DISABLED_OR_NO_KEY"}
+            elif request.provider != "local-llama-cpp":
                 try:
                     key = unprotect_key(config[2])
                 except KeyStorageError:
@@ -290,6 +335,8 @@ class WritingAssistance:
                     response = {"status": "UNKNOWN"}
             elif request.provider == "gemini":
                 response = gemini_result(*send_gemini(key, operation, payload))
+            elif request.provider == "deepseek":
+                response = deepseek_result(*send_deepseek(key, operation, payload))
             else:
                 response = response_result(*send_openai(key, operation, payload))
             result = {**base, **response}
