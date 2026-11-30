@@ -1,0 +1,93 @@
+{
+  "schema": "ls5-h3-acceleration-profiles/1",
+  "updated_at": "2026-11-30T22:30:00+08:00",
+  "decision": "direct adoption: official LightX2V Turbo Fusion 8-step Lite r32 (ComfyUI) downloaded and executed; no A/B rerun",
+  "profiles": [
+    {
+      "id": "lightx2v_turbo_fusion_8step_lite_r32",
+      "status": "adopted",
+      "role": "primary",
+      "adapter": "minimax_h3_ref2v_turbo_fusion_8step_v1.0_lite_r32_comfyui.safetensors",
+      "adapter_sha256": "8cc3936ca0901284bf0504b2309ffd507468160e0d907103fb7febca77e20553",
+      "adapter_bytes": 808241732,
+      "base": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+      "lora": "LoraLoaderModelOnly strength_model=1.0",
+      "shift_video": 12.0,
+      "shift_audio": 3.0,
+      "sampler": "euler",
+      "scheduler": "simple",
+      "steps": 8,
+      "denoise": 1.0,
+      "width": 576,
+      "height": 1024,
+      "fps": 24,
+      "frames": 107,
+      "stack_component_loras": false,
+      "evidence": {
+        "output": "D:\\LS5\\.local\\fusion-shot-20261130\\fusion-shot1.mp4",
+        "sha256": "5f770d75e9634d1c7e683c1fe29a2a88152e1d9e8af7e6377ed7ff9899208735",
+        "bytes": 1872206,
+        "duration_s": 4.458333,
+        "elapsed_s": 219.87,
+        "prompt_id": "2e11c523-4917-4900-8e11-056f094f61f9"
+      }
+    },
+    {
+      "id": "fasth3_omniref_8step",
+      "status": "fallback",
+      "role": "fast-fallback",
+      "unet": "fasth3_omniref_8step_pruned_int8_convrot.safetensors",
+      "sampler": "euler",
+      "scheduler": "simple",
+      "steps": 8,
+      "denoise": 1.0,
+      "width": 576,
+      "height": 1024,
+      "fps": 24,
+      "frames": 107,
+      "lora": null,
+      "peak_vram_mib": 10408,
+      "elapsed_s": 170.3,
+      "evidence": "ab-fasth3-shot1_00001_.mp4 / ab-test-report.json winner"
+    },
+    {
+      "id": "pika_h3_flex_ref2va_6step",
+      "status": "fallback",
+      "role": "fallback",
+      "lora": "pika_h3_flex_ref2va_v1_bf16.safetensors",
+      "steps": 6,
+      "width": 576,
+      "height": 1024,
+      "fps": 24,
+      "frames": 107,
+      "peak_vram_mib": 10426,
+      "elapsed_s": 173.46,
+      "evidence": "ab-pika-h3-flex-shot1_00001_.mp4 / ab-test-report.json"
+    },
+    {
+      "id": "native_h3",
+      "status": "preserved",
+      "role": "quality-baseline",
+      "note": "existing base H3; not replaced; director may choose"
+    },
+    {
+      "id": "low_vram",
+      "status": "preserved",
+      "role": "fallback",
+      "note": "ComfyUI model/CPU offload; 12 GiB class only"
+    }
+  ],
+  "not_installed_candidates": [
+    "FreeVideo/VDN",
+    "FastVideo FastH3 Omni",
+    "DiffSynth-Studio",
+    "SHUO-Canvas"
+  ],
+  "constraints": [
+    "no model weights or LoRA bundled",
+    "no blind LoRA stacking",
+    "Fusion already includes component LoRAs; do not stack Pika/LightX2V/Larry adapters",
+    "locked dialogue/voice/timeline unchanged",
+    "10.4 GiB peak VRAM close to 12 GiB; no concurrent GPU lease"
+  ]
+}

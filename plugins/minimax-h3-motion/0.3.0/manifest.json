@@ -1,0 +1,82 @@
+{
+  "schema": "ls5-plugin/1",
+  "id": "minimax-h3-motion",
+  "version": "0.3.0",
+  "name": "MiniMax H3 Motion",
+  "author": "Clapperboard contributors",
+  "license": "GPL-3.0-only",
+  "source": {
+    "kind": "local-folder",
+    "path": "plugins/minimax-h3-motion/0.3.0"
+  },
+  "kind": "workflow-template",
+  "compat": {
+    "core_min": "2.0.0"
+  },
+  "settings": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "motion_profile": {
+          "type": "string",
+          "enum": [
+            "native",
+            "low_vram",
+            "fight",
+            "dance",
+            "chase",
+            "interaction"
+          ],
+          "default": "native"
+        },
+        "lora_strength": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.6
+        },
+        "offload": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "model",
+            "cpu"
+          ],
+          "default": "auto"
+        }
+      }
+    }
+  },
+  "permissions": {
+    "fs": true,
+    "net": false,
+    "exec": false
+  },
+  "capabilities": [
+    "video.generation",
+    "video.generation.acceleration",
+    "motion.continuity",
+    "motion.interaction",
+    "motion.performance",
+    "motion.physics",
+    "motion.repair",
+    "video.reference",
+    "video.keyframe"
+  ],
+  "i18n": {
+    "purpose": "MiniMax H3 自適應動態工作流：已實測 LightX2V Turbo Fusion 8-step Lite r32（ComfyUI）並產出可播放 4.458s 鏡頭；保留 FastH3、Pika、原生 H3 與 low_vram 作為 fallback。模型權重不隨插件散布。"
+  },
+  "resources": {
+    "timeout_s": 3600,
+    "max_mem_mb": 65536
+  },
+  "requires": {
+    "vram_gib": 8
+  },
+  "acceleration": {
+    "adopted": "lightx2v_turbo_fusion_8step_lite_r32",
+    "adopted_evidence": "D:\\LS5\\.local\\oss-workflow-research-20261124\\ab-test\\ab-test-report.json",
+    "profiles_file": "acceleration_profiles.json",
+    "adopted_model_sha256": "8cc3936ca0901284bf0504b2309ffd507468160e0d907103fb7febca77e20553"
+  }
+}

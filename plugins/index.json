@@ -1,6 +1,6 @@
 {
   "schema": "clapperboard-plugin-index/1",
-  "generated_at": "2026-11-30T22:32:00+08:00",
+  "generated_at": "2026-11-30T22:45:00+08:00",
   "source": "https://github.com/ntsuna10-blip/clapperboard",
   "plugins": [
     {
@@ -101,6 +101,57 @@
           "path": "worker.py",
           "sha256": "fd996147263350a00506a2bafbcd14de45cc08bc47ba25df022c2e78e9d8b80f",
           "bytes": 7693
+        }
+      ]
+    },
+    {
+      "id": "minimax-h3-motion",
+      "version": "0.3.0",
+      "path": "plugins/minimax-h3-motion/0.3.0",
+      "license": "GPL-3.0-only",
+      "kind": "workflow-template",
+      "maturity": "experimental",
+      "capabilities": [
+        "video.generation",
+        "video.generation.acceleration",
+        "motion.continuity",
+        "motion.interaction",
+        "motion.performance",
+        "motion.physics",
+        "motion.repair",
+        "video.reference",
+        "video.keyframe"
+      ],
+      "files": [
+        {
+          "path": "acceleration_profiles.json",
+          "sha256": "a33310a801d6c7f611cb22b098b508b65a9b448f6b3611c1fde21292cefbbf50",
+          "bytes": 3043
+        },
+        {
+          "path": "deployment_receipt.json",
+          "sha256": "12317ad17fbda388de0090f2c8cc119334dd125e472666453b83472f724cf331",
+          "bytes": 1077
+        },
+        {
+          "path": "manifest.json",
+          "sha256": "dd5a08e1fdb215f54b803f36062882b2618c15855982127a38d82b9196c0b4ed",
+          "bytes": 2140
+        },
+        {
+          "path": "motion_presets.json",
+          "sha256": "035cc30949f8e7657b0ff47127486974711e4ab23dc85fa6024884f487941525",
+          "bytes": 1123
+        },
+        {
+          "path": "README.md",
+          "sha256": "bb4c1fa4dd03631562fdb85052832ea38b008ec20ca442852ca58e4c59d56fcb",
+          "bytes": 948
+        },
+        {
+          "path": "workflow.json",
+          "sha256": "066e0b9731c410598b927a18b709992337bdcafcbb2fa10fb23fb5008355e401",
+          "bytes": 58411
         }
       ]
     }

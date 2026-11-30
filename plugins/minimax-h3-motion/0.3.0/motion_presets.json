@@ -1,0 +1,40 @@
+{
+  "schema": "ls5-motion-presets/1",
+  "models": {
+    "base": "existing local ComfyUI MiniMax H3 model; not bundled",
+    "lora": {
+      "fight_flow": "optional; not present locally",
+      "combat_v2": "optional; not present locally",
+      "dmad": "optional; not present locally",
+      "motion_repair": "optional; not present locally"
+    }
+  },
+  "profiles": {
+    "native": {
+      "use_lora": false,
+      "note": "baseline H3; no motion LoRA"
+    },
+    "low_vram": {
+      "offload": "model",
+      "note": "use ComfyUI model/CPU offload; no high-VRAM graph"
+    },
+    "fight": {
+      "lora": "fight_flow",
+      "strength": 0.6,
+      "note": "only when director selects fight/interaction shot; do not stack all LoRAs"
+    },
+    "dance": {
+      "lora": null,
+      "note": "native H3 until a verified dance LoRA exists"
+    },
+    "chase": {
+      "lora": null,
+      "note": "native H3 until a verified chase LoRA exists"
+    },
+    "interaction": {
+      "lora": "fight_flow",
+      "strength": 0.5,
+      "note": "optional only after compatibility test"
+    }
+  }
+}
