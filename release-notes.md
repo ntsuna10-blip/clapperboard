@@ -13,6 +13,15 @@
 
 IMPORTANT: earlier candidates must NOT be published (e/f/g/h, 2.1.2/i, 2.1.3/j, 2.1.4/k, 2.1.5/l, 2.1.6/m, 2.1.7/n). Candidate o is the 2.1.8 release and the only publishable build.
 
+## Source-only docs update after the 2.1.8 release (175e8b7)
+
+The binary release is unchanged: the current asset remains 2.1.8-release-20261201o (ZIP bytes/sha above, SHA-256 3467ad76...). This refresh adds acceptance evidence and a dev-tool-only R1 fix; R1 is NOT in the shipped payload.
+
+- 2.1.8 candidate o accepted: 100/100 dev-env Studio rounds (0 product/harness defects); About 2.1.8, both bundled plugins, capabilities catalog 52 entries, ten locales at 1500 keys, privacy-marker scan 0.
+- Plugin ecosystem acceptance: 9 PASS / 1 PARTIAL / 0 FAIL; real multi-plugin run master c7a53414...; 16 kHz gate FAIL and 48 kHz gate PASS; retired entries rejected; plugin centre evidence verified.
+- R1 dev-tool fix: content-pack cut_ms is now applied to style-less long stories; explicit-style and no-pack cases remain byte-identical. This is development tooling only (tools/new_work_production.py), not shipped app code; the 2.1.8 ZIP is unchanged.
+- New docs: development/ACCEPTANCE-100-v218.md, development/PLUGIN-ECOSYSTEM-ACCEPTANCE.md, development/RESULT-content-pack-clamp.md.
+
 ## What this release adds (v2.1.7 -> v2.1.8, MAXIMUM CORE INTELLIGENCE first release)
 
 | Area | Change in 2.1.8 |

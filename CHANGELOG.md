@@ -2,6 +2,15 @@
 
 本檔記錄公開發行與公開原始碼的變更。發行包的建置證據另見 RELEASE-EVIDENCE.md 與 GitHub Release notes。
 
+## 2.1.8 後續 source/docs 更新 — 2026-11-30（來源 commit 175e8b7）
+
+發行二進位不變（仍為 2.1.8-release-20261201o，ZIP SHA-256 3467ad76...）；R1 修正只在 dev tool，不在 shipped payload。本節記錄：
+
+- 2.1.8 candidate o 驗收：100/100 dev-env Studio 輪次，0 產品與 harness 缺陷；About 2.1.8、both bundled plugins、capabilities 52、十語 1500 keys、privacy-marker 0。
+- Plugin ecosystem 驗收：9 PASS / 1 PARTIAL / 0 FAIL；real multi-plugin run 母帶 c7a53414...；16k gate FAIL、48k gate PASS；retired entries 被拒；plugin centre 證據通過。
+- R1 dev-tool 修正：content-pack cut_ms 套用到 style-less 長故事；explicit style 與 no-pack 維持 byte-identical。僅 tools/new_work_production.py（dev tool），非 shipped app code；2.1.8 ZIP 不變。
+- 新文件：development/ACCEPTANCE-100-v218.md、development/PLUGIN-ECOSYSTEM-ACCEPTANCE.md、development/RESULT-content-pack-clamp.md。
+
 ## 2.1.8 — 2026-12-01（release；來源 commit b85c631）
 
 Patch release on the 2.1.x line. Candidate o: 2.1.8-release-20261201o，ZIP SHA-256 3467ad76e1c7df9c30db0ea413f51ec1a6b01da580c645c125aaaaa1bda6654b、114,425,622 bytes、2105 members、payload 223 files（214 selected + npr.illustration 1.2.0 + blender.npr-scene 0.4.0）。

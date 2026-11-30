@@ -51,6 +51,8 @@
 
 ## 驗證狀態（截至 2026-11-30，誠實列出）
 
+- 2.1.8 candidate o 驗收（source-only docs 更新至 175e8b7；binary 仍為 2.1.8-release-20261201o）：100/100 dev-env、0 產品/harness 缺陷；plugin ecosystem 9 PASS/1 PARTIAL/0 FAIL（real multi-plugin run 母帶 c7a53414...，16k gate FAIL/48k PASS，retired rejection）；R1 content-pack cut_ms 修正僅 dev tool、未進 payload。證據見 development/ACCEPTANCE-100-v218.md、development/PLUGIN-ECOSYSTEM-ACCEPTANCE.md、development/RESULT-content-pack-clamp.md。
+
 - Source-only 更新（b85c631，binary 仍為 2.1.8）：voice plugin 1.1.1 修正 sample rate 為模型輸出的 48 kHz；以 1.0.0/1.1.0 產生的舊 new-work masters 因 16 kHz label 對交付無效（11 個保留、未刪除）；新有效母帶 b03b6f51...（10.583s，PASS 9/9）。整合 MAXIMUM CORE INTELLIGENCE 工作單與 plugin/core reconciliation 報告。voice plugin 仍 source-only、未 bundle；ZIP 現為 2.1.8-release-20261201o（3467ad76...）。
 
 - v2.1.8 candidate k 100 輪 dev-env Studio UI 驗收：100 PASS / 0 FAIL / 0 BLOCKED，0 個產品與 harness 缺陷（dev-env，不是乾淨 Windows；報告 development/ACCEPTANCE-100-v214.md）。

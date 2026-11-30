@@ -29,6 +29,9 @@
 - [content-pack consumer](../development/RESULT-content-pack-consumer.md)
 - [voice sanity gate](../development/RESULT-voice-sanity-gate.md)
 - [scheduled voice verdict](../development/RESULT-scheduled-voice-verdict.md)
+- [2.1.8 acceptance (100/100)](../development/ACCEPTANCE-100-v218.md)
+- [plugin ecosystem acceptance](../development/PLUGIN-ECOSYSTEM-ACCEPTANCE.md)
+- [content-pack R1 clamp](../development/RESULT-content-pack-clamp.md)
 - [v2.1.2→v2.1.3 UPDATE／ROLLBACK 驗收](../development/UPDATE-ROLLBACK-ACCEPTANCE.md)
 - [前端 API 契約盤點](FRONTEND-API-CONTRACT.md)：web UI 呼叫端與 Studio HTTP dispatch 的路由對照、狀態與已知落差。
 - [UI 語言目錄狀態](UI-LOCALES.md)：十語 UI 目錄的鍵數、驗證方式與翻譯治理邊界。

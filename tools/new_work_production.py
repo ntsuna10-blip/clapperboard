@@ -465,16 +465,38 @@ def resolve_content_style(run_dir: Path | str, *, content_from: Path | None = No
                            f"installed content pack rejected: {exc}") from exc
 
 
+def shot_duration_evidence(shot_plan: list[dict[str, Any]]) -> dict[str, Any]:
+    """Constraint provenance for the planned shot lengths (bounded style cut_ms)."""
+    ranges = sorted({(int(row["bounds_ms"][0]), int(row["bounds_ms"][1]))
+                     for row in shot_plan})
+    sources = sorted({str(row.get("bounds_source") or "unknown") for row in shot_plan})
+    return {
+        "schema": "ls5-shot-duration-evidence/1",
+        "constraint_source": sources[0] if len(sources) == 1 else "mixed",
+        "cut_ms": [list(pair) for pair in ranges],
+        "clamped": [{"shot": row["shot"], "requested_ms": row["requested_ms"],
+                     "applied_ms": row["duration_ms"], "reason": row["clamp_reason"]}
+                    for row in shot_plan if row.get("clamped")],
+    }
+
+
 def content_source_block(resolution: dict[str, Any] | None, *,
-                         explicit_style: bool) -> dict[str, Any]:
-    """Receipt/inputs evidence for the director style source (ls5-content-source/1)."""
+                         explicit_style: bool,
+                         shot_plan: list[dict[str, Any]] | None = None
+                         ) -> dict[str, Any]:
+    """Receipt/inputs evidence for the director style source (ls5-content-source/1).
+
+    When a content pack supplied the style, the block also records which planned shot
+    lengths its cut_ms range clamped and why; the applied DirectorPlan value is the
+    clamped one, so the constraint is applied and reported instead of being dropped.
+    """
     header = {"schema": CONTENT_SOURCE_SCHEMA, "role": CONTENT_ROLE_STYLE,
               "capability": CONTENT_CAPABILITY}
     if explicit_style:
         return {**header, "source": "story_spec",
                 "reasons": ["story spec declares style; explicit user/story style always wins"]}
     if resolution is not None and resolution.get("status") == "resolved":
-        return {
+        block = {
             **header, "source": "plugin",
             "plugin": resolution.get("plugin"), "version": resolution.get("version"),
             "kind": resolution.get("kind"), "license": resolution.get("license"),
@@ -486,25 +508,50 @@ def content_source_block(resolution: dict[str, Any] | None, *,
             "manifest_sha256": resolution.get("manifest_sha256"),
             "selector": resolution.get("selector"),
         }
+        if shot_plan is not None:
+            block["shot_duration"] = shot_duration_evidence(shot_plan)
+        return block
     return {**header, "source": "none",
             "reasons": list((resolution or {}).get("reasons")
                             or ["no installed content pack provides a style profile"]),
             "skipped": list((resolution or {}).get("skipped") or [])}
 
 
-def shot_duration_plan(spec: dict[str, Any]) -> list[dict[str, Any]]:
+def planning_style(spec: dict[str, Any],
+                   content_style: dict[str, Any] | None = None
+                   ) -> tuple[dict[str, Any], str]:
+    """The style that planning and DirectorPlan validation will use, and its source.
+
+    An explicit user/story style always wins; otherwise a resolved content-pack style is
+    used; otherwise the built-in defaults. The source label travels with the shot-duration
+    evidence so a clamped length always names the constraint that clamped it.
+    """
+    style = spec.get("style") if isinstance(spec.get("style"), dict) else {}
+    if style:
+        return style, "story_spec"
+    if isinstance(content_style, dict) and content_style:
+        return content_style, "content_pack"
+    return {}, "style_default"
+
+
+def shot_duration_plan(spec: dict[str, Any],
+                       *, content_style: dict[str, Any] | None = None
+                       ) -> list[dict[str, Any]]:
     """Derive one shot duration target per shot from the story content, not a constant.
 
     Inputs are the story's own data: the spoken dialogue length (character count at a
     documented planning rate) and the physical action beats in the blocking (clauses).
-    A story may still pin a shot duration explicitly; it is bounded by the style range
-    either way, and the caller keeps it inside DirectorPlan's style contract.
+    The bounds are the effective style cut range (explicit story style, else resolved
+    content-pack style, else the built-in default). A story may still pin a shot duration
+    explicitly; it is bounded by the effective style range either way, and every clamp
+    records the requested/applied length, the range and the constraint source, so the
+    DirectorPlan style contract can never be violated by unlisted planning defaults.
     The result is persisted in the director plan (shots[].duration_ms) and becomes the
     plan side of the timeline's max(plan, dialogue-window) shot rule.
     """
     from production import skill_rules
 
-    style = spec.get("style") if isinstance(spec.get("style"), dict) else {}
+    style, bounds_source = planning_style(spec, content_style)
     cut_range = style.get("cut_ms") or [2300, 8000]
     cut_low, cut_high = int(cut_range[0]), int(cut_range[1])
     _require(0 < cut_low <= cut_high, "story style cut_ms range is invalid")
@@ -519,18 +566,28 @@ def shot_duration_plan(spec: dict[str, Any]) -> list[dict[str, Any]]:
         speech_ms = spoken_chars * SPEECH_MS_PER_CHAR
         action_ms = beats * ACTION_BEAT_MS
         explicit = shot.get("duration_ms")
-        target = int(explicit) if explicit is not None else speech_ms + action_ms
-        duration = min(max(target, cut_low), cut_high)
+        requested = int(explicit) if explicit is not None else speech_ms + action_ms
+        duration = min(max(requested, cut_low), cut_high)
+        clamp_reason = None
+        if duration > requested:
+            clamp_reason = (f"planned {requested} ms is below the style cut_ms minimum "
+                            f"{cut_low}")
+        elif duration < requested:
+            clamp_reason = (f"planned {requested} ms is above the style cut_ms maximum "
+                            f"{cut_high}")
         plan.append({
             "shot": index,
             "duration_ms": duration,
+            "requested_ms": requested,
             "dialogue_chars": spoken_chars,
             "action_beats": beats,
             "speech_estimate_ms": speech_ms,
             "action_estimate_ms": action_ms,
             "bounds_ms": [cut_low, cut_high],
+            "bounds_source": bounds_source,
             "source": "story_spec" if explicit is not None else "dialogue+action",
-            "clamped": duration != target,
+            "clamped": duration != requested,
+            "clamp_reason": clamp_reason,
         })
     return plan
 
@@ -547,12 +604,12 @@ def build_director_plan(spec: dict[str, Any],
     content pack. It is used only when the story spec has no style of its own: an
     explicit user/story style (including a series-reused one) always wins, and the same
     DirectorPlan/creative_binding path then carries either style to KEYFRAMES and CLIPS.
+    Shot lengths are planned inside the effective style's cut_ms range, so a pack range
+    tighter than the built-in default clamps the plan instead of failing validation.
     """
     from production import director_bridge
 
-    style_raw = spec.get("style") if isinstance(spec.get("style"), dict) else {}
-    if not style_raw and isinstance(content_style, dict):
-        style_raw = content_style
+    style_raw, _ = planning_style(spec, content_style)
     lens = [int(value) for value in style_raw.get("lens_mm") or [35, 50]]
     moves = [str(value) for value in style_raw.get("moves") or ["locked", "slow-push"]]
     kelvin_range = style_raw.get("light_kelvin") or [3800, 4800]
@@ -584,7 +641,9 @@ def build_director_plan(spec: dict[str, Any],
 
     cut_high = max(cut_high, 4000)
     kelvin_default = min(max(4400, kelvin_low), kelvin_high)
-    durations = shot_duration_plan(spec)
+    # Plan with the effective style range (explicit style, else pack style, else the
+    # built-in default) so the plan's shot lengths satisfy the style the plan declares.
+    durations = shot_duration_plan(spec, content_style=content_style)
     shots = []
     for index, shot in enumerate(spec["shots"], start=1):
         movement = str(shot.get("move") or moves[0])
@@ -687,7 +746,9 @@ def stage_story(run_dir: Path, *, spec_path: Path | None = None,
     plan = build_director_plan(spec, content_style=style_payload)
     spec_path_out = scope.write_json("inputs/story_spec.json", spec)
     plan_path_out = scope.write_json("inputs/director_plan.json", plan)
-    content_source = content_source_block(resolution, explicit_style=explicit_style)
+    shot_plan = shot_duration_plan(spec, content_style=style_payload)
+    content_source = content_source_block(resolution, explicit_style=explicit_style,
+                                          shot_plan=shot_plan)
     marker = scope.path(CONTENT_SOURCE_RELATIVE)
     if content_source["source"] == "plugin":
         scope.write_json(CONTENT_SOURCE_RELATIVE, content_source)
@@ -704,7 +765,7 @@ def stage_story(run_dir: Path, *, spec_path: Path | None = None,
         "creative_sha256": creative_binding.digest(creative) if creative else None,
         "creative_shots": [row["shot"] for row in (creative or {}).get("shots", [])],
         "content_source": content_source,
-        "shot_plan": shot_duration_plan(spec),
+        "shot_plan": shot_plan,
         "title": spec["title"],
         "shots": len(spec["shots"]),
         "dialogue_lines": len(spec["dialogue"]),
@@ -2311,8 +2372,14 @@ def _four_track(receipt: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
 
 
 def creative_source_evidence(spec: dict[str, Any], spec_file: Path,
-                             plan_file: Path) -> dict[str, Any]:
-    """Receipt provenance for the staged story: dev-time input or authorised provider."""
+                             plan_file: Path,
+                             *, shot_plan: list[dict[str, Any]] | None = None
+                             ) -> dict[str, Any]:
+    """Receipt provenance for the staged story: dev-time input or authorised provider.
+
+    shot_plan is the already-computed plan-side timing evidence (same effective style
+    bounds as the staged director plan); without it the story's own style source is used.
+    """
     source = spec["source"]
     block: dict[str, Any] = {
         "kind": source.get("kind"),
@@ -2322,7 +2389,8 @@ def creative_source_evidence(spec: dict[str, Any], spec_file: Path,
         "story_spec_sha256": _sha256_file(spec_file),
         "director_plan": str(plan_file),
         "director_plan_sha256": _sha256_file(plan_file),
-        "shot_plan": shot_duration_plan(spec),
+        "shot_plan": (list(shot_plan) if shot_plan is not None
+                      else shot_duration_plan(spec)),
         "source": source,
     }
     if source.get("kind") == PROVIDER_SOURCE_KIND:
@@ -2414,6 +2482,14 @@ def run_pipeline(run_dir: Path, *, story_spec_path: Path | None = None,
             content_source["reasons"] = [
                 "the staged story records no content provenance for this run"]
     plan = json.loads(plan_file.read_text(encoding="utf-8"))
+    shot_plan_evidence = (staged or {}).get("shot_plan")
+    if shot_plan_evidence is None:
+        # A run dir staged by an earlier invocation has no in-memory shot plan; when the
+        # pack supplied the style, the staged director plan carries its cut_ms range.
+        explicit_story_style = isinstance(spec.get("style"), dict) and bool(spec["style"])
+        staged_style = (plan.get("style") if not explicit_story_style
+                        and content_source.get("source") == "plugin" else None)
+        shot_plan_evidence = shot_duration_plan(spec, content_style=staged_style)
     voice = _effective_voice(spec, series_check, voice_device, voice_timesteps)
 
     bootstrap_marker = scope.path("plugins-bootstrap.json")
@@ -2485,7 +2561,8 @@ def run_pipeline(run_dir: Path, *, story_spec_path: Path | None = None,
         "schema": RECEIPT_SCHEMA,
         "generated_at": _now(),
         "run_dir": str(scope.root),
-        "creative_source": creative_source_evidence(spec, spec_file, plan_file),
+        "creative_source": creative_source_evidence(spec, spec_file, plan_file,
+                                                       shot_plan=shot_plan_evidence),
         # L0/L1 content pack provenance (ls5-content-source/1): story_spec | plugin | none.
         # A plugin source carries the plugin id/version, asset path, file sha256, canonical
         # content digest and installed manifest digest; no raw document is copied here.
