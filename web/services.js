@@ -13,8 +13,10 @@ let isLoading = false;
 const clearKeys = () => {
   GEMINI_CONFIRM.checked = false;
   for (const row of ROWS) {
-    row.querySelector('[data-service-key]').value = '';
-    row.querySelector('[data-service-clear]').checked = false;
+    const keyInput = row.querySelector('[data-service-key]');
+    const clearInput = row.querySelector('[data-service-clear]');
+    if (keyInput) keyInput.value = '';
+    if (clearInput) clearInput.checked = false;
   }
 };
 
@@ -91,8 +93,10 @@ FORM.addEventListener('submit', async (event) => {
     if (row.hidden) continue;
     const id = row.dataset.provider;
     const cost = row.querySelector('[data-service-cost]').valueAsNumber;
-    const key = row.querySelector('[data-service-key]').value.trim();
-    const clearKey = row.querySelector('[data-service-clear]').checked;
+    const keyInput = row.querySelector('[data-service-key]');
+    const clearInput = row.querySelector('[data-service-clear]');
+    const key = keyInput ? keyInput.value.trim() : '';
+    const clearKey = clearInput ? clearInput.checked : false;
     if (key && clearKey) {
       FEEDBACK.textContent = '請擇一輸入新 Key 或移除已存 Key。';
       return;

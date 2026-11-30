@@ -193,6 +193,7 @@
                   <option value="local-llama-cpp">本機模型（Bonsai／Qwen 備援）</option>
                   <option value="gemini" selected>Gemini</option>
                   <option value="openai">OpenAI</option>
+                  <option value="deepseek">DeepSeek（安全憑證）</option>
                 </select>
                 <button id="assist-write" class="secondary" type="button">預覽文字與費用</button>
                 <label for="assist-operation">原操作 ID</label>
@@ -608,6 +609,14 @@
             <p class="hint service-cost-note" data-service-cost-note hidden></p>
             <label>OpenAI API Key<input data-service-key type="password" maxlength="512" autocomplete="new-password" spellcheck="false"></label>
             <label class="check-line"><input data-service-clear type="checkbox">移除已存 Key</label>
+            <p class="hint" data-service-status></p>
+          </section>
+          <section class="service-card" data-provider="deepseek">
+            <h3>DeepSeek</h3>
+            <p class="hint">API Key 由安全憑證視窗寫入 Windows Credential Manager；此表單不保存也不顯示。</p>
+            <label class="check-line"><input data-service-enabled type="checkbox">啟用 DeepSeek 導演創作</label>
+            <label>每次上限（USD）<input data-service-cost type="number" min="0" max="100000" step="0.01" required></label>
+            <p class="hint service-cost-note" data-service-cost-note hidden></p>
             <p class="hint" data-service-status></p>
           </section>
           <section class="service-card" data-provider="gemini">

@@ -6,7 +6,7 @@ const TARGET = select('assist-target');
 const PROVIDER = select('assist-provider');
 const REVIEW = select('assist-review');
 const OPERATION = select('assist-operation');
-const PROVIDER_LABELS = { gemini: 'Gemini', openai: 'OpenAI', 'local-llama-cpp': '本機模型' };
+const PROVIDER_LABELS = { gemini: 'Gemini', openai: 'OpenAI', deepseek: 'DeepSeek', 'local-llama-cpp': '本機模型' };
 const STATUS = select('assist-status');
 const PREVIEW = select('assist-preview');
 const RESULT = select('assist-result');
@@ -20,6 +20,7 @@ const reasons = {
   GEMINI_DISABLED_OR_NO_KEY: '請在服務與費用啟用 Gemini 並確認已保存金鑰。',
   BILLING_REQUIRED: '供應商的 API 帳戶需啟用計費或補足餘額。',
   OPENAI_DISABLED_OR_NO_KEY: '請在服務與費用啟用 OpenAI 並確認已保存金鑰。',
+  DEEPSEEK_DISABLED_OR_NO_KEY: '請先在安全憑證視窗保存 DeepSeek API Key。',
   COST_LIMIT: '本次預估費用高於設定上限。',
   KEY_UNREADABLE: '無法讀取已保存的金鑰。',
   KEY_REJECTED: '供應商拒絕這個金鑰。',
