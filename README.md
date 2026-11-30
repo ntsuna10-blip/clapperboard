@@ -51,6 +51,8 @@
 
 ## 驗證狀態（截至 2026-11-30，誠實列出）
 
+- Source-only 更新（ced16b4，binary 仍為 2.1.7）：voice plugin 1.1.1 修正 sample rate 為模型輸出的 48 kHz；以 1.0.0/1.1.0 產生的舊 new-work masters 因 16 kHz label 對交付無效（11 個保留、未刪除）；新有效母帶 b03b6f51...（10.583s，PASS 9/9）。整合 MAXIMUM CORE INTELLIGENCE 工作單與 plugin/core reconciliation 報告。voice plugin 仍 source-only、未 bundle；ZIP 仍為 2.1.7-release-20261201n（3ef35a9b...）。
+
 - v2.1.7 candidate k 100 輪 dev-env Studio UI 驗收：100 PASS / 0 FAIL / 0 BLOCKED，0 個產品與 harness 缺陷（dev-env，不是乾淨 Windows；報告 development/ACCEPTANCE-100-v214.md）。
 - 兩個 bundled plugins（npr.illustration 1.2.0、blender.npr-scene 0.4.0）皆已驗證；update/rollback metadata R1–R4 已修。
 - 安裝器 crash-window hardening 已納入（detection／staging marker／fail-closed），但 **crash-safety 仍為 HOLD**：persistent journal、recover 流程、plugin transaction、fsync ordering 尚未完成；不得宣稱 crash-safe。

@@ -14,9 +14,9 @@ for the build receipt of the distributed package.
 | Release binary | 2.1.7-release-20261201n (114368135 B, SHA-256 3ef35a9b434dedd0d91d9d124d3d4acdeb2867709674d9dc5e5d95e7204917b4, 2101 members) |
 | Source tree construction | release-mode application payload of the 2.1.7 build line exported from the integrated tree at the commit above, plus the public tests, tools and documentation subset |
 | Application payload | 213 files: 209 selected source files plus the 4 bundled npr.illustration 1.2.0 plugin files; private production pipelines, story canon, media, model weights and internal records are excluded |
-| Public tree files (this evidence file excluded) | 423 |
-| Public tree bytes (this evidence file excluded) | 6709995 |
-| Application tree SHA-256 (all files except this evidence file) | fdce3bfcca6b4aacbe30ff90bb75db497e9e798522497d0e0cb59b15de2df38a |
+| Public tree files (this evidence file excluded) | 433 |
+| Public tree bytes (this evidence file excluded) | 6875579 |
+| Application tree SHA-256 (all files except this evidence file) | 2d7422688577a4d3b81a5499ee5deb84e78808cee68c49628198c2cd7fca0154 |
 
 ## 2. License material
 
@@ -33,7 +33,7 @@ for the build receipt of the distributed package.
 
 | Item | Value |
 |---|---|
-| Files scanned | 424 of 424 (every file is read; text files are content-scanned, the path/suffix/name whitelist covers the rest) |
+| Files scanned | 434 of 434 (every file is read; text files are content-scanned, the path/suffix/name whitelist covers the rest) |
 | Verdict | passed |
 | Hits | 0 |
 | Allowlisted | 39 (historical MIT notice, product revocation-policy constants, private-key detector literal, synthetic test fixtures, generic OS example paths and the published scanner rule definitions; each entry has a written reason) |
@@ -44,7 +44,7 @@ for the build receipt of the distributed package.
 
 | Check | Result |
 |---|---|
-| Markdown relative links | 127 checked, 0 broken, 0 insecure |
+| Markdown relative links | 132 checked, 0 broken, 0 insecure |
 | UI catalogs | 10 locales x 1475 keys, status complete, placeholder parity, private-identifier removal: all pass (tools/i18n/check.py) |
 | Catalog drift | tools/i18n/extract.py --check passes against the patched sources |
 | Development archive | tools/check_development_archive.py returns 0: 12 entries, 164 evidence references, 68 relative links; commit dates degrade to recorded-provenance warnings by design in an exported repository |
@@ -119,6 +119,13 @@ Privacy note: candidates e (private channel label), f (F09/F10), g (I05), h (loc
 - Restartable plugin recovery / v3 journal / update metadata fixes retained. Smoke 84/84; toolchain 66/66; about 2.1.7; both bundled plugins; receipts.
 - Optional deterministic music-bed mix (production/series_music.py); 37 s theme asset NOT shipped (local-only); music bed did not reduce dialogue.
 - HOLD: not crash-safe/power-loss-safe; plugin-temp kill fixed for tested boundaries but power-loss/directory ordering unproven; external writers; direct payload/old update.cmd bypass (Migrate documented); fresh Install.ps1 outside journal; synthetic/stub tests. Voice/ASR: local ASR cannot transcribe voice.voxcpm2 output (Microsoft TTS transcribable) — separate investigation; voice plugin not bundled.
+
+## 5l. Source-only docs refresh after 2.1.7 (ced16b4)
+
+- VoxCPM2 sample-rate fix (voice plugin 1.1.1 source-only): writes model output 48 kHz instead of a 16 kHz label.
+- Old new-work masters from voice 1.0.0/1.1.0 are invalid for delivery due the 16 kHz label; 11 old masters preserved, not deleted. New valid master b03b6f51...: 10.583 s, PASS 9/9.
+- MAXIMUM CORE INTELLIGENCE work order integrated; plugin-ecosystem and core-autonomy reconciliation reports plus voice/music final evidence added. Tests: tests/test_voice_rate_fix.py.
+- Binary unchanged: 2.1.7-release-20261201n (ZIP SHA-256 3ef35a9b...); the ZIP does not contain the voice plugin; no app payload/binary/schedule/release change.
 
 ## 6. Validation scope and verified state
 

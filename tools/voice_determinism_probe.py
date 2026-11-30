@@ -1,7 +1,8 @@
-"""Real VoxCPM2 determinism probe: same dialogue lines twice through the plugin adapter.
+"""Real VoxCPM2 determinism + sample-rate probe: same dialogue lines twice through the
+plugin adapter.
 
 This tool never calls voxcpm directly.  It installs the staged voice.voxcpm2 plugin
-(1.1.0) into a throwaway plugin registry under the output directory, derives the same
+(1.1.1) into a throwaway plugin registry under the output directory, derives the same
 per-line seeds the new-work runner sends (sha256(story spec sha256 + line index + text)
 mod 2**31), and dispatches each line through:
 
@@ -10,14 +11,14 @@ mod 2**31), and dispatches each line through:
 Every line runs in a fresh worker process (full model load), so two `run` invocations are
 two independent passes over the same story spec.  `compare` reports per line whether the
 WAV sha256 and the measured duration are identical and, when they are not, the remaining
-variance.  Nothing under <internal-root>\\data is written: the registry is copied from --source
+variance.  Nothing under D:\\LS5\\data is written: the registry is copied from --source
 into <out-dir>/plugins-<label>.
 
 Usage:
     python tools/voice_determinism_probe.py run --spec story_spec.json --label pass1 ^
-        --out <local-workspace>/voice-determinism\\pass1.json [--source DIR] [--lines 0,1,2]
+        --out D:\\LS5\\<local-workspace>\\voice-determinism\\pass1.json [--source DIR] [--lines 0,1,2]
     python tools/voice_determinism_probe.py run --spec story_spec.json --label pass2 ^
-        --out <local-workspace>/voice-determinism\\pass2.json
+        --out D:\\LS5\\<local-workspace>\\voice-determinism\\pass2.json
     python tools/voice_determinism_probe.py compare --first pass1.json --second pass2.json ^
         --out comparison.json
 
@@ -44,7 +45,7 @@ CAPABILITY = nw.VOICE_CAPABILITY
 PLUGIN = nw.VOICE_PLUGIN
 PROBE_SCHEMA = "ls5-voice-determinism-probe/1"
 COMPARISON_SCHEMA = "ls5-voice-determinism-comparison/1"
-DEFAULT_SOURCE = REPO_ROOT / "plugins-work" / "voice-voxcpm2-v1.1"
+DEFAULT_SOURCE = REPO_ROOT / "plugins-work" / "voice-voxcpm2-v1.1.1"
 
 
 def sha256_file(path: Path) -> str:
@@ -124,7 +125,9 @@ def run_probe(args: argparse.Namespace) -> int:
             "seed_applied": reply.get("seed") == seed,
             "wav": str(out_wav), "wav_sha256": reply.get("sha256") or sha256_file(out_wav),
             "wav_bytes": out_wav.stat().st_size,
-            "rate": reply.get("rate"), "samples": reply.get("samples"),
+            "rate": reply.get("rate"), "sample_rate": reply.get("sample_rate"),
+            "sample_rate_source": reply.get("sample_rate_source"),
+            "samples": reply.get("samples"),
             "raw_ms": measured.get("raw_ms"), "speech_ms": measured.get("speech_ms"),
             "peak": measured.get("peak"),
             "load_s": reply.get("load_s"), "generate_s": reply.get("generate_s"),
@@ -155,6 +158,8 @@ def run_probe(args: argparse.Namespace) -> int:
                "story_spec_sha256": story_spec_sha256,
                "lines": [{"index": line["index"], "seed": line["seed"],
                           "wav_sha256": line["wav_sha256"],
+                          "rate": line["rate"], "sample_rate_source":
+                              line["sample_rate_source"],
                           "samples": line["samples"], "raw_ms": line["raw_ms"],
                           "speech_ms": line["speech_ms"],
                           "generate_s": line["generate_s"],
@@ -189,6 +194,9 @@ def compare(args: argparse.Namespace) -> int:
             "bit_identical": left.get("wav_sha256") == right.get("wav_sha256"),
             "samples_first": left.get("samples"), "samples_second": right.get("samples"),
             "duration_identical": left.get("samples") == right.get("samples"),
+            "rate_first": left.get("rate"), "rate_second": right.get("rate"),
+            "rate_identical": left.get("rate") == right.get("rate"),
+            "sample_rate_source": left.get("sample_rate_source"),
             "raw_ms_first": left.get("raw_ms"), "raw_ms_second": right.get("raw_ms"),
             "speech_ms_first": left.get("speech_ms"), "speech_ms_second": right.get("speech_ms"),
             "raw_ms_delta": raw_delta, "speech_ms_delta": speech_delta,
@@ -197,6 +205,7 @@ def compare(args: argparse.Namespace) -> int:
     rows_list = list(rows.values())
     bit_identical = bool(rows_list) and all(row["bit_identical"] for row in rows_list)
     duration_identical = bool(rows_list) and all(row["duration_identical"] for row in rows_list)
+    rates_equal = bool(rows_list) and all(row["rate_identical"] for row in rows_list)
     raw_deltas = [abs(row["raw_ms_delta"]) for row in rows_list if row["raw_ms_delta"] is not None]
     speech_deltas = [abs(row["speech_ms_delta"]) for row in rows_list if row["speech_ms_delta"] is not None]
     report = {
@@ -211,6 +220,8 @@ def compare(args: argparse.Namespace) -> int:
             "lines": len(rows_list),
             "bit_identical": bit_identical,
             "duration_identical": duration_identical,
+            "rates_equal": rates_equal,
+            "rate": rows_list[0]["rate_first"] if rows_list else None,
             "max_abs_raw_ms_delta": max(raw_deltas) if raw_deltas else None,
             "max_abs_speech_ms_delta": max(speech_deltas) if speech_deltas else None,
             "residual": (None if bit_identical else

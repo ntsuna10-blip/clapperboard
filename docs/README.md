@@ -17,6 +17,11 @@
 - [voice 1.1.0 正式重現性驗收](../development/VOICE-FORMAL-ACCEPTANCE.md)
 - [installer migration 證據](../development/RESULT-migration.md)
 - [series music-bed 證據](../development/RESULT-music-bed.md)
+- [MAXIMUM CORE INTELLIGENCE 最高工作單](../development/MAXIMUM-CORE-INTELLIGENCE.md)
+- [plugin ecosystem reconciliation](../development/PLUGIN-ECOSYSTEM-RECONCILIATION.md)
+- [core autonomy reconciliation](../development/CORE-AUTONOMY-RECONCILIATION.md)
+- [voice/music final evidence](../development/VOICE-MUSIC-FINAL.md)
+- [final master evidence](../development/RESULT-final-master.md)
 - [v2.1.2→v2.1.3 UPDATE／ROLLBACK 驗收](../development/UPDATE-ROLLBACK-ACCEPTANCE.md)
 - [前端 API 契約盤點](FRONTEND-API-CONTRACT.md)：web UI 呼叫端與 Studio HTTP dispatch 的路由對照、狀態與已知落差。
 - [UI 語言目錄狀態](UI-LOCALES.md)：十語 UI 目錄的鍵數、驗證方式與翻譯治理邊界。

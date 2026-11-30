@@ -13,6 +13,17 @@
 
 IMPORTANT: earlier candidates must NOT be published (e/f/g/h, 2.1.2/i, 2.1.3/j, 2.1.4/k, 2.1.5/l, 2.1.6/m). Candidate n is the 2.1.7 patch release and the only publishable build.
 
+## Source-only docs update after the 2.1.7 release (ced16b4)
+
+The binary release is unchanged: the current asset remains 2.1.7-release-20261201n (ZIP bytes/sha above, SHA-256 3ef35a9b...). This public source tree was refreshed to host HEAD ced16b4 (docs-only commits on top of code a5a0d62); the ZIP does not contain the voice plugin.
+
+- VoxCPM2 sample-rate fix (voice plugin 1.1.1, source-only): the plugin now writes the model output sample rate (48 kHz) instead of a 16 kHz label.
+- Old new-work masters invalid for delivery: masters produced with voice plugin 1.0.0/1.1.0 carry the 16 kHz label and are invalid for delivery. 11 old masters are preserved, not deleted.
+- New valid master: b03b6f51... - 10.583 s, PASS 9/9.
+- MAXIMUM CORE INTELLIGENCE work order integrated: new highest work order development/MAXIMUM-CORE-INTELLIGENCE.md, with plugin-ecosystem and core-autonomy reconciliation reports added.
+- New evidence docs: development/VOICE-MUSIC-FINAL.md, development/PLUGIN-ECOSYSTEM-RECONCILIATION.md, development/CORE-AUTONOMY-RECONCILIATION.md, development/RESULT-final-master.md, tests/test_voice_rate_fix.py, plugins-work/voice-voxcpm2-v1.1.1/.
+- No app payload/binary/schedule/release change; voice plugin remains source-only and NOT bundled.
+
 ## What this patch release adds (v2.1.6 → v2.1.7)
 
 | Aspect | Change in 2.1.7 |

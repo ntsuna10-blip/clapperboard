@@ -1,0 +1,69 @@
+{
+  "schema": "ls5-plugin/1",
+  "id": "voice.voxcpm2",
+  "version": "1.1.1",
+  "name": "VoxCPM2 local TTS",
+  "author": "Clapperboard contributors (migrated from the existing voxcpm voice path)",
+  "license": "GPL-3.0-only",
+  "source": {
+    "kind": "local-folder",
+    "path": "plugins-work/voice-voxcpm2-v1.1.1"
+  },
+  "kind": "capability-adapter",
+  "entry": "adapter.py",
+  "protocol": "stdin-json/1",
+  "compat": {
+    "core_min": "2.0.0"
+  },
+  "settings": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "device": {
+          "type": "string",
+          "enum": [
+            "cuda",
+            "cpu"
+          ],
+          "default": "cuda"
+        },
+        "timesteps": {
+          "type": "integer",
+          "default": 10
+        },
+        "seed": {
+          "type": "integer"
+        },
+        "sample_rate": {
+          "type": "integer",
+          "minimum": 8000,
+          "maximum": 192000
+        }
+      }
+    }
+  },
+  "permissions": {
+    "fs": true,
+    "net": false,
+    "exec": true
+  },
+  "capabilities": [
+    "voice.voxcpm2_local"
+  ],
+  "resources": {
+    "timeout_s": 300
+  },
+  "requires": {
+    "vram_gib": 4
+  },
+  "failure_class": [
+    "timeout",
+    "nonzero_exit",
+    "protocol_error",
+    "oversized_response",
+    "spawn_error"
+  ],
+  "i18n": {
+    "purpose": "本機 VoxCPM2 語音合成：文字轉單聲道 WAV，取樣率沿用模型實際輸出率（VoxCPM2 為 48 kHz）。1.1.1 修正 1.1.0 將 48 kHz 波形標成 16 kHz 導致語速慢 3 倍、難以辨識的問題：rate 依序取 model.tts_model.sample_rate、model.sample_rate，最後才用 VoxCPM2 預設 48000，絕不回落 16000；不重取樣波形。seed 行為與 1.1.0 相同（請求 seed、可選 settings.seed 或 sha256(文字+line_id) 派生），seed／sample_rate 皆為選填設定；殘餘差異以實測為準。"
+  }
+}

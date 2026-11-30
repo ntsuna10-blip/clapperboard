@@ -2,6 +2,16 @@
 
 本檔記錄公開發行與公開原始碼的變更。發行包的建置證據另見 RELEASE-EVIDENCE.md 與 GitHub Release notes。
 
+## 2.1.7 後續 source/docs 更新 — 2026-11-30（來源 commit ced16b4）
+
+發行二進位不變（仍為 2.1.7-release-20261201n，ZIP SHA-256 3ef35a9b...）；ZIP 不含 voice plugin。本節記錄 docs-only 更新：
+
+- voice plugin 1.1.1（source-only）sample-rate 修正：寫入模型輸出 48 kHz，而非 16 kHz label。
+- 以 voice 1.0.0/1.1.0 產生的舊 new-work masters 因 16 kHz label 對交付無效；11 個舊母帶保留、未刪除。
+- 新的有效母帶 b03b6f51...：10.583 s，PASS 9/9。
+- 整合新的最高工作單 development/MAXIMUM-CORE-INTELLIGENCE.md；新增 PLUGIN-ECOSYSTEM-RECONCILIATION.md、CORE-AUTONOMY-RECONCILIATION.md、VOICE-MUSIC-FINAL.md、RESULT-final-master.md 與 tests/test_voice_rate_fix.py。
+- 未改 app payload、binary、排程或 release；voice plugin 仍為 source-only、未 bundled。
+
 ## 2.1.7 — 2026-12-01（patch release；來源 commit 7cc7a36）
 
 Patch release on the 2.1.x line. Candidate n: 2.1.7-release-20261201n，ZIP SHA-256 3ef35a9b434dedd0d91d9d124d3d4acdeb2867709674d9dc5e5d95e7204917b4、114,368,135 bytes、2101 members、payload 219 files（210 selected 含 production/series_music.py + npr.illustration 1.2.0 + blender.npr-scene 0.4.0）。
