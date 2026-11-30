@@ -1,6 +1,6 @@
 {
   "schema": "clapperboard-plugin-index/1",
-  "generated_at": "2026-11-30T20:15:00+08:00",
+  "generated_at": "2026-11-30T22:32:00+08:00",
   "source": "https://github.com/ntsuna10-blip/clapperboard",
   "plugins": [
     {
@@ -84,13 +84,13 @@
       "files": [
         {
           "path": "adapter.py",
-          "sha256": "fe237060121dac9677951b807dcf6ac8e3d0c4755ae343076307183c3ae5588c",
-          "bytes": 6536
+          "sha256": "4a171657da94c528e771035efe0815f6f7c7b5ef0b669141bf47034569f75f6a",
+          "bytes": 6397
         },
         {
           "path": "manifest.json",
-          "sha256": "5f73ee56d746cc3defc1d2c47d4c066ec5fcd8c5abf1134a752bdf668ac13f21",
-          "bytes": 3364
+          "sha256": "f39f2d3d62ce53f49c9d54f070f89290b6118d63d1bc3225586e2bcbd2791350",
+          "bytes": 3246
         },
         {
           "path": "README.md",
@@ -99,10 +99,11 @@
         },
         {
           "path": "worker.py",
-          "sha256": "3a1c6c79a7f66565270adca3b397a2d17ae10881a7f5b5cc36f6a35dd821aa8c",
-          "bytes": 7871
+          "sha256": "fd996147263350a00506a2bafbcd14de45cc08bc47ba25df022c2e78e9d8b80f",
+          "bytes": 7693
         }
       ]
     }
-  ]
+  ],
+  "note": "hashes are committed Git blob bytes (LF); no working-tree CRLF normalization"
 }
