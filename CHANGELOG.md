@@ -2,6 +2,32 @@
 
 本檔記錄公開發行與公開原始碼的變更。發行包的建置證據另見 RELEASE-EVIDENCE.md 與 GitHub Release notes。
 
+## 2.1.7 — 2026-12-01（patch release；來源 commit 7cc7a36）
+
+Patch release on the 2.1.x line. Candidate n: 2.1.7-release-20261201n，ZIP SHA-256 3ef35a9b434dedd0d91d9d124d3d4acdeb2867709674d9dc5e5d95e7204917b4、114,368,135 bytes、2101 members、payload 219 files（210 selected 含 production/series_music.py + npr.illustration 1.2.0 + blender.npr-scene 0.4.0）。
+
+### Added
+
+- Migrate.cmd：一次性 control-plane migration，供 shipped 2.1.3/2.1.4/2.1.5 安裝使用；journaled、Studio gate、--resume / --rollback-migration、migration receipt。real smoke 2.1.3→2.1.7 rc0、rollback-migration 還原、data intact。
+- production/series_music.py：optional deterministic music-bed mix（series theme）；37 秒 theme asset **NOT shipped**（local-only），mix 為 opt-in。
+- restartable plugin recovery、v3 journal/recover、update metadata 修正保留。
+
+### HOLD（不得宣稱 crash-safe / power-loss-safe）
+
+- plugin temp kill 已在 tested boundaries 修正，但 Windows power-loss/directory ordering 未證。
+- External writers 未處理；direct payload edits 與舊 update.cmd 可繞過新 control plane（Migrate.cmd 為 documented 路徑）。
+- Fresh Install.ps1 在 lifecycle journal 外。
+- Recovery/migration 由 synthetic tests + stub runtime 覆蓋，不是完整真實機器 crash 測試。
+
+### Voice/ASR note
+
+- Local ASR 無法轉錄 voice.voxcpm2 輸出，但可轉錄 approved Microsoft TTS；另案調查，未宣稱解決。voice 1.1.0 source-only、**未 bundle**；music bed 未降低 dialogue。
+
+### Verification
+
+- install/update/rollback + real migration smoke 84/84；toolchain 66/66；About 2.1.7；both bundled plugins；receipts。
+- candidate e/f/g/h、2.1.2(i)、2.1.3(j)、2.1.4(k)、2.1.5(l)、2.1.6(m) 均不得發布；僅 candidate n 可發布。
+
 ## 2.1.6 — 2026-12-01（patch release；來源 commit f4fa241（binary）／c99518b（docs））
 
 Patch release on the 2.1.x line. Candidate m: 2.1.6-release-20261201m，ZIP SHA-256 db33f49cc89cb5a9b83ebb60136e560ff5550bb1512ff5af6a3212290144592e、114,353,992 bytes、2099 members、payload 218 files（209 selected + npr.illustration 1.2.0 + blender.npr-scene 0.4.0）。

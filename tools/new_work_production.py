@@ -15,7 +15,12 @@ production.auto_producer.run_job, the single formal stage machine, with:
                 bound by production.creative_binding into params.creative
     CLIPS       production.auto_producer._plugin_capable("CLIPS", ...) served by
                 blender.npr-scene through the plugin registry
-    ASSEMBLE    production.auto_producer._default_assemble (ffmpeg core only)
+    ASSEMBLE    production.auto_producer._default_assemble (ffmpeg core only), or
+                production.auto_producer.assemble_music_bed + production.series_music
+                when a local music bed is supplied (--music-bed/--music-from-series):
+                one deterministic FFmpeg filter_complex with voice-keyed sidechain
+                ducking and the existing delivery loudnorm; with no music option the
+                dialogue-only assemble path and its bytes are unchanged
     QC          production.auto_producer._default_qc (ls5-delivery-verdict/1)
 
 The core engine fallback of KEYFRAMES/CLIPS is disabled on purpose: a stage that cannot
@@ -45,6 +50,9 @@ Usage:
     python tools/new_work_production.py story --run-dir R --generate-provider gemini ^
         --premise "雨夜收攤" [--provider-db <data-dir>/receipts.sqlite3]
     python tools/new_work_production.py run --run-dir R [--plugins-from <data-dir>/plugins]
+    python tools/new_work_production.py run --run-dir R --music-bed ASSET.wav ^
+        --music-gain-db -16 [--series S ...]
+    python tools/new_work_production.py run --run-dir R --series S --music-from-series
 
 Series continuity (tools/series_state.py; deterministic, no model call):
     python tools/new_work_production.py story --run-dir R --spec story.json --series S ^
@@ -94,6 +102,7 @@ from production import (  # noqa: E402  (path bootstrap above)
     plugin_dispatch,
     plugin_registry,
     review_video_qc,
+    series_music,
 )
 from tools import series_state  # noqa: E402  (path bootstrap above)
 
@@ -672,6 +681,112 @@ def record_series_work(check: dict[str, Any], spec: dict[str, Any], scope: RunSc
         return {"error": f"{type(exc).__name__}: {exc}"}
 
 
+# ---------------------------------------------------------------------------
+# Optional series music bed (locally generated asset; production.series_music)
+# ---------------------------------------------------------------------------
+
+def _music_error(exc: series_music.MusicBedError) -> NewWorkError:
+    return NewWorkError(exc.code, str(exc))
+
+
+def resolve_music_bed(*, bed_path: Path | None, gain_db: float | None,
+                      from_series: bool, series: str | None,
+                      state_root: Path | None) -> dict[str, Any] | None:
+    """Resolve --music-bed / --music-from-series into one verified music spec.
+
+    The bed is verified before any job exists (readable audio, sidecar manifest sha256
+    matches the file when present); a bed recorded in the series state is re-verified
+    against the sha256 the accepted work was recorded with.  Absent options return None,
+    which keeps the dialogue-only ASSEMBLE path untouched.
+    """
+    if bed_path is None and not from_series:
+        if gain_db is not None:
+            raise NewWorkError(
+                "MUSIC_OPTION_INVALID",
+                "--music-gain-db needs --music-bed or --music-from-series")
+        return None
+    if bed_path is not None and from_series:
+        raise NewWorkError("MUSIC_OPTION_INVALID",
+                           "--music-bed and --music-from-series are mutually exclusive")
+    source, source_work_id = "cli", None
+    if from_series:
+        if not series:
+            raise NewWorkError("SERIES_REQUIRED", "--music-from-series needs --series")
+        state = series_state.SeriesState(state_root, series)
+        prior = state.last_work()
+        block = (prior or {}).get("music")
+        asset = block.get("asset") if isinstance(block, dict) else None
+        if not isinstance(asset, dict) or not asset.get("path") or not asset.get("sha256"):
+            raise NewWorkError(
+                "MUSIC_REUSE_UNAVAILABLE",
+                f"series {series!r} has no accepted work with a recorded music bed"
+                + (f" (last work: {prior.get('work_id')!r})" if prior else ""))
+        bed_path = Path(str(asset["path"]))
+        recorded_sha = str(asset["sha256"])
+        if not bed_path.is_file():
+            raise NewWorkError(
+                "MUSIC_REUSE_UNAVAILABLE",
+                f"recorded series music asset is missing: {bed_path}")
+        actual = _sha256_file(bed_path)
+        if actual != recorded_sha:
+            raise NewWorkError(
+                "MUSIC_REUSE_SHA256_MISMATCH",
+                f"recorded series music asset {bed_path} is {actual}, accepted work "
+                f"{prior.get('work_id')!r} recorded {recorded_sha}; refusing to reuse it")
+        gain_db = gain_db if gain_db is not None else block.get("gain_db")
+        source_work_id = prior.get("work_id")
+        source = "series"
+    try:
+        resolved_gain = (series_music.DEFAULT_MUSIC_GAIN_DB if gain_db is None
+                         else series_music.validate_gain_db(gain_db))
+        asset = series_music.load_asset(Path(str(bed_path)))
+    except series_music.MusicBedError as exc:
+        raise _music_error(exc) from exc
+    return {"schema": series_music.SCHEMA, "source": source,
+            "source_work_id": source_work_id, "gain_db": resolved_gain,
+            "asset": asset}
+
+
+def stage_music_bed(workspace: Path, music: dict[str, Any]) -> dict[str, Any]:
+    """Copy the verified bed into the job workspace and record what was staged."""
+    try:
+        staged = series_music.stage_bed(workspace, music["asset"])
+    except series_music.MusicBedError as exc:
+        raise _music_error(exc) from exc
+    music["staged_bed"] = staged
+    music["staged_bed_path"] = staged["path"]
+    return staged
+
+
+def music_assemble_executor(recorder: StageRecorder, music: dict[str, Any]):
+    """ASSEMBLE through the deterministic music-bed mix; QC/verdict stay formal core."""
+
+    def run(job: dict[str, Any], data_dir: Path) -> dict[str, Any]:
+        started = time.monotonic()
+        try:
+            result = auto_producer.assemble_music_bed(job, data_dir, {
+                "staged_bed_path": music["staged_bed_path"],
+                "gain_db": music["gain_db"]})
+        except series_music.MusicBedError as exc:
+            raise auto_producer.AutoStageError(
+                "ASSET_QA_FAILED", f"ASSEMBLE music mix failed: {exc}") from exc
+        mix = result.get("music_mix") or {}
+        recorder.record("ASSEMBLE", {
+            "executor": "production.auto_producer.assemble_music_bed "
+                        "(ffmpeg filter_complex, voice-keyed sidechain ducking)",
+            "music_asset_sha256": music["asset"]["sha256"],
+            "music_gain_db": music["gain_db"],
+            "music_license": music["asset"]["license"],
+            "dialogue_lines": mix.get("dialogue_lines"),
+            "premix_sha256": (mix.get("premix") or {}).get("sha256"),
+            "graph_sha256": series_music.graph_sha256(mix.get("graph") or {}),
+            "elapsed_s": round(time.monotonic() - started, 3),
+        })
+        return result
+
+    return run
+
+
 def _effective_voice(spec: dict[str, Any], check: dict[str, Any] | None,
                      voice_device: str | None,
                      voice_timesteps: int | None) -> dict[str, Any]:
@@ -1179,9 +1294,15 @@ def _formal_core_evidence(workspace: Path, job: dict[str, Any]) -> list[dict[str
     if not receipt_path.is_file():
         return []
     verdict = (job.get("artifacts") or {}).get("delivery_verdict") or {}
+    music_mix = (job.get("artifacts") or {}).get("music_mix")
+    assemble_executor = (
+        "production.auto_producer.assemble_music_bed + production.series_music "
+        "(ffmpeg filter_complex, voice-keyed sidechain ducking)"
+        if music_mix else
+        "production.auto_producer._default_assemble (ffmpeg core)")
     return [
         {"stage": "ASSEMBLE",
-         "executor": "production.auto_producer._default_assemble (ffmpeg core)",
+         "executor": assemble_executor,
          "delivery_receipt": str(receipt_path),
          "delivery_receipt_sha256": _sha256_file(receipt_path)},
         {"stage": "QC",
@@ -1502,8 +1623,15 @@ def _anti_slop_items(measure: dict[str, Any], master: dict[str, Any],
          "lead_gap_ms": measure.get("cue_lead_ms"), "tail_margin_ms": TTS_LEAD_GAP_MS,
          "dialogue_windows": measure.get("dialogue_windows")})
     add(103, "not_applicable", "本管道沒有對嘴/lip-sync stage，未做口型同步，故無口型錯誤可測")
-    add(104, "not_applicable",
-        "本管道不產生音樂軌（沒有 BGM/music stage）；母帶音訊只有對白＋loudnorm")
+    if measure.get("music"):
+        add(104, "measured_support",
+            "母帶含本機生成的系列音樂床（非罐頭曲庫）：已記錄 asset sha256/授權/生成模型、"
+            "音樂增益與 voice-keyed sidechain ducking；音樂是否「罐頭」仍須人類試聽判斷",
+            {"music": measure.get("music")})
+    else:
+        add(104, "not_applicable",
+            "本 take 未提供音樂床（沒有 --music-bed/--music-from-series）；"
+            "母帶音訊只有對白＋loudnorm")
     add(105, "judgment_required",
         "本管道沒有音效/環境音 stage；音效脫節只能判斷為「未提供」而非通過，需先具備音效能力",
         {"audio": (master.get("ffprobe") or {}).get("audio")})
@@ -1550,7 +1678,8 @@ def _anti_slop_items(measure: dict[str, Any], master: dict[str, Any],
 
 
 def _quality_audit(run_dir: Path, job: dict[str, Any], master: dict[str, Any],
-                   stages: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                   stages: list[dict[str, Any]] | None = None,
+                   music: dict[str, Any] | None = None) -> dict[str, Any]:
     """Objective new-work master measurements + anti-slop 81-110 + creative A/B."""
     workspace = Path(job["workspace_dir"])
     timeline = json.loads((workspace / "inputs" / "timeline.json").read_text(encoding="utf-8"))
@@ -1700,6 +1829,7 @@ def _quality_audit(run_dir: Path, job: dict[str, Any], master: dict[str, Any],
         "dialogue_windows": dialogue_windows,
         "clips_camera": clips_camera,
         "clips_creative_reply": clips_reply,
+        "music": music,
         "creative_ab_verdicts": {stage: row.get("verdict")
                                  for stage, row in creative_ab.items()},
         "creative_ab_rgb_delta": {stage: row.get("rgb_max_delta")
@@ -1842,14 +1972,22 @@ def run_pipeline(run_dir: Path, *, story_spec_path: Path | None = None,
                  series: str | None = None, state_root: Path | None = None,
                  reuse_from: str | None = None, allow_similar: bool = False,
                  similarity_threshold: float | None = None,
-                 intentional_new_characters: Sequence[str] = ()) -> dict[str, Any]:
+                 intentional_new_characters: Sequence[str] = (),
+                 music_bed: Path | None = None, music_gain_db: float | None = None,
+                 music_from_series: bool = False) -> dict[str, Any]:
     """Run one new-work job through the formal stage machine inside run_dir.
 
     run_dir is both the formal data dir and the acceptance output dir; every write is
     confined there. Returns the acceptance receipt dict (also written to receipt.json).
     With series, the pre-generation gate runs before any job exists, the staged story is
     the reuse-merged spec, and an accepted delivery is recorded in the series state.
+    With music_bed or music_from_series the ASSEMBLE stage runs the deterministic
+    music-bed mix (production.series_music); without either option the dialogue-only
+    assemble path and its bytes are unchanged.
     """
+    music = resolve_music_bed(bed_path=music_bed, gain_db=music_gain_db,
+                              from_series=music_from_series, series=series,
+                              state_root=state_root)
     scope = RunScope(run_dir)
     scope.ensure_dir("inputs")
     scope.ensure_dir("evidence")
@@ -1901,12 +2039,28 @@ def run_pipeline(run_dir: Path, *, story_spec_path: Path | None = None,
     shutil.copy2(spec_file, workspace / "inputs" / "story_spec.json")
     shutil.copy2(plan_file, workspace / "inputs" / "director_plan.json")
 
+    music_block: dict[str, Any] | None = None
+    if music is not None:
+        stage_music_bed(workspace, music)
+        scope.write_json("evidence/music-bed.json", {
+            "schema": series_music.SCHEMA,
+            "source": music["source"],
+            "source_work_id": music["source_work_id"],
+            "gain_db": music["gain_db"],
+            "asset": {key: music["asset"][key] for key in
+                      ("source_path", "sha256", "bytes", "audio", "manifest_path",
+                       "license", "model", "prompt")},
+            "staged": music["staged_bed"],
+        })
+
     executors = {
         "AUDIO_PREP": voice_audio_prep_executor(recorder, device=voice["device"],
                                                 timesteps=voice["timesteps"]),
         "KEYFRAMES": plugin_stage_executor("KEYFRAMES", recorder),
         "CLIPS": plugin_stage_executor("CLIPS", recorder),
     }
+    if music is not None:
+        executors["ASSEMBLE"] = music_assemble_executor(recorder, music)
     started = time.monotonic()
     job = auto_producer.run_job(
         run_dir, job_id, executors=executors,
@@ -1914,6 +2068,16 @@ def run_pipeline(run_dir: Path, *, story_spec_path: Path | None = None,
     )
     elapsed = round(time.monotonic() - started, 3)
     _checkpoint_job_db(run_dir)
+
+    if music is not None:
+        try:
+            music_block = series_music.mix_evidence(
+                asset=music["asset"], staged_bed=music["staged_bed"],
+                render=(job.get("artifacts") or {}).get("music_mix") or {},
+                gain_db=music["gain_db"], source=music["source"],
+                source_work_id=music["source_work_id"])
+        except series_music.MusicBedError as exc:
+            raise _music_error(exc) from exc
 
     receipt: dict[str, Any] = {
         "schema": RECEIPT_SCHEMA,
@@ -1942,10 +2106,15 @@ def run_pipeline(run_dir: Path, *, story_spec_path: Path | None = None,
             "series_state": (
                 "run dir + caller series state root; the formal data root is never written"
                 if series_check is not None else None),
+            "music_bed": (
+                "local generated asset (not published); asset sha256/license/model and "
+                "the mix settings are recorded in receipt.music"
+                if music is not None else None),
         },
         "git": _git_evidence(),
         "engines": engine_evidence(),
         "plugins": {"bootstrap": plugins, **plugin_info},
+        "music": music_block,
         "job": {
             "job_id": job["job_id"],
             "title": job["title"],
@@ -1959,11 +2128,14 @@ def run_pipeline(run_dir: Path, *, story_spec_path: Path | None = None,
             "elapsed_s": elapsed,
             "artifacts": {key: (job.get("artifacts") or {}).get(key)
                           for key in ("stage_plugin", "voice_tts", "clips", "keyframes",
-                                      "delivery_verdict")},
+                                      "delivery_verdict", "music_mix")},
         },
         "stages": {"schema": STAGES_SCHEMA, "stages": recorder.stages},
         "formal_core_stages": _formal_core_evidence(workspace, job),
     }
+    if music_block is None:
+        # Keep the dialogue-only receipt shape identical to the pre-music pipeline.
+        receipt.pop("music", None)
     if job["status"] == "COMPLETED":
         try:
             auto_producer.verify_completed_delivery(run_dir, job["job_id"])
@@ -1971,7 +2143,8 @@ def run_pipeline(run_dir: Path, *, story_spec_path: Path | None = None,
         except auto_producer.AutoStageError as exc:
             receipt["formal_completed_verification"] = f"FAIL: {exc}"
         receipt["master"] = _master_evidence(workspace, job)
-        receipt["quality"] = _quality_audit(run_dir, job, receipt["master"], recorder.stages)
+        receipt["quality"] = _quality_audit(run_dir, job, receipt["master"],
+                                             recorder.stages, music_block)
         delivery_receipt = workspace / "delivery" / "delivery-receipt.json"
         if delivery_receipt.is_file():
             receipt["delivery_receipt_sha256"] = _sha256_file(delivery_receipt)
@@ -2472,6 +2645,19 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--voice-device", default=None, choices=("cuda", "cpu"))
     run.add_argument("--voice-timesteps", type=int, default=None)
     run.add_argument("--title", default=None)
+    music_source = run.add_mutually_exclusive_group()
+    music_source.add_argument(
+        "--music-bed", type=Path, default=None, metavar="WAV",
+        help="locally generated music bed WAV mixed under the dialogue with voice-keyed "
+             "sidechain ducking; a sibling manifest.json records asset sha256/license/"
+             "model provenance")
+    music_source.add_argument(
+        "--music-from-series", action="store_true",
+        help="reuse the music bed recorded by the series' last accepted work (--series)")
+    run.add_argument(
+        "--music-gain-db", type=float, default=None,
+        help=f"music bed gain before ducking (default "
+             f"{series_music.DEFAULT_MUSIC_GAIN_DB:g} dB; range -60..0)")
     _add_series_arguments(run)
 
     args = parser.parse_args(argv)
@@ -2513,6 +2699,9 @@ def main(argv: list[str] | None = None) -> int:
             result = run_pipeline(args.run_dir, story_spec_path=args.story,
                                   job_id=args.job_id, voice_device=args.voice_device,
                                   voice_timesteps=args.voice_timesteps, title=args.title,
+                                  music_bed=args.music_bed,
+                                  music_gain_db=args.music_gain_db,
+                                  music_from_series=args.music_from_series,
                                   **{"series": args.series, **_series_cli_options(args)})
             receipt = result["receipt"]
             master = receipt.get("master") or {}

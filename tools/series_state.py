@@ -20,7 +20,7 @@ voice settings with their SHA-256, so --reuse-from <work id> can carry the look 
 voice into the next story instead of restating them.
 
 Write confinement.  The state root is caller supplied (default
-<series-state-dir>) and must never resolve under the formal data root
+<local-workspace>\series-state) and must never resolve under the formal data root
 <data-dir>.  Only record writes; check and show are read-only.
 
 Usage:
@@ -51,7 +51,7 @@ STATE_SCHEMA = "ls5-series-state/1"
 WORK_SCHEMA = "ls5-series-work/1"
 CHECK_SCHEMA = "ls5-series-check/1"
 REUSE_SCHEMA = "ls5-series-reuse/1"
-DEFAULT_STATE_ROOT = Path(r"<series-state-dir>")
+DEFAULT_STATE_ROOT = Path(r"<local-workspace>\series-state")
 FORMAL_DATA_ROOT = Path(r"<data-dir>")
 LOCAL_TIMEZONE = timezone(timedelta(hours=8))
 NGRAM_SIZE = 3
@@ -370,6 +370,37 @@ def _voice_from_receipt(receipt: dict[str, Any] | None) -> dict[str, Any]:
     return block
 
 
+def _music_from_receipt(receipt: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Music-bed provenance of an accepted run, reusable by later works."""
+    music = (receipt or {}).get("music")
+    if not isinstance(music, dict) or music.get("enabled") is not True:
+        return None
+    asset = music.get("asset") if isinstance(music.get("asset"), dict) else {}
+    audio = asset.get("audio") if isinstance(asset.get("audio"), dict) else {}
+    premix = music.get("premix") if isinstance(music.get("premix"), dict) else {}
+    return {
+        "schema": music.get("schema"),
+        "source": music.get("source"),
+        "source_work_id": music.get("source_work_id"),
+        "gain_db": music.get("gain_db"),
+        "asset": {
+            "path": asset.get("source_path"),
+            "sha256": asset.get("sha256"),
+            "bytes": asset.get("bytes"),
+            "duration_s": audio.get("duration_s"),
+            "sample_rate": audio.get("sample_rate"),
+            "channels": audio.get("channels"),
+        },
+        "license": music.get("license"),
+        "model": music.get("model") or {},
+        "ducking": music.get("ducking") or {},
+        "loudnorm": music.get("loudnorm"),
+        "music_highpass_hz": music.get("music_highpass_hz"),
+        "mix_sha256": premix.get("sha256"),
+        "premix_path": premix.get("path"),
+    }
+
+
 def build_work_record(series: Any, spec: dict[str, Any], *, run_dir: Path | str,
                       work_id: str | None = None, date: str | None = None,
                       story_sha256: str | None = None,
@@ -428,6 +459,7 @@ def build_work_record(series: Any, spec: dict[str, Any], *, run_dir: Path | str,
         "plugin_versions": dict(sorted(plugins.items())),
         "master_sha256": master.get("sha256"),
         "voice": _voice_from_receipt(receipt) or dict(VOICE_DEFAULT),
+        "music": _music_from_receipt(receipt),
         "admission": _admission_summary(admission),
         "recorded_at": now_iso(),
     }

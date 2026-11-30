@@ -82,14 +82,12 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
-import math
 import os
 import re
 from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
-import sys
 import threading
 import time
 from typing import Any, Callable
@@ -2397,17 +2395,9 @@ def _default_subtitles(job: dict[str, Any], data_dir: Path) -> dict[str, Any]:
     return {"reused_subtitles": existed, "count": len(subs)}
 
 
-def _default_assemble(job: dict[str, Any], data_dir: Path) -> dict[str, Any]:
+def _assemble_picture(ws: Path, tl: dict[str, Any], tmp: Path, num_shots: int) -> Path:
+    """Normalise and concatenate the verified clips into the programme picture."""
     from production import assemble_comfy
-    ws = Path(job["workspace_dir"])
-    tl = json.loads((ws / "inputs" / "timeline.json").read_text(encoding="utf-8"))
-    subs = json.loads((ws / "inputs" / "subtitles.json").read_text(encoding="utf-8"))
-    total_frames = int(tl["total_frames"])
-    total_dur = total_frames / 24.0
-    tmp = ws / "delivery" / "tmp"
-    tmp.mkdir(parents=True, exist_ok=True)
-
-    num_shots = _num_shots(ws, tl)
     norm_clips = []
     for n in range(1, num_shots + 1):
         frames = int(tl["shot_frames"][str(n)])
@@ -2427,15 +2417,22 @@ def _default_assemble(job: dict[str, Any], data_dir: Path) -> dict[str, Any]:
     concat_txt.write_text("".join(f"file '{p.name}'\n" for p in norm_clips), encoding="utf-8")
     joined = tmp / "joined.mp4"
     subprocess.run([str(FFMPEG_DEFAULT), "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", concat_txt.name, "-c", "copy", joined.name], cwd=tmp, check=True, timeout=120)
+    return joined
 
-    bgm = ws / "inputs" / "bgm.wav"
-    cues_meta = tl["cues"]
+
+def _shot_bounds_ms(tl: dict[str, Any], num_shots: int) -> dict[int, tuple[int, int]]:
+    """Cumulative (start, end) milliseconds of every shot in the final timeline."""
     shot_bounds: dict[int, tuple[int, int]] = {}
     cur_bound = 0
     for n in range(1, num_shots + 1):
         s_b = cur_bound
         cur_bound += round(int(tl["shot_frames"][str(n)]) * 1000 / 24.0)
         shot_bounds[n] = (s_b, cur_bound)
+    return shot_bounds
+
+
+def _require_cues_inside_shots(cues_meta: list[dict[str, Any]],
+                               shot_bounds: dict[int, tuple[int, int]]) -> None:
     for c in cues_meta:
         sh = int(c["shot"])
         lo, hi = shot_bounds[sh]
@@ -2444,6 +2441,21 @@ def _default_assemble(job: dict[str, Any], data_dir: Path) -> dict[str, Any]:
                 "ASSET_QA_FAILED",
                 f"Dialogue cue {c['index']} ({c['start_ms']}-{c['end_ms']}ms) crosses shot {sh} boundary ({lo}-{hi}ms)",
             )
+
+
+def _assemble_soundtrack(ws: Path, tl: dict[str, Any], tmp: Path, num_shots: int) -> Path:
+    """Dialogue-only soundtrack: the legacy command list, byte for byte.
+
+    With no music bed the pipeline keeps this path unchanged, including the optional
+    inputs/bgm.wav branch (looped, fixed -10 dB, no ducking).  The music-bed mix lives in
+    assemble_music_bed and production.series_music.
+    """
+    from production import assemble_comfy
+    bgm = ws / "inputs" / "bgm.wav"
+    cues_meta = tl["cues"]
+    total_frames = int(tl["total_frames"])
+    total_dur = total_frames / 24.0
+    _require_cues_inside_shots(cues_meta, _shot_bounds_ms(tl, num_shots))
     if bgm.is_file():
         inputs = ["-stream_loop", "-1", "-i", str(bgm)]
         filters = [f"[0:a]atrim=0:{total_dur:.6f},aresample=48000,aformat=channel_layouts=mono,volume=-10dB[bgm]"]
@@ -2470,7 +2482,15 @@ def _default_assemble(job: dict[str, Any], data_dir: Path) -> dict[str, Any]:
     )
     norm_wav = tmp / "soundtrack-loudnorm.wav"
     subprocess.run([str(FFMPEG_DEFAULT), "-v", "error", "-y", *inputs, "-filter_complex", ";".join(filters), "-map", "[aout]", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "1", str(norm_wav)], check=True, timeout=120)
+    return norm_wav
 
+
+def _assemble_master(job: dict[str, Any], ws: Path, tl: dict[str, Any],
+                     subs: list[dict[str, Any]], tmp: Path, joined: Path,
+                     norm_wav: Path) -> dict[str, Any]:
+    """Burn bilingual subtitles, encode the final master and materialise the fence."""
+    from production import assemble_comfy
+    cues_meta = tl["cues"]
     ass_cues = [{"start_ms": c["start_ms"], "end_ms": c["end_ms"], "zh": subs[i]["zh"], "en": subs[i]["en"]} for i, c in enumerate(cues_meta)]
     ass_path = ws / "delivery" / f"{job['job_id']}.ass"
     assemble_comfy.build_bilingual_ass(ass_cues, ass_path)
@@ -2498,6 +2518,52 @@ def _default_assemble(job: dict[str, Any], data_dir: Path) -> dict[str, Any]:
             "source": staged_final, "destination": final_mp4,
         }])
     return {"output_mp4": str(final_mp4)}
+
+
+def _default_assemble(job: dict[str, Any], data_dir: Path) -> dict[str, Any]:
+    ws = Path(job["workspace_dir"])
+    tl = json.loads((ws / "inputs" / "timeline.json").read_text(encoding="utf-8"))
+    subs = json.loads((ws / "inputs" / "subtitles.json").read_text(encoding="utf-8"))
+    tmp = ws / "delivery" / "tmp"
+    tmp.mkdir(parents=True, exist_ok=True)
+
+    num_shots = _num_shots(ws, tl)
+    joined = _assemble_picture(ws, tl, tmp, num_shots)
+    norm_wav = _assemble_soundtrack(ws, tl, tmp, num_shots)
+    return _assemble_master(job, ws, tl, subs, tmp, joined, norm_wav)
+
+
+def assemble_music_bed(job: dict[str, Any], data_dir: Path,
+                       music: dict[str, Any]) -> dict[str, Any]:
+    """ASSEMBLE with a music bed: same picture/master path, ducked music premix.
+
+    Opt-in only: without a music bed the stage machine still calls _default_assemble,
+    whose command list and bytes are unchanged.  This function reuses the same picture
+    normalisation and final master encode, replacing only the dialogue-only soundtrack
+    with production.series_music's deterministic music+voice filter graph (voice-keyed
+    sidechain ducking plus the existing delivery loudnorm).
+    """
+    from production import series_music
+    ws = Path(job["workspace_dir"])
+    tl = json.loads((ws / "inputs" / "timeline.json").read_text(encoding="utf-8"))
+    subs = json.loads((ws / "inputs" / "subtitles.json").read_text(encoding="utf-8"))
+    tmp = ws / "delivery" / "tmp"
+    tmp.mkdir(parents=True, exist_ok=True)
+    if (ws / "inputs" / "bgm.wav").is_file():
+        raise AutoStageError(
+            "ASSET_QA_FAILED",
+            "inputs/bgm.wav is the legacy fixed-level bed; remove it to use the music-bed mix")
+    num_shots = _num_shots(ws, tl)
+    joined = _assemble_picture(ws, tl, tmp, num_shots)
+    cues_meta = tl["cues"]
+    _require_cues_inside_shots(cues_meta, _shot_bounds_ms(tl, num_shots))
+    render = series_music.render_soundtrack(
+        workspace=ws, timeline=tl, cues=cues_meta,
+        bed_path=Path(music["staged_bed_path"]), music_gain_db=float(music["gain_db"]),
+        out_path=tmp / "soundtrack-music-loudnorm.wav")
+    result = _assemble_master(job, ws, tl, subs, tmp, joined,
+                              Path(render["premix"]["path"]))
+    return {**result, "music_mix": render}
 
 
 def _default_qc(job: dict[str, Any], data_dir: Path) -> dict[str, Any]:

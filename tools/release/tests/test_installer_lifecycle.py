@@ -243,8 +243,8 @@ def build_package(root: Path, stub: Path, build_id: str = BUILD_ID,
                   plugins: dict | None = None) -> dict:
     """A minimal but complete install-root package: real installer scripts, stub runtime."""
     root.mkdir(parents=True, exist_ok=True)
-    for name in ("Install.cmd", "Start.cmd", "Uninstall.cmd", "update.cmd"):
-        shutil.copyfile(INSTALLER / "cmd" / name, root / name)
+    for source in sorted((INSTALLER / "cmd").glob("*.cmd")):
+        shutil.copyfile(source, root / source.name)
     for name in ("Install.ps1", "Uninstall.ps1"):
         (root / "install").mkdir(parents=True, exist_ok=True)
         shutil.copyfile(INSTALLER / name, root / "install" / name)

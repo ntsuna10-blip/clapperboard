@@ -9,6 +9,9 @@ CPython. It owns the per-user lifecycle that the release package promises:
   verify     verify the installed program files against MANIFEST.sha256
   update     install a newer package build beside the current one and switch
   rollback   switch back to the previous build (data is never touched)
+  migrate    one-shot migration of an older shipped install onto this package's
+             control script and journaled updater (data is never touched)
+  recover    finish or restore an interrupted lifecycle transaction
   uninstall  remove program files; data is kept unless --purge is given
 
 The install layout is::
@@ -58,6 +61,12 @@ VERSION_NAME = "version.json"
 SNAPSHOT_DIR = "manifests"
 PENDING_TRANSACTION = "lifecycle-pending.json"
 JOURNAL = "lifecycle-journal.json"
+MIGRATION_SCHEMA = "clapperboard-migration/1"
+MIGRATION_BACKUP_SCHEMA = "clapperboard-migration-backup/1"
+MIGRATION_BACKUP = "migration-backup"
+MIGRATION_CONTROL = ("bin/clapperboard.py", "install/Install.ps1", "install/Uninstall.ps1",
+                     "Install.cmd", "Start.cmd", "Uninstall.cmd", "update.cmd")
+MIGRATION_OPTIONAL = ("Migrate.cmd",)
 
 
 def require_no_pending(root: Path) -> None:
@@ -241,6 +250,11 @@ def load_snapshot(root: Path, build_id: str) -> tuple:
     return manifest_path.read_bytes(), version_path.read_bytes()
 
 
+def migration_receipt_relative(action: str, build_id: str) -> str:
+    prefix = "rollback-migration-" if action == "migrate-rollback" else "migration-"
+    return "receipts/" + prefix + build_id + ".json"
+
+
 def tree_hashes(path: Path, *, plugin: bool = False) -> dict:
     result = {}
     if not path.exists():
@@ -332,10 +346,11 @@ def validate_journal(root: Path, journal: dict) -> tuple:
         raise ValueError("unsupported journal schema")
     current = safe_build(journal["current"])
     target = safe_build(journal["target"])
-    if journal.get("action") not in ("update", "rollback"):
+    if journal.get("action") not in ("update", "rollback", "migrate", "migrate-rollback"):
         raise ValueError("invalid action")
-    if journal.get("phase") not in {"prepared", "previous-app-moved", "payload-installed",
-                                    "plugins-planned", "plugins-installed", "snapshots-written", "version-written",
+    if journal.get("phase") not in {"prepared", "control-backed-up", "previous-app-moved",
+                                    "payload-installed", "plugins-planned", "plugins-installed",
+                                    "control-written", "snapshots-written", "version-written",
                                     "manifest-written", "receipt-written", "incoming-snapshot-written",
                                     "install-written", "committed", "cleanup"}:
         raise ValueError("invalid phase")
@@ -349,13 +364,26 @@ def validate_journal(root: Path, journal: dict) -> tuple:
             or any(c not in "0123456789abcdef" for c in relative.parts[1][4:])):
         raise ValueError("invalid staging path")
     staging = root / relative
-    allowed = {VERSION_NAME, MANIFEST_NAME, "install.json",
-               "receipts/" + journal["action"] + "-" + target + ".json"}
-    if journal["action"] == "update":
+    allowed = {VERSION_NAME, MANIFEST_NAME, "install.json"}
+    if journal["action"] in ("migrate", "migrate-rollback"):
+        allowed.add(migration_receipt_relative(journal["action"], target))
+        allowed.update(MIGRATION_CONTROL)
+        allowed.update(MIGRATION_OPTIONAL)
+    else:
+        allowed.add("receipts/" + journal["action"] + "-" + target + ".json")
+    if journal["action"] in ("update", "migrate"):
         for build in (current, target):
             allowed.update(p.relative_to(root).as_posix() for p in snapshot_paths(root, build))
     saved = journal["metadata"]
-    if not isinstance(saved, dict) or set(saved) != allowed:
+    if not isinstance(saved, dict):
+        raise ValueError("invalid metadata paths")
+    if journal["action"] in ("migrate", "migrate-rollback"):
+        # Migrate.cmd is optional in packages built before this entry point existed.
+        required = {VERSION_NAME, MANIFEST_NAME, "install.json",
+                    migration_receipt_relative(journal["action"], target)}
+        if not required <= set(saved) or not set(saved) <= allowed:
+            raise ValueError("invalid metadata paths")
+    elif set(saved) != allowed:
         raise ValueError("invalid metadata paths")
     for record in saved.values():
         if record is not None:
@@ -553,7 +581,7 @@ def recover(root: Path) -> bool:
                     if "plugin_ops" not in journal:
                         journal["plugin_ops"] = plugin_operations(journal["plugin_before"], journal["plugin_after"])
                         journal_write(root, journal, journal["phase"])
-                if journal["action"] == "update":
+                if journal["action"] in ("update", "migrate"):
                     current_hashes = tree_hashes(target) if target.exists() else None
                     backup_hashes = tree_hashes(backup) if backup.exists() else None
                     old = journal["target_before"] if journal["target_existed"] else None
@@ -572,6 +600,10 @@ def recover(root: Path) -> bool:
                     if old is not None and not target.exists():
                         target.parent.mkdir(parents=True, exist_ok=True)
                         backup.rename(target)
+                    if (journal["action"] == "migrate" and not journal["target_existed"]
+                            and not target.exists() and target.parent.is_dir()
+                            and not any(target.parent.iterdir())):
+                        target.parent.rmdir()
                 if journal["plugins"]:
                     restore_plugins(staging, data, journal)
                 for name, record in journal["metadata"].items():
@@ -1217,6 +1249,529 @@ def _rollback_install_locked(root: Path, state: dict, data: Path) -> int:
                      ensure_ascii=False, indent=2))
     print_bootstrap_report(report)
     return 0
+# ---------------------------------------------------------------------------
+# one-shot installer migration
+#
+# A shipped 2.1.3/2.1.4/2.1.5 install owns an older bin/clapperboard.py that only
+# copies the incoming app payload. Running that old update.cmd keeps the old
+# control script, so the journaled updater is never deployed. This entry point is
+# run from the new package instead: it verifies the old root and the incoming
+# package, then deploys the new control script, updater, metadata/manifest and
+# bundled plugins through the same lifecycle journal that update/rollback use.
+# Data, user plugins and projects are never touched.
+# ---------------------------------------------------------------------------
+def process_is_alive(pid: int) -> bool:
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        return True
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ctypes.get_last_error() == 5  # ERROR_ACCESS_DENIED: it exists
+    kernel.CloseHandle(handle)
+    return True
+
+
+def process_image_path(pid: int):
+    if os.name != "nt":
+        try:
+            return os.readlink("/proc/" + str(pid) + "/exe")
+        except OSError:
+            return None
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD,
+                                                  wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    handle = kernel.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return None
+    try:
+        buffer = ctypes.create_unicode_buffer(32768)
+        size = wintypes.DWORD(len(buffer))
+        if not kernel.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+            return None
+        return buffer.value
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def ensure_studio_stopped(root: Path, wait_seconds: float = 0.0) -> dict:
+    """Refuse to migrate while a Studio backend recorded for this root is running.
+
+    Only a process whose program path really is inside the install root is treated
+    as this root's backend; a stale or reused pid outside the root is left alone.
+    Nothing is killed: the operator stops the backend and reruns the migration.
+    """
+    report = {"recorded": False, "pid": None, "alive": False, "owned": False, "warning": None}
+    path = root / "logs" / "studio.json"
+    if not path.is_file():
+        return report
+    try:
+        record = read_json(path)
+        pid = int(record.get("pid") or 0)
+    except (OSError, ValueError, TypeError):
+        report["warning"] = "logs/studio.json could not be read; it was ignored"
+        return report
+    report["recorded"] = True
+    report["pid"] = pid
+    if pid <= 0 or not process_is_alive(pid):
+        return report
+    report["alive"] = True
+    image = process_image_path(pid)
+    if image is None:
+        raise SystemExit("the Studio backend recorded in logs/studio.json (pid " + str(pid) +
+                         ") is still running and its program path cannot be read; "
+                         "stop it and rerun the migration")
+    root_prefix = os.path.normcase(str(root.resolve()).rstrip("\\/") + os.sep)
+    image_path = os.path.normcase(os.path.abspath(image))
+    if not image_path.startswith(root_prefix):
+        report["warning"] = ("logs/studio.json names pid " + str(pid) + " (" + image +
+                             "), which is not part of " + str(root) + "; it was left untouched")
+        return report
+    report["owned"] = True
+    deadline = time.monotonic() + max(0.0, wait_seconds)
+    while time.monotonic() < deadline and process_is_alive(pid):
+        time.sleep(0.25)
+    if process_is_alive(pid):
+        origin = str(record.get("origin") or "")
+        label = "the Studio backend (pid " + str(pid) + (", " + origin if origin else "") + ")"
+        raise SystemExit(label + " is still running; stop it (close its Start.cmd window) "
+                         "and rerun the migration")
+    report["alive"] = False
+    return report
+
+
+def verify_migration_package(package: Path) -> dict:
+    """Verify the incoming package identity, MANIFEST and the files this hop deploys."""
+    package = package.resolve()
+    version_path = package / VERSION_NAME
+    if not version_path.is_file():
+        raise SystemExit("not a Clapperboard package: " + str(package))
+    version_bytes = version_path.read_bytes()
+    try:
+        incoming = json.loads(version_bytes.decode("utf-8-sig"))
+    except ValueError as error:
+        raise SystemExit("the incoming package version.json is unreadable: " + str(error))
+    build_id = safe_build(str(incoming.get("build_id") or ""))
+    if not build_id:
+        raise SystemExit("the incoming package version.json has no build_id")
+    product_version = str(incoming.get("product_version") or "").strip()
+    if not product_version:
+        raise SystemExit("the incoming package version.json has no product_version")
+    incoming_app = package / "versions" / build_id / "app"
+    if not (incoming_app / "studio.py").is_file():
+        raise SystemExit("the incoming package payload is missing: " + str(incoming_app))
+    manifest_path = package / MANIFEST_NAME
+    if not manifest_path.is_file():
+        raise SystemExit("the incoming package MANIFEST.sha256 is missing")
+    expected = read_manifest_file(manifest_path)
+    if expected.get(VERSION_NAME) != sha256_bytes(version_bytes):
+        raise SystemExit("the incoming package version.json does not match MANIFEST.sha256")
+    prefix = "versions/" + build_id + "/app/"
+    payload = {}
+    for path in sorted(incoming_app.rglob("*")):
+        if not path.is_file():
+            continue
+        relative = prefix + path.relative_to(incoming_app).as_posix()
+        digest = sha256_file(path)
+        if expected.get(relative) != digest:
+            raise SystemExit("the incoming package payload does not match MANIFEST.sha256: " + relative)
+        payload[relative] = digest
+    missing = sorted(key for key in expected if key.startswith(prefix) and key not in payload)
+    if missing:
+        raise SystemExit("the incoming package MANIFEST.sha256 lists missing payload: " + missing[0])
+    controls = {}
+    for relative in MIGRATION_CONTROL + MIGRATION_OPTIONAL:
+        path = package / relative
+        if not path.is_file():
+            if relative in MIGRATION_CONTROL:
+                raise SystemExit("the incoming package has no " + relative)
+            continue
+        digest = sha256_file(path)
+        if expected.get(relative) != digest:
+            raise SystemExit("the incoming package " + relative + " does not match MANIFEST.sha256")
+        controls[relative] = path.read_bytes()
+    return {"package": package, "version_bytes": version_bytes, "version": incoming,
+            "build_id": build_id, "product_version": product_version,
+            "manifest": expected, "payload": payload, "controls": controls}
+
+
+def migration_control_paths(root: Path, incoming: dict) -> list:
+    """Control files this hop snapshots; Migrate.cmd only when root or package has it."""
+    paths = list(MIGRATION_CONTROL)
+    if "Migrate.cmd" in incoming["controls"] or (root / "Migrate.cmd").exists():
+        paths.append("Migrate.cmd")
+    return paths
+
+
+def write_migration_backup(root: Path, backup_dir: Path, journal: dict,
+                           from_build: str, from_product: str, target_build: str) -> dict:
+    """Write the durable pre-migration control-set backup used by --rollback-migration."""
+    temporary = backup_dir.with_name(backup_dir.name + ".tmp")
+    if temporary.exists():
+        shutil.rmtree(temporary)
+    files = {}
+    absent = []
+    for relative, record in journal["metadata"].items():
+        if not (relative in (VERSION_NAME, MANIFEST_NAME, "install.json")
+                or relative in MIGRATION_CONTROL or relative in MIGRATION_OPTIONAL):
+            continue
+        if record is None:
+            absent.append(relative)
+            continue
+        payload = base64.b64decode(record["bytes"], validate=True)
+        destination = temporary / "control" / relative
+        write_bytes_atomic(destination, payload)
+        if sha256_file(destination) != record["sha256"]:
+            raise SystemExit("migration backup checksum mismatch: " + relative)
+        files[relative] = record["sha256"]
+    registry = {}
+    registry_path = Path(journal["data"]) / "plugins" / "state.json"
+    if registry_path.is_file():
+        payload = registry_path.read_bytes()
+        write_bytes_atomic(temporary / "plugin-registry" / "state.json", payload)
+        registry["state.json"] = sha256_bytes(payload)
+    backup = {"schema": MIGRATION_BACKUP_SCHEMA, "target": target_build,
+              "from": {"build_id": from_build, "product_version": from_product},
+              "files": files, "absent": absent,
+              "plugin_state": journal["plugin_before"], "plugin_registry": registry,
+              "at": utc_now()}
+    write_json(temporary / "backup.json", backup)
+    if backup_dir.exists():
+        shutil.rmtree(backup_dir)
+    temporary.rename(backup_dir)
+    return {"path": backup_dir.relative_to(root).as_posix(), "files": sorted(files),
+            "absent": sorted(absent), "plugin_files": len(journal["plugin_before"]),
+            "at": backup["at"]}
+
+
+def load_migration_backup(root: Path) -> tuple:
+    backup_dir = root / "staging" / MIGRATION_BACKUP
+    path = backup_dir / "backup.json"
+    if not path.is_file():
+        raise SystemExit("no migration backup found; --rollback-migration only restores a "
+                         "completed Migrate.cmd hop")
+    backup = read_json(path)
+    if backup.get("schema") != MIGRATION_BACKUP_SCHEMA:
+        raise SystemExit("unsupported migration backup schema: " + repr(backup.get("schema")))
+    allowed = {VERSION_NAME, MANIFEST_NAME, "install.json",
+               *MIGRATION_CONTROL, *MIGRATION_OPTIONAL}
+    files = backup.get("files")
+    absent = backup.get("absent") or []
+    if not isinstance(files, dict) or not files:
+        raise SystemExit("migration backup records no control files")
+    for relative in list(files) + list(absent):
+        if relative not in allowed:
+            raise SystemExit("migration backup names an unexpected file: " + repr(relative))
+    for relative, digest in files.items():
+        source = backup_dir / "control" / relative
+        if not source.is_file() or sha256_file(source) != digest:
+            raise SystemExit("migration backup is incomplete or corrupt at " + relative)
+    return backup, backup_dir
+
+
+def migrate_install(root: Path, studio: dict, package: Path) -> int:
+    state = load_install(root)
+    current_build = safe_build(str(state.get("current") or ""))
+    if not current_build:
+        raise SystemExit("install.json has no current build")
+    version_path = root / VERSION_NAME
+    manifest_path = root / MANIFEST_NAME
+    if not version_path.is_file() or not manifest_path.is_file():
+        raise SystemExit("the installed root has no version.json or MANIFEST.sha256; "
+                         "reinstall before migrating")
+    package_dir = package.resolve()
+    root_resolved = root.resolve()
+    if package_dir == root_resolved or root_resolved in package_dir.parents:
+        raise SystemExit("the incoming package must be a separate extracted package, "
+                         "not the install root or a directory inside it")
+    saved_state = read_json(root / "install.json")
+    installed_version = read_json(version_path)
+    installed_product = str(saved_state.get("product_version") or "")
+    if str(installed_version.get("build_id") or "") != current_build:
+        raise SystemExit("the installed version.json does not match install.json; "
+                         "run verify and preserve evidence")
+    if installed_product and str(installed_version.get("product_version") or "") != installed_product:
+        raise SystemExit("the installed version.json does not match install.json; "
+                         "run verify and preserve evidence")
+    incoming = verify_migration_package(package_dir)
+    if installed_product and _version_key(incoming["product_version"]) < _version_key(installed_product):
+        raise SystemExit("the incoming package " + incoming["product_version"] +
+                         " is older than the installed " + installed_product +
+                         "; migration only moves forward")
+    installed_runtime = (saved_state.get("runtime") or {}).get("manifest_sha256")
+    incoming_runtime = package_dir / "runtime" / "manifest.json"
+    if not incoming_runtime.is_file() or not installed_runtime:
+        raise SystemExit("the incoming package or the installed root has no bundled runtime manifest")
+    if sha256_file(incoming_runtime) != installed_runtime:
+        raise SystemExit("this migration changes the bundled runtime; run the new package's "
+                         "Install.cmd into a separate root or reinstall")
+    tree = verify_tree(root)
+    if not tree["ok"]:
+        raise SystemExit("the installed root does not match MANIFEST.sha256; run verify and "
+                         "preserve evidence: " + ", ".join((tree["missing"] + tree["changed"])[:5]))
+    normalize_legacy(root)
+    state = read_json(root / "install.json")
+    current_build = safe_build(str(state["current"]))
+    old_product = str(state.get("product_version") or "")
+    incoming_build = incoming["build_id"]
+    product_version = incoming["product_version"]
+    control_paths = migration_control_paths(root, incoming)
+    deployed = [relative for relative in control_paths if relative in incoming["controls"]]
+    if incoming_build == current_build and version_path.read_bytes() == incoming["version_bytes"]:
+        if all((root / relative).is_file() and sha256_file(root / relative) == sha256_bytes(incoming["controls"][relative])
+               for relative in deployed):
+            print(json.dumps({"action": "migrate", "status": "already-migrated",
+                              "build_id": current_build, "product_version": old_product,
+                              "root": str(root)}, ensure_ascii=False, indent=2))
+            return 0
+        raise SystemExit("the installed root already claims the incoming build but its control "
+                         "files differ; run verify/recover and preserve evidence")
+    data = Path(os.environ.get("LS5_DATA_DIR") or (root / "data")).resolve()
+    old_manifest_bytes = manifest_path.read_bytes()
+    old_manifest = parse_manifest_text(old_manifest_bytes.decode("utf-8"))
+    old_version_bytes = version_path.read_bytes()
+    prefix = "versions/" + incoming_build + "/app/"
+    backup_dir = root / "staging" / MIGRATION_BACKUP
+    staging = root / "staging" / ("txn-" + uuid.uuid4().hex)
+    target = app_dir(root, incoming_build)
+    backup_target = staging / "previous-app"
+    receipt_path = root / migration_receipt_relative("migrate", incoming_build)
+    metadata = [version_path, manifest_path, root / "install.json", receipt_path,
+                *snapshot_paths(root, current_build), *snapshot_paths(root, incoming_build)]
+    metadata += [root / relative for relative in control_paths]
+    lock_context = None
+    try:
+        staging.mkdir(parents=True)
+        staged_app = staging / "app"
+        copied, payload_entries, problems = copy_payload_entries(
+            package_dir / "versions" / incoming_build / "app", staged_app, incoming["manifest"], prefix)
+        if problems:
+            raise SystemExit("the incoming package payload does not match MANIFEST.sha256: "
+                             + ", ".join(problems[:5]))
+        for key, digest in payload_entries.items():
+            staged_file = staged_app / key[len(prefix):]
+            if not staged_file.is_file() or sha256_file(staged_file) != digest:
+                raise SystemExit("the staged package payload is corrupt: " + key)
+        staged_keys = {prefix + path.relative_to(staged_app).as_posix()
+                       for path in staged_app.rglob("*") if path.is_file()}
+        if staged_keys != set(payload_entries):
+            raise SystemExit("the staged package payload contains unexpected files")
+        staged_controls = {}
+        for relative in deployed:
+            payload = incoming["controls"][relative]
+            destination = staging / "control" / relative
+            write_bytes_atomic(destination, payload)
+            if sha256_file(destination) != sha256_bytes(payload):
+                raise SystemExit("the staged control file is corrupt: " + relative)
+            staged_controls[relative] = payload
+        plugins = bool(bundled_plugin_sources(staged_app))
+        pending_lock = plugin_lock(staged_app, data)
+        pending_lock.__enter__()
+        lock_context = pending_lock
+        journal = journal_begin(root, "migrate", current_build, incoming_build, staging,
+                                metadata, target,
+                                {key[len(prefix):]: value for key, value in payload_entries.items()},
+                                plugins)
+        backup = write_migration_backup(root, backup_dir, journal, current_build,
+                                        old_product, incoming_build)
+        journal_write(root, journal, "control-backed-up")
+        if target.exists():
+            if not target.is_dir():
+                raise SystemExit("target app is not a directory")
+            target.rename(backup_target)
+        journal_write(root, journal, "previous-app-moved")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        staged_app.rename(target)
+        journal_write(root, journal, "payload-installed")
+        plugin_report = transactional_bootstrap(root, incoming_build, data, staging, journal)
+        journal_write(root, journal, "plugins-installed")
+        merged = merged_manifest(old_manifest, prefix, payload_entries, incoming["version_bytes"])
+        for relative, payload in staged_controls.items():
+            merged[relative] = sha256_bytes(payload)
+        new_manifest_bytes = format_manifest(merged).encode("utf-8")
+        state["previous"] = current_build
+        state["current"] = incoming_build
+        state["product_version"] = product_version
+        state["build_id"] = incoming_build
+        state["versions"] = sorted(set(state.get("versions") or []) | {incoming_build})
+        state["updated_at"] = utc_now()
+        state["bundled_plugins"] = merge_bundled_plugins(state, plugin_report)
+        state["files_verified"] = len(merged)
+        state["manifest"] = {"path": MANIFEST_NAME,
+                             "sha256": sha256_bytes(new_manifest_bytes),
+                             "entries": len(merged)}
+        receipt = {
+            "schema": MIGRATION_SCHEMA,
+            "action": "migrate",
+            "root": str(root),
+            "package": {"path": str(package_dir),
+                        "manifest_sha256": sha256_file(package_dir / MANIFEST_NAME),
+                        "version_sha256": sha256_bytes(incoming["version_bytes"])},
+            "from": {"build_id": current_build, "product_version": old_product},
+            "to": {"build_id": incoming_build, "product_version": product_version},
+            "current": incoming_build,
+            "previous": current_build,
+            "product_version": product_version,
+            "files": copied,
+            "control_files": sorted(staged_controls),
+            "manifest": dict(state["manifest"]),
+            "bundled_plugins": list(state["bundled_plugins"]),
+            "plugins": plugin_report.get("plugins") or [],
+            "backup": backup,
+            "studio": studio,
+            "data_kept": True,
+            "data_dir": str(data),
+            "at": state["updated_at"],
+        }
+        save_snapshot(root, current_build, old_manifest_bytes, old_version_bytes)
+        journal_write(root, journal, "snapshots-written")
+        write_bytes_atomic(version_path, incoming["version_bytes"])
+        journal_write(root, journal, "version-written")
+        write_bytes_atomic(manifest_path, new_manifest_bytes)
+        journal_write(root, journal, "manifest-written")
+        write_json(receipt_path, receipt)
+        journal_write(root, journal, "receipt-written")
+        save_snapshot(root, incoming_build, new_manifest_bytes, incoming["version_bytes"])
+        journal_write(root, journal, "incoming-snapshot-written")
+        for relative, payload in staged_controls.items():
+            write_bytes_atomic(root / relative, payload)
+        journal_write(root, journal, "control-written")
+        write_json(root / "install.json", state)
+        journal_write(root, journal, "install-written")
+        if not installed_consistent(root):
+            raise SystemExit("migrated installation failed verification")
+        journal_write(root, journal, "committed")
+        recover(root)
+        print(json.dumps({"action": "migrate", "build_id": incoming_build,
+                          "product_version": product_version, "previous": current_build,
+                          "files": copied, "control_files": sorted(staged_controls),
+                          "backup": backup["path"], "studio": studio},
+                         ensure_ascii=False, indent=2))
+        print_bootstrap_report(plugin_report)
+        return 0
+    finally:
+        if lock_context is not None:
+            lock_context.__exit__(*sys.exc_info())
+        if not (root / "staging" / JOURNAL).exists():
+            shutil.rmtree(staging, ignore_errors=True)
+
+
+def rollback_migration(root: Path, studio: dict) -> int:
+    state = load_install(root)
+    backup, backup_dir = load_migration_backup(root)
+    target = safe_build(str(backup.get("target") or ""))
+    old_build = safe_build(str((backup.get("from") or {}).get("build_id") or ""))
+    current = str(state.get("current") or "")
+    if current != target:
+        raise SystemExit("the installed build " + (current or "?") +
+                         " is not the migrated build " + target + "; nothing to roll back")
+    if not installed_consistent(root):
+        raise SystemExit("the current installed state failed verification; "
+                         "preserve evidence before rolling back")
+    old_app = app_dir(root, old_build)
+    if not (old_app / "studio.py").is_file():
+        raise SystemExit("the original build payload is missing: " + str(old_app))
+    receipt_path = root / migration_receipt_relative("migrate-rollback", old_build)
+    metadata = [root / VERSION_NAME, root / MANIFEST_NAME, root / "install.json", receipt_path]
+    metadata += [root / relative for relative in
+                 list(backup["files"]) + list(backup.get("absent") or [])]
+    staging = root / "staging" / ("txn-" + uuid.uuid4().hex)
+    try:
+        journal = journal_begin(root, "migrate-rollback", target, old_build, staging,
+                                metadata, None, {}, False)
+        receipt = {"schema": MIGRATION_SCHEMA, "action": "migrate-rollback", "root": str(root),
+                   "from": {"build_id": target,
+                            "product_version": str(state.get("product_version") or "")},
+                   "to": {"build_id": old_build,
+                          "product_version": str((backup.get("from") or {}).get("product_version") or "")},
+                   "current": old_build, "previous": target,
+                   "control_files": sorted(backup["files"]),
+                   "backup": backup_dir.relative_to(root).as_posix(),
+                   "studio": studio, "data_kept": True, "at": utc_now()}
+        for relative, digest in backup["files"].items():
+            payload = (backup_dir / "control" / relative).read_bytes()
+            if sha256_bytes(payload) != digest:
+                raise SystemExit("migration backup changed while restoring: " + relative)
+            write_bytes_atomic(root / relative, payload)
+        for relative in backup.get("absent") or []:
+            (root / relative).unlink(missing_ok=True)
+        journal_write(root, journal, "control-written")
+        write_json(receipt_path, receipt)
+        journal_write(root, journal, "receipt-written")
+        if not installed_consistent(root):
+            raise SystemExit("restored installation failed verification")
+        journal_write(root, journal, "committed")
+        recover(root)
+        print(json.dumps({"action": "migrate-rollback", "from": target, "current": old_build,
+                          "product_version": receipt["to"]["product_version"]},
+                         ensure_ascii=False, indent=2))
+        return 0
+    finally:
+        if not (root / "staging" / JOURNAL).exists():
+            shutil.rmtree(staging, ignore_errors=True)
+
+
+def resume_migration(root: Path) -> int:
+    if (root / "staging" / JOURNAL).exists():
+        recovered = recover(root)
+    else:
+        require_no_pending(root)
+        recovered = False
+    if not installed_consistent(root):
+        raise SystemExit("installed state failed verification after resume")
+    state = read_json(root / "install.json")
+    print(json.dumps({"action": "resume", "recovered": recovered,
+                      "status": "previous-state-restored" if recovered else "nothing-to-resume",
+                      "build_id": state.get("build_id"), "current": state.get("current"),
+                      "product_version": state.get("product_version")},
+                     ensure_ascii=False, indent=2))
+    return 0
+
+
+def command_migrate(args) -> int:
+    if not args.root:
+        raise SystemExit("migration needs the installed root: "
+                         "Migrate.cmd <installed-root> [<package-dir>]")
+    root = Path(args.root).resolve()
+    if not root.is_dir():
+        raise SystemExit("the installed root does not exist: " + str(root))
+    if not (root / "install.json").is_file():
+        raise SystemExit("not installed at " + str(root) + ": install.json is missing "
+                         "(run Install.cmd first)")
+    with lifecycle_lock(root):
+        if args.resume:
+            return resume_migration(root)
+        if (root / "staging" / JOURNAL).exists():
+            raise SystemExit("an interrupted lifecycle transaction is pending in " + str(root) +
+                             "; run Migrate.cmd <installed-root> --resume or clapperboard.py recover")
+        studio = ensure_studio_stopped(root, args.wait_studio)
+        if args.rollback_migration:
+            return rollback_migration(root, studio)
+        package = args.package
+        if not package:
+            candidate = Path(__file__).resolve().parent.parent
+            if not (candidate / VERSION_NAME).is_file():
+                raise SystemExit("migration needs the incoming package directory: "
+                                 "Migrate.cmd <installed-root> <package-dir>")
+            package = str(candidate)
+        return migrate_install(root, studio, Path(package))
+
+
 
 
 def main(argv=None) -> int:
@@ -1235,6 +1790,17 @@ def main(argv=None) -> int:
     update.add_argument("package", nargs="?")
     update.add_argument("--rollback", action="store_true")
     update.set_defaults(handler=command_update)
+    migrate = sub.add_parser("migrate",
+                             help="one-shot control-script migration of an older shipped install")
+    migrate.add_argument("root", nargs="?", default=os.environ.get("LS5_INSTALL_ROOT"))
+    migrate.add_argument("package", nargs="?")
+    migrate.add_argument("--resume", action="store_true",
+                         help="finish or restore an interrupted migration")
+    migrate.add_argument("--rollback-migration", action="store_true",
+                         help="restore the pre-migration control set and version")
+    migrate.add_argument("--wait-studio", type=float, default=0.0,
+                         help="seconds to wait for a recorded Studio backend to exit")
+    migrate.set_defaults(handler=command_migrate)
     bootstrap = sub.add_parser("bootstrap-plugins",
                                help="install the payload bundled optional plugins")
     bootstrap.set_defaults(handler=command_bootstrap_plugins)
@@ -1246,6 +1812,10 @@ def main(argv=None) -> int:
     recovery.set_defaults(handler=command_recover)
     args = parser.parse_args(argv)
     sys.dont_write_bytecode = True
+    if args.command == "migrate":
+        # The installed root is an explicit argument (or LS5_INSTALL_ROOT): the
+        # control script runs from the new package, not from a package-root install.
+        return args.handler(args)
     root = find_root()
     with lifecycle_lock(root):
         if args.command != "recover" and (root / "staging" / JOURNAL).exists():
