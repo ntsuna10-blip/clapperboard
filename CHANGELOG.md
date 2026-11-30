@@ -1,5 +1,24 @@
 # Changelog / 變更紀錄
 
+## 2.2.2 — 2026-12-01（Bonsai 27B formal local production；來源 commit 860cb21）
+
+Patch release. Build 2.2.2-release-20261201s; ZIP SHA-256 111635fdc84837b6911a7ecc004a36c2fbf8ecedcd39174431bc7c600a209fcd.
+
+### Added / Fixed
+
+- Bonsai 2.5 27B PTQ1_0 MTP is the primary local creative model. When GPU admission cannot satisfy its 8500 MiB requirement, the provider uses a same-model CPU inference profile instead of silently switching to a different model; Qwen3.5-4B remains the compatible fallback if Bonsai cannot run.
+- CPU profile uses the same verified Bonsai GGUF/runtime/security scan, loopback-only server and on-demand unload; no model weights or runtime are bundled.
+- Voice/shot timeline adaptation remains active; the verified take extended planned 69/56/39 frames to 90/90/90 frames from the measured dialogue window.
+
+### Verification
+
+- Formal scheduled entry: tools/scheduled_production.py --new-work-provider local-llama-cpp --shots 3.
+- Model operation 6fe62f85-8273-46ff-9eed-2a05b1dac1f3; model bonsai-2.5-27b-ptq1_0-mtp-cpu; usage 441/441; response chatcmpl-8GPmL8MnpK4VmnzXzpGyQB7w44FhOSHq.
+- Job nw-20261130-084439-6b02b3 COMPLETED; master b59c65cd6ce6d0c6c26d6cacc58340f5c5f33b0330eefba38c04f1c66723110f; 11.25s/270f/1080x1920; delivery verdict 9/9 PASS; voice_sanity pass.
+- Build gates: i18n/docs/client/extract/placeholder, runtime imports, ffmpeg/ffprobe, bundled plugin install, capability catalog, privacy 0, MANIFEST/ZIP — PASS.
+- 2.2.0/2.2.1 releases and 《深夜咖啡殘音》 master 9b64841a... / 9/9 receipt remain valid; no re-acceptance.
+
+
 ## 2.2.1 — 2026-12-01（Bonsai primary, Qwen fallback；來源 commit 860cb21）
 
 Patch release. Build 2.2.1-release-20261201r; ZIP SHA-256 ddd0587248a3df6b05b392ffd4c69a21833c2b10ae7210f4a8ba2a4de7f39f81, 114,448,223 bytes, 2111 members.

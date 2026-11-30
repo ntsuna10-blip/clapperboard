@@ -32,6 +32,15 @@ PROFILES = (
                   "--spec-draft-p-min", "0.1", "--jinja"],
     },
     {
+        "alias": "bonsai-2.5-27b-ptq1_0-mtp-cpu",
+        "model": MODEL_ROOT / "prism-ml/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf",
+        "model_sha256": "e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431",
+        "binary": ROOT / ".runtime/prism-b12232/cuda-13.3/llama-server.exe",
+        "binary_sha256": "98b87f2b4ff40da3087a4e942aa70ed8eae8086edad834a15941920fae3c0557",
+        "dll_sha256": "ea8ab5e96d260a5a9456530ae847b152e2f73b21801575398ed66194f6c64d93",
+        "mib": 1, "context": 8192, "cpu_only": True, "ngl": 0, "fa": "off", "extra": [],
+    },
+    {
         "alias": "qwen3.5-4b-q4-k-m",
         "model": MODEL_ROOT / "Qwen3.5-4B-Q4_K_M.gguf",
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -116,7 +125,7 @@ def run_one(profile, guard, operation, payload):
     except (OSError, ValueError, subprocess.SubprocessError):
         return {"status": "BLOCKED", "reason": "LOCAL_INTEGRITY_OR_SECURITY"}
     lease = str(uuid4())
-    claim = guard.admit_local_review(lease, operation, requested_mib=profile["mib"], strict_empty=True)
+    claim = guard.admit_local_review(lease, operation, requested_mib=profile["mib"], strict_empty=True, cpu_only=bool(profile.get("cpu_only")))
     if claim != "CLAIMED":
         return {"status": "BLOCKED", "reason": claim}
     worker = None
@@ -131,8 +140,8 @@ def run_one(profile, guard, operation, payload):
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith("LLAMA_")}
         env["LLAMA_API_KEY"] = key
         cmd = [str(profile["binary"]), "--model", str(profile["model"]), "--alias", profile["alias"],
-               "--offline", "--host", "127.0.0.1", "--port", str(port), "-ngl", "999",
-               "-fa", "on", "-c", str(profile["context"]), "-np", "1", "-t", "8", *profile["extra"]]
+               "--offline", "--host", "127.0.0.1", "--port", str(port), "-ngl", str(profile.get("ngl", 999)),
+               "-fa", str(profile.get("fa") or "on"), "-c", str(profile["context"]), "-np", "1", "-t", "8", *profile["extra"]]
         worker = subprocess.Popen(cmd, cwd=profile["binary"].parent, env=env,
                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
