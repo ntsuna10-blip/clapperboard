@@ -32,7 +32,7 @@ Provenance. A story spec declares source.kind either "dev-cli-generated" (develo
 --spec/--generate input) or "provider" (--generate-provider: production creative text through
 the installed shot_assist.WritingAssistance path and the Studio provider settings). The
 provider path is authorised but not enabled on every machine: it needs a valid API key and
-sanity cap (max_cost > the quoted estimate), see .local/dsh-plugin-arch/MODEL-SOURCE-AUDIT.md.
+sanity cap (max_cost > the quoted estimate), see docs/development-archive/MODEL-SOURCE-AUDIT.md.
 A provider story is recorded as production creative input with operation/model/usage/cost
 provenance; the runner never falls back to agent.external-cli and never fabricates a story.
 Plugin registry state for the run data dir is an exact read-only copy of an installed registry
@@ -125,7 +125,7 @@ CONTENT_SOURCE_RELATIVE = "inputs/content_source.json"
 VOICE_CAPABILITY, VOICE_PLUGIN = capability_catalog.required_production_plugins()[0]
 STAGE_PLUGINS: dict[str, tuple[str, str]] = capability_catalog.plugin_stage_plugins()
 REQUIRED_PLUGINS: tuple[tuple[str, str], ...] = capability_catalog.required_production_plugins()
-DEFAULT_PLUGINS_FROM = (Path(os.environ.get("LS5_DATA_ROOT") or Path(__file__).resolve().parent.parent / "data") / "plugins")
+DEFAULT_PLUGINS_FROM = Path(__file__).resolve().parent.parent / "data" / "plugins"
 STORY_SHOTS_MIN = 2
 STORY_SHOTS_MAX = 3
 # Production creative text goes through the installed Studio writing-assistance path
@@ -136,7 +136,7 @@ LOCAL_PROVIDER = "local-llama-cpp"
 LOCAL_SOURCE_KIND = "local-llama-cpp"
 PROVIDER_CHOICES = ("openai", "gemini", LOCAL_PROVIDER)
 STORY_SOURCE_KINDS = ("dev-cli-generated", PROVIDER_SOURCE_KIND, LOCAL_SOURCE_KIND)
-DEFAULT_PROVIDER_DB = (Path(os.environ.get("LS5_DATA_ROOT") or Path(__file__).resolve().parent.parent / "data") / "receipts.sqlite3")
+DEFAULT_PROVIDER_DB = Path(__file__).resolve().parent.parent / "data" / "receipts.sqlite3"
 LOCAL_TIMEZONE = timezone(timedelta(hours=8))  # Asia/Taipei, the production calendar day
 PROVIDER_INSTRUCTION_MAX_CHARS = 1800  # shot_assist.WritingQuote.text limit
 PROVIDER_UNKNOWN_RETRY_LIMIT = 1
@@ -1765,7 +1765,7 @@ def engine_evidence() -> dict[str, Any]:
                    "version": _first_line([str(ffmpeg), "-version"]) if ffmpeg.is_file() else None},
         "ffprobe": {"path": str(ffprobe), "exists": ffprobe.is_file()},
         "vox_runtime": {"python": r"%LS5_ROOT%\.tools\vox-native-tts\Scripts\python.exe",
-                        "model": r"D:\models\VoxCPM2"},
+                        "model": r"%MODEL_ROOT%\VoxCPM2"},
     }
 
 
@@ -2125,7 +2125,7 @@ def _anti_slop_items(measure: dict[str, Any], master: dict[str, Any],
         "已量測各鏡頭 mid-frame mean-RGB / luma 與跨鏡差異；光影一致性判斷仍須人類/多模態覆核",
         {"shots_rgb": measure.get("shots_rgb"), "luma_delta": measure.get("luma_delta")})
     add(100, "blocked_by_assets",
-        "場景為安裝插件內建的單一 內建樣板 樣板（麵攤/店景），本 runner 無場景、道具或"
+        "場景為安裝插件內建的單一 內建樣板 樣板（麵攤/場景），本 runner 無場景、道具或"
         "生活感素材控制能力；需更新/另裝場景插件才可能改善",
         {"clips": measure.get("shots")})
     add(101, "judgment_required",
@@ -2499,7 +2499,7 @@ def creative_source_evidence(spec: dict[str, Any], spec_file: Path,
         block["creative_text_source"] = "development-time CLI input"
         block["production_autonomy"] = (
             "BLOCKED: creative text source unavailable per "
-            ".local/dsh-plugin-arch/MODEL-SOURCE-AUDIT.md; this story is development-time "
+            "docs/development-archive/MODEL-SOURCE-AUDIT.md; this story is development-time "
             "input while the production pipeline itself is formal core + installed plugins")
     return block
 
@@ -2679,7 +2679,7 @@ def run_pipeline(run_dir: Path, *, story_spec_path: Path | None = None,
             "comfyui_used": False,
             "llama_cpp_used": spec["source"].get("kind") == LOCAL_SOURCE_KIND,
             "core_engine_fallback": "disabled for KEYFRAMES/CLIPS (fail closed)",
-            "data_dir": "run dir only; D:\\LS5\\data is read-only at source",
+            "data_dir": "run dir only; %LS5_ROOT%\\data is read-only at source",
             "written_root": str(scope.root),
             "series_state": (
                 "run dir + caller series state root; the formal data root is never written"

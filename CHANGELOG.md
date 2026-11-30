@@ -1,5 +1,26 @@
 # Changelog / 變更紀錄
 
+## 2.3.0 — 2026-12-01（packaged formal local-entry chain；來源 commit 860cb21）
+
+Minor release. Build 2.3.0-release-20261201t; ZIP SHA-256 3bf68e2831233e7e1bc8ed85f0e485e6af38357ba45a70ac7c49b67e24952f25; 114,584,481 bytes.
+
+### Fixed
+
+- The packaged scheduled entry tools/Scheduled-Production.cmd now resolves the bundled runtime and install-root data instead of developer paths.
+- scheduled_production properly resolves the installed data/plugins registry for local-llama-cpp, so the packaged chain reaches the provider route.
+- Package includes the scheduled/daily/new-work/series_state tools and their director-bridge dependencies; local provider route no longer dies on missing modules.
+- Bonsai 27B CPU profile remains available when GPU admission cannot meet its VRAM requirement; Qwen3.5-4B remains fallback.
+
+### Verification
+
+- Packaged entry command: tools/Scheduled-Production.cmd --data-dir <installed-or-isolated-data> --new-work-provider local-llama-cpp --shots 3.
+- Operation 3d324080-fe17-41b6-9aec-adec24c3a993; model bonsai-2.5-27b-ptq1_0-mtp-cpu; usage 438/499; response chatcmpl-Iy5hW6ZIem3u4GdBrjazhD8inybjVXNM.
+- Job nw-20261130-090228-7274c6 COMPLETED; master 9c899ebe7e8dd3ef05b630a107074263af9ae562c4478e2d0f589d4ad930a256.
+- 11.25s/270f/1080x1920; verdict 9/9 PASS; voice_sanity pass; shot plan 56/56/56 -> 90/90/90 frames.
+- Build gates: all PASS; privacy scan 0; ZIP/MANIFEST integrity PASS.
+- Prior releases and 《深夜咖啡殘音》 9b64841a... / 9/9 receipt remain valid; no re-acceptance.
+
+
 ## 2.2.2 — 2026-12-01（Bonsai 27B formal local production；來源 commit 860cb21）
 
 Patch release. Build 2.2.2-release-20261201s; ZIP SHA-256 111635fdc84837b6911a7ecc004a36c2fbf8ecedcd39174431bc7c600a209fcd.

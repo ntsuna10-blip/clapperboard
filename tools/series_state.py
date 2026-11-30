@@ -20,8 +20,8 @@ voice settings with their SHA-256, so --reuse-from <work id> can carry the look 
 voice into the next story instead of restating them.
 
 Write confinement.  The state root is caller supplied (default
-<local-workspace>\series-state) and must never resolve under the formal data root
-<data-dir>.  Only record writes; check and show are read-only.
+<install-root>\.local\series-state) and must never resolve under the formal data root
+<install-root>\data.  Only record writes; check and show are read-only.
 
 Usage:
     python tools/series_state.py record --series S --run-dir R [--state-root ROOT]
@@ -51,8 +51,8 @@ STATE_SCHEMA = "ls5-series-state/1"
 WORK_SCHEMA = "ls5-series-work/1"
 CHECK_SCHEMA = "ls5-series-check/1"
 REUSE_SCHEMA = "ls5-series-reuse/1"
-DEFAULT_STATE_ROOT = Path(r"<local-workspace>\series-state")
-FORMAL_DATA_ROOT = Path(r"<data-dir>")
+DEFAULT_STATE_ROOT = REPO_ROOT / ".local" / "series-state"
+FORMAL_DATA_ROOT = REPO_ROOT / "data"
 LOCAL_TIMEZONE = timezone(timedelta(hours=8))
 NGRAM_SIZE = 3
 DEFAULT_SIMILARITY_THRESHOLD = 0.5

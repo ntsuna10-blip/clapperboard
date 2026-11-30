@@ -36,7 +36,7 @@ if str(REPO_ROOT) not in sys.path:
 from tools import new_work_production as nw  # noqa: E402  (path bootstrap above)
 
 SCHEMA = "ls5-daily-production/1"
-DEFAULT_RUN_ROOT = Path(os.environ.get("LS5_DAILY_RUN_ROOT") or (Path(__file__).resolve().parent.parent / ".local" / "daily-production"))
+DEFAULT_RUN_ROOT = Path(__file__).resolve().parent.parent / "data" / "scheduled-production"
 BLOCKED_EXIT = 2
 FAILED_EXIT = 1
 

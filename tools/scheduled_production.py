@@ -3133,9 +3133,12 @@ def main(argv: list[str] | None = None) -> int:
             if args.source_dir is not None:
                 parser.error("--source-dir cannot be combined with --new-work-provider")
             from tools.daily_production import run_daily
+            plugins_root = (args.data_dir / "plugins"
+                            if (args.data_dir / "plugins" / "state.json").is_file()
+                            else args.data_dir)
             return run_daily(args.new_work_provider, run_root=args.out_root,
                              provider_db=args.data_dir / "receipts.sqlite3",
-                             plugins_from=args.data_dir, shots=args.shots)
+                             plugins_from=plugins_root, shots=args.shots)
         if args.source_dir is None:
             parser.error("--source-dir is required for approved-source production")
         return run(data_dir=args.data_dir, source_dir=args.source_dir,
