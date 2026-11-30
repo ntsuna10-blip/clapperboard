@@ -447,6 +447,13 @@ m.main(sys.argv[2:])
         env["LS5_ROOT"] = str(committed)
         failed = run([sys.executable, "-c", harness, "phase:cleanup", "update", str(self.package)], env=env)
         self.assertEqual(failed.returncode, 73, failed.stdout + failed.stderr)
+        foreign = committed / "data" / "plugins" / "external-change.txt"
+        foreign.write_bytes(b"foreign")
+        conflict = self.clapperboard(committed, "recover")
+        self.assertNotEqual(conflict.returncode, 0)
+        self.assertIn("committed plugin state differs", conflict.stdout + conflict.stderr)
+        self.assertEqual(foreign.read_bytes(), b"foreign")
+        foreign.unlink()
         self.assertEqual(self.clapperboard(committed, "status").returncode, 0)
         self.assertEqual(self.state(committed)["current"], BUILD_ID)
         self.assertEqual(self.clapperboard(committed, "verify").returncode, 0)
@@ -611,12 +618,11 @@ from pathlib import Path
 p = Path(os.environ['LS5_ROOT']) / 'bin' / 'clapperboard.py'
 s = importlib.util.spec_from_file_location('audit_clapperboard', p)
 m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
-original = m.write_bytes_atomic
-def write(path, value):
-    original(path, value)
-    if str(Path(os.environ['LS5_ROOT']) / 'data' / 'plugins') in str(path):
-        os._exit(73)
-m.write_bytes_atomic = write
+original = m.replace_plugin_file
+def write(*args):
+    original(*args)
+    os._exit(73)
+m.replace_plugin_file = write
 m.main(['update', sys.argv[1]])
 '''
         env = dict(os.environ, LS5_ROOT=str(self.root))
@@ -634,35 +640,68 @@ m.main(['update', sys.argv[1]])
         self.assertEqual(self.clapperboard(self.root, "verify").returncode, 0)
         self.assertEqual(self.clapperboard(self.root, "start", "--no-browser").returncode, 0)
 
-    def test_partial_plugin_temporary_file_fails_closed(self) -> None:
+    def test_plugin_staged_temp_and_interrupted_restore_recover(self) -> None:
         self.install(self.root)
+        # A prior registry file is replaced by bootstrap, so restoring it needs a
+        # staged write as well as removing newly installed plugin files.
+        plugins = self.root / "data" / "plugins"
+        plugins.mkdir(parents=True, exist_ok=True)
+        state = plugins / "state.json"
+        state.write_text('{"plugins": []}\n', encoding="utf-8")
+        before = {p.relative_to(plugins).as_posix(): p.read_bytes()
+                  for p in plugins.rglob("*") if p.is_file()}
         harness = r'''
 import importlib.util, os, sys
 from pathlib import Path
 p = Path(os.environ['LS5_ROOT']) / 'bin' / 'clapperboard.py'
 s = importlib.util.spec_from_file_location('audit_clapperboard', p)
 m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
-original = m.write_bytes_atomic
-def write(path, value):
-    if str(Path(os.environ['LS5_ROOT']) / 'data' / 'plugins') in str(path):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.with_name(path.name + '.tmp').write_bytes(value[:3])
-        os._exit(73)
-    original(path, value)
-m.write_bytes_atomic = write
-m.main(['update', sys.argv[1]])
+needle = sys.argv[1]
+def trace(frame, event, arg):
+    if event == 'line' and frame.f_code.co_name == 'replace_plugin_file':
+        import linecache
+        line = linecache.getline(frame.f_code.co_filename, frame.f_lineno).strip()
+        if line == needle:
+            os._exit(73)
+    return trace
+sys.settrace(trace)
+m.main(sys.argv[2:])
 '''
         env = dict(os.environ, LS5_ROOT=str(self.root))
         env.pop("LS5_DATA_DIR", None)
-        result = run([sys.executable, "-c", harness, str(self.package2)], env=env)
+        for needle in ("handle.flush()", "os.replace(temporary, destination)",
+                       "flush_directory(destination.parent)"):
+            with self.subTest(phase=needle):
+                result = run([sys.executable, "-c", harness, needle, "update", str(self.package2)], env=env)
+                self.assertEqual(result.returncode, 73, result.stdout + result.stderr)
+                journal = json.loads((self.root / "staging" / "lifecycle-journal.json").read_text())
+                self.assertTrue(journal["plugin_ops"])
+                self.assertFalse(list(plugins.rglob("*.tmp")))
+                result = self.clapperboard(self.root, "recover")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(before, {p.relative_to(plugins).as_posix(): p.read_bytes()
+                                          for p in plugins.rglob("*") if p.is_file()})
+                self.assertEqual(self.clapperboard(self.root, "verify").returncode, 0)
+        # Kill after the state replacement, then kill recovery during its own
+        # staged restoration write. A second recovery must remain idempotent.
+        harness2 = harness.replace("if line == needle:", "if line == needle and frame.f_locals['operation']['target'] == 'state.json':")
+        result = run([sys.executable, "-c", harness2, "flush_directory(destination.parent)", "update", str(self.package2)], env=env)
         self.assertEqual(result.returncode, 73, result.stdout + result.stderr)
-        partials = list((self.root / "data" / "plugins").rglob("*.tmp"))
-        self.assertEqual(len(partials), 1)
+        result = run([sys.executable, "-c", harness, "handle.flush()", "recover"], env=env)
+        self.assertEqual(result.returncode, 73, result.stdout + result.stderr)
+        self.assertFalse(list(plugins.rglob("*.tmp")))
         result = self.clapperboard(self.root, "recover")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("plugin recovery conflict", result.stdout + result.stderr)
-        self.assertTrue(partials[0].exists())
-        self.assertTrue((self.root / "staging" / "lifecycle-journal.json").exists())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(before, {p.relative_to(plugins).as_posix(): p.read_bytes()
+                                  for p in plugins.rglob("*") if p.is_file()})
+        self.assertEqual(self.clapperboard(self.root, "verify").returncode, 0)
+        self.assertEqual(self.clapperboard(self.root, "start", "--no-browser").returncode, 0)
+        result = run([sys.executable, "-c", harness2, "flush_directory(destination.parent)", "update", str(self.package2)], env=env)
+        self.assertEqual(result.returncode, 73, result.stdout + result.stderr)
+        state.unlink()
+        result = self.clapperboard(self.root, "recover")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(state.read_bytes(), before["state.json"])
 
     def test_legacy_metadata_normalization_and_orphan_cleanup(self) -> None:
         self.install(self.root)

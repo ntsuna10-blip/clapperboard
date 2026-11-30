@@ -129,11 +129,15 @@ def write_bytes_atomic(path: Path, payload: bytes) -> None:
         handle.flush()
         os.fsync(handle.fileno())
     os.replace(temporary, path)
+    flush_directory(path.parent)
+
+
+def flush_directory(path: Path) -> None:
     # Directory fsync is available on POSIX; opening directories with os.open is
     # not generally supported on Windows. Do not imply a Windows power-loss
     # guarantee merely because the temporary file itself was flushed.
     if os.name != "nt":
-        directory = os.open(path.parent, os.O_RDONLY)
+        directory = os.open(path, os.O_RDONLY)
         try:
             os.fsync(directory)
         finally:
@@ -150,7 +154,7 @@ def write_bytes_atomic(path: Path, payload: bytes) -> None:
                                        wintypes.HANDLE]
         kernel.FlushFileBuffers.argtypes = [wintypes.HANDLE]
         kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-        handle = kernel.CreateFileW(str(path.parent), 0x80000000, 7, None, 3, 0x02000000, None)
+        handle = kernel.CreateFileW(str(path), 0x80000000, 7, None, 3, 0x02000000, None)
         if handle != ctypes.c_void_p(-1).value:
             try:
                 kernel.FlushFileBuffers(handle)
@@ -294,6 +298,12 @@ def journal_begin(root: Path, action: str, current: str, target: str,
             "bytes": base64.b64encode(value).decode("ascii"), "sha256": sha256_bytes(value)}
     data = Path(os.environ.get("LS5_DATA_DIR") or (root / "data")).resolve()
     plugin_root = data / "plugins"
+    if plugins:
+        volume_probe = plugin_root
+        while not volume_probe.exists() and volume_probe != volume_probe.parent:
+            volume_probe = volume_probe.parent
+        if os.stat(staging).st_dev != os.stat(volume_probe).st_dev:
+            raise SystemExit("plugin transaction staging and data must be on the same volume")
     before = tree_hashes(plugin_root, plugin=True) if plugins else {}
     backup = staging / "plugin-before"
     if plugins:
@@ -312,7 +322,7 @@ def journal_begin(root: Path, action: str, current: str, target: str,
                "metadata": saved, "target_existed": bool(target_app and target_app.exists()),
                "target_before": tree_hashes(target_app) if target_app else {},
                "target_after": new_hashes, "plugins": plugins, "data": str(data),
-               "plugin_before": before, "plugin_after": None}
+               "plugin_before": before, "plugin_after": None, "plugin_ops": []}
     journal_write(root, journal, "prepared")
     return journal
 
@@ -331,6 +341,8 @@ def validate_journal(root: Path, journal: dict) -> tuple:
         raise ValueError("invalid phase")
     if not isinstance(journal.get("plugins"), bool) or not isinstance(journal.get("target_existed"), bool):
         raise ValueError("invalid journal flags")
+    if "recovered_old" in journal and not isinstance(journal["recovered_old"], bool):
+        raise ValueError("invalid recovery marker")
     relative = Path(journal["staging"])
     if (len(relative.parts) != 2 or relative.parts[0] != "staging"
             or len(relative.parts[1]) != 36 or not relative.parts[1].startswith("txn-")
@@ -366,6 +378,10 @@ def validate_journal(root: Path, journal: dict) -> tuple:
     configured = Path(os.environ.get("LS5_DATA_DIR") or (root / "data")).resolve()
     if data != configured:
         raise ValueError("data directory differs from journal")
+    if "plugin_ops" in journal:
+        expected = plugin_operations(journal["plugin_before"], journal["plugin_after"])
+        if journal["plugin_ops"] != expected:
+            raise ValueError("invalid plugin operation journal")
     if journal["plugins"] and journal.get("phase") not in ("committed", "cleanup") and tree_hashes(staging / "plugin-before") != journal["plugin_before"]:
         raise ValueError("plugin snapshot checksum mismatch")
     return staging, data
@@ -382,21 +398,50 @@ def check_plugin_recovery(root: Path, staging: Path, data: Path, journal: dict) 
     if not isinstance(after, dict):
         raise ValueError("invalid plugin-after snapshot")
     for name in set(actual) | set(before) | set(after):
-        if actual.get(name) not in (before.get(name), after.get(name)):
+        missing_planned_target = name not in actual and before.get(name) != after.get(name)
+        if not missing_planned_target and actual.get(name) not in (before.get(name), after.get(name)):
             raise SystemExit("plugin recovery conflict at " + name + "; preserve " + str(staging))
+
+
+def plugin_operations(before: dict, after: dict | None) -> list:
+    if after is None:
+        return []
+    names = [name for name in sorted(set(before) | set(after))
+             if before.get(name) != after.get(name)]
+    return [{"target": name, "temp": "plugin-temps/" + str(index) + ".tmp",
+             "before": before.get(name), "after": after.get(name)}
+            for index, name in enumerate(names)]
+
+
+def replace_plugin_file(staging: Path, data: Path, operation: dict, source: Path, digest: str) -> None:
+    temporary = staging / operation["temp"]
+    destination = data / "plugins" / operation["target"]
+    temporary.parent.mkdir(parents=True, exist_ok=True)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    payload = source.read_bytes()
+    if sha256_bytes(payload) != digest:
+        raise ValueError("plugin source checksum mismatch")
+    with temporary.open("wb") as handle:
+        handle.write(payload)
+        handle.flush()
+        os.fsync(handle.fileno())
+    flush_directory(temporary.parent)
+    os.replace(temporary, destination)
+    flush_directory(destination.parent)
 
 
 def restore_plugins(staging: Path, data: Path, journal: dict) -> None:
     before = journal["plugin_before"]
     after = journal["plugin_after"] or before
     plugin_root = data / "plugins"
-    for name in sorted(set(before) | set(after)):
+    for operation in journal.get("plugin_ops", plugin_operations(before, after)):
+        name = operation["target"]
         path = plugin_root / name
         if name not in before:
             if path.is_file():
                 path.unlink()
         elif not path.is_file() or sha256_file(path) != before[name]:
-            write_bytes_atomic(path, (staging / "plugin-before" / name).read_bytes())
+            replace_plugin_file(staging, data, operation, staging / "plugin-before" / name, before[name])
     if tree_hashes(plugin_root, plugin=True) != before:
         raise SystemExit("plugin restore verification failed; preserve " + str(staging))
 
@@ -491,9 +536,23 @@ def recover(root: Path) -> bool:
         if not registry_app.is_dir() and journal["current"] == journal["target"]:
             registry_app = backup
         with plugin_lock(registry_app, data, required=True) if journal["plugins"] else nullcontext():
+            if journal["phase"] in ("committed", "cleanup") and journal["plugins"]:
+                actual_plugins = tree_hashes(data / "plugins", plugin=True)
+                expected_plugins = (journal["plugin_before"] if journal.get("recovered_old")
+                                    else journal["plugin_after"])
+                # Older cleanup journals did not say which state was restored.
+                legacy_cleanup = (journal["phase"] == "cleanup" and "recovered_old" not in journal
+                                  and actual_plugins == journal["plugin_before"])
+                if actual_plugins != expected_plugins and not legacy_cleanup:
+                    raise ValueError("committed plugin state differs from journal; preserve evidence")
             if journal["phase"] not in ("committed", "cleanup"):
                 if journal["plugins"]:
                     check_plugin_recovery(root, staging, data, journal)
+                    # Upgrade a pending journal from the previous candidate before
+                    # any restoration write, keeping recovery restartable.
+                    if "plugin_ops" not in journal:
+                        journal["plugin_ops"] = plugin_operations(journal["plugin_before"], journal["plugin_after"])
+                        journal_write(root, journal, journal["phase"])
                 if journal["action"] == "update":
                     current_hashes = tree_hashes(target) if target.exists() else None
                     backup_hashes = tree_hashes(backup) if backup.exists() else None
@@ -523,6 +582,8 @@ def recover(root: Path) -> bool:
                         write_bytes_atomic(destination, base64.b64decode(record["bytes"], validate=True))
             if not installed_consistent(root):
                 raise ValueError("installed state failed verification")
+            if journal["phase"] not in ("committed", "cleanup"):
+                journal["recovered_old"] = True
             journal_write(root, journal, "cleanup")
             if staging.exists():
                 shutil.rmtree(staging)
@@ -837,18 +898,18 @@ def transactional_bootstrap(root: Path, build_id: str, data: Path, staging: Path
             write_json(state_path, relocated)
     after = tree_hashes(shadow_plugins, plugin=True)
     journal["plugin_after"] = after
+    journal["plugin_ops"] = plugin_operations(journal["plugin_before"], after)
     journal_write(root, journal, "plugins-planned")
     before = journal["plugin_before"]
     actual = tree_hashes(data / "plugins", plugin=True)
     if actual != before:
         raise SystemExit("plugin recovery conflict: registry changed while planning")
     # Every file's pre/post checksum is persisted before the first real mutation.
-    for name in sorted(set(before) | set(after)):
-        if before.get(name) == after.get(name):
-            continue
+    for operation in journal["plugin_ops"]:
+        name = operation["target"]
         destination = data / "plugins" / name
         if name in after:
-            write_bytes_atomic(destination, (shadow_plugins / name).read_bytes())
+            replace_plugin_file(staging, data, operation, shadow_plugins / name, after[name])
         else:
             destination.unlink(missing_ok=True)
     if tree_hashes(data / "plugins", plugin=True) != after:

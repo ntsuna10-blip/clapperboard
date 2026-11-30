@@ -2,6 +2,28 @@
 
 本檔記錄公開發行與公開原始碼的變更。發行包的建置證據另見 RELEASE-EVIDENCE.md 與 GitHub Release notes。
 
+## 2.1.6 — 2026-12-01（patch release；來源 commit f4fa241（binary）／c99518b（docs））
+
+Patch release on the 2.1.x line. Candidate m: 2.1.6-release-20261201m，ZIP SHA-256 db33f49cc89cb5a9b83ebb60136e560ff5550bb1512ff5af6a3212290144592e、114,353,992 bytes、2099 members、payload 218 files（209 selected + npr.illustration 1.2.0 + blender.npr-scene 0.4.0）。
+
+### Added
+
+- Restartable plugin recovery：plugin staging temp 移到 live tree 外、plugin ops journaled、recovery 可重啟；live plugin temp write 期間 kill 在已測邊界可恢復。v3 journal/recover；update metadata 修正保留。
+- Voice 1.1.0 formal acceptance（source-only、**未 bundle**）：formal data rev 47、兩次同規格 formal take 的 TTS 4/4 相同、shot plan 378f/306f → 684f/28.5s 相同、both verdict PASS；video bytes 不同（不宣稱相同）。
+
+### HOLD（不得宣稱 crash-safe／power-loss-safe）
+
+- Windows power-loss 行為與 filesystem directory ordering 未證。
+- Uncooperative external writers 未處理。
+- 2.1.3 → 2.1.6 仍須以舊 installed updater 完成那一跳。
+- Fresh Install.ps1 在 lifecycle journal 之外。
+- recovery 由 synthetic tests + stub runtime 覆蓋，不是完整真實機器 crash 測試。
+
+### Verification
+
+- install/update/rollback smoke 67/67；About 2.1.6；both bundled plugins；receipts。
+- candidate e/f/g/h、2.1.2(i)、2.1.3(j)、2.1.4(k)、2.1.5(l) 均不得發布；僅 candidate m 可發布。
+
 ## 2.1.5 — 2026-12-01（patch release；來源 commit f2e39fd）
 
 Patch release on the 2.1.x line. Candidate l: 2.1.5-release-20261201l，ZIP SHA-256 0eb0c1a5dc53f42ce70d2fa0e5d6364339b0a2851a30365872a60750b7ac09ae、114,352,356 bytes、2099 members、payload 218 files、i18n 1477 keys。

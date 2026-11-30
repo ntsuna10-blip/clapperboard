@@ -14,6 +14,7 @@
 - [每日產線（prepared）](../development/DAILY-PRODUCTION-TASK.md)
 - [內附插件真實 render 驗收](../development/BUNDLED-PLUGIN-ACCEPTANCE.md)
 - [candidate k 100 輪 dev-env 驗收（2.1.4）](../development/ACCEPTANCE-100-v214.md)
+- [voice 1.1.0 正式重現性驗收](../development/VOICE-FORMAL-ACCEPTANCE.md)
 - [v2.1.2→v2.1.3 UPDATE／ROLLBACK 驗收](../development/UPDATE-ROLLBACK-ACCEPTANCE.md)
 - [前端 API 契約盤點](FRONTEND-API-CONTRACT.md)：web UI 呼叫端與 Studio HTTP dispatch 的路由對照、狀態與已知落差。
 - [UI 語言目錄狀態](UI-LOCALES.md)：十語 UI 目錄的鍵數、驗證方式與翻譯治理邊界。

@@ -1,73 +1,82 @@
-# Clapperboard 拍板 2.1.5
+# Clapperboard 拍板 2.1.6
 
 ## Release (patch release on the 2.1.x line)
 
-- Product: Clapperboard (拍板) 2.1.5
-- Build id: 2.1.5-release-20261201l
-- Source commit (this repository and package base): f2e39fd563b0ee80aeb39c0a7f32bcfab9f85e00
-- ZIP asset: clapperboard-2.1.5-release-20261201l.zip (2099 members)
-- ZIP bytes: 114352356
-- ZIP SHA-256: 0eb0c1a5dc53f42ce70d2fa0e5d6364339b0a2851a30365872a60750b7ac09ae
+- Product: Clapperboard (拍板) 2.1.6
+- Build id: 2.1.6-release-20261201m
+- Binary source commit: f4fa241403f38414904baeb587662c057d25f39e
+- Public source / docs commit: c99518b7df983286cf0e6d57775ac160a8533625
+- ZIP asset: clapperboard-2.1.6-release-20261201m.zip (2099 members)
+- ZIP bytes: 114353992
+- ZIP SHA-256: db33f49cc89cb5a9b83ebb60136e560ff5550bb1512ff5af6a3212290144592e
 - Build receipt: build.json, version.json and MANIFEST.sha256 inside the asset
 - Release date: 2026-12-01 (build date; publication date set by the maintainer)
 
-IMPORTANT: earlier candidates must NOT be published (e/f/g/h, 2.1.2/i, 2.1.3/j, 2.1.4/k). Candidate l is the 2.1.5 patch release and the only publishable build.
+IMPORTANT: earlier candidates must NOT be published (e/f/g/h, 2.1.2/i, 2.1.3/j, 2.1.4/k, 2.1.5/l). Candidate m is the 2.1.6 patch release and the only publishable build.
 
-## What this patch release adds (v2.1.4 → v2.1.5)
+## What this patch release adds (v2.1.5 → v2.1.6)
 
-| Aspect | Change in 2.1.5 |
+| Aspect | Change in 2.1.6 |
 |---|---|
-| Guarded update/rollback recovery | Installer now writes a persistent lifecycle journal, has a recover path, takes a kernel file lock, plans plugin lifecycle mutations before applying them, cleans orphan state and normalizes legacy installs. |
-| Metadata/rollback fixes carried forward | 2.1.4 R1–R4 fixes stay in place: update refreshes root version.json/install.json metadata and rewrites root MANIFEST as the installed-tree manifest; bundled_plugins union; update receipt; rollback restores previous version.json/MANIFEST byte-for-byte and writes a rollback receipt; failed update is transactional. |
-| Voice determinism (host tooling only) | VoxCPM2 1.1.0 staging and runner seeds make per-line TTS deterministic for new work. This is host tooling only: the **voice plugin is NOT bundled** in the ZIP; both bundled plugins remain npr.illustration 1.2.0 and blender.npr-scene 0.4.0. |
-| Smoke / toolchain | Install/update/rollback smoke **67/67**; toolchain checks **60/60**; about = 拍板 / 2.1.5 / 林宏達 / GPL-3.0; both bundled plugins installed/listed/enabled; update/rollback receipts written. |
+| Restartable plugin recovery | Plugin staging writes now go to a temp location outside the live plugin tree; plugin operations are journaled and recovery is restartable. A kill during a live plugin temp write is fixed for the tested boundaries (restart continues/recovers instead of requiring manual conflict resolution in those cases). |
+| Journal/recover v3 | The lifecycle journal/recover path is extended (v3); update metadata/manifest/rollback fixes from 2.1.4–2.1.5 are retained. |
+| Smoke | Install/update/rollback smoke **67/67**; toolchain checks pass; about = 拍板 / 2.1.6 / 林宏達 / GPL-3.0; both bundled plugins installed/listed/enabled; update/rollback receipts written. |
 
-## HOLD — crash-safety limitations (do not claim crash-safe)
+## HOLD — accepted constraints (no crash-safe / power-loss claim)
 
-The guarded recovery above is **not** a crash-safety guarantee. Explicit HOLD limitations:
+This release improves recovery restartability for the tested boundaries, but it is **not** crash-safe and makes **no power-loss safety claim**. Remaining accepted constraints:
 
-- Update/rollback is **not crash-safe or power-loss-safe**. Recovery is guarded, not transactional across power loss.
-- Killing the process during a live plugin temp write may require **manual conflict resolution** on the next start.
-- The 2.1.3 → 2.1.5 hop still requires the old updater for that one step (fixes apply from 2.1.4 onward).
-- External writers or direct payload edits can bypass the installer and are not detected/recovered.
-- Recovery paths are covered by synthetic tests and a stub runtime, not by exhaustive real-machine crash testing.
+- Windows power-loss behaviour and filesystem directory ordering are unproven.
+- Uncooperative external writers (processes or users writing outside the installer) are not handled.
+- The 2.1.3 → 2.1.6 hop still uses the old installed updater for that one step.
+- A fresh Install.ps1 run is outside the lifecycle journal.
+- Recovery paths are exercised by synthetic tests and a stub runtime, not exhaustive real-machine crash testing.
 
-Do not describe this release as crash-safe. Crash-safety remains open work.
+Do not describe 2.1.6 as crash-safe or power-loss-safe.
+
+## Voice determinism — formal acceptance (source-only, plugin NOT bundled)
+
+The voice plugin 1.1.0 remains **source-only under plugins-work/ and is NOT bundled** in this ZIP (bundled plugins remain npr.illustration 1.2.0 and blender.npr-scene 0.4.0). Formal acceptance (development/VOICE-FORMAL-ACCEPTANCE.md):
+
+- Formal data revision 47.
+- Two same-spec formal takes produced **identical TTS (4/4)** and an identical shot plan (**378f/306f → 684f/28.5s**); both takes **verdict PASS**.
+- Video bytes differ between the two takes; byte-identical video is **not** claimed.
 
 ## Install (Windows 10/11 x64, no administrator rights)
 
-1. Download clapperboard-2.1.5-release-20261201l.zip and clapperboard-2.1.5-release-20261201l.zip.sha256 from the assets below.
+1. Download clapperboard-2.1.6-release-20261201m.zip and clapperboard-2.1.6-release-20261201m.zip.sha256 from the assets below.
 2. Verify the hash in PowerShell:
-       Get-FileHash .\clapperboard-2.1.5-release-20261201l.zip -Algorithm SHA256
+       Get-FileHash .\clapperboard-2.1.6-release-20261201m.zip -Algorithm SHA256
 3. Extract the ZIP anywhere and run Install.cmd. The default install root is %LOCALAPPDATA%\Clapperboard; pass a different root as the first argument.
 4. Run Start.cmd from the install root. The Studio backend binds loopback only.
-5. Uninstall with Uninstall.cmd (data is kept) or Uninstall.cmd --purge (also removes data). If a program file is locked, Uninstall.cmd exits non-zero with a retry state and can be run again after closing the program.
-6. Update: update.cmd <new-package-dir>; rollback: update.cmd --rollback. Metadata, manifest and bundled plugins are refreshed; data is never modified by update or rollback. See the HOLD limitations above.
+5. Uninstall with Uninstall.cmd (data kept) or Uninstall.cmd --purge. Locked program files leave a retry state; run Uninstall.cmd again after closing the program.
+6. Update: update.cmd <new-package-dir>; rollback: update.cmd --rollback. Metadata, manifest and bundled plugins are refreshed; data is never modified. See HOLD constraints above.
 
 ## Bundled capability plugins
 
 - npr.illustration 1.2.0 (4 files, GPL-3.0-only) — real render PASS (deterministic 96 frames, 0.5 s, 360×640).
 - blender.npr-scene 0.4.0 (5 files, GPL-3.0-only) — real Blender 5.3 render PASS (96 frames, 540×960, BT.709/tv, deterministic, 5.3–5.4 s; fail-closed without Blender).
-Both are sanitized bundled copies; source-only plugin work also remains under plugins-work/ (including voice plugin work, which is **not** bundled).
+Both are sanitized bundled copies; source-only plugin work (including voice 1.1.0) remains under plugins-work/ and is not distributed.
 
 ## Validation scope for this release
 
 Environment label: **dev-env (not clean Windows)**. Do not upgrade this claim.
 
-- Package exclusion scan (candidate l): 0 hits; private-marker gate 0 hits; bundled plugin gates passed for both plugins.
-- Isolated install/update/rollback smoke (candidate l): **67/67 checks**; toolchain **60/60**; about 2.1.5; both plugins; receipts.
+- Package exclusion scan (candidate m): 0 hits; private-marker gate 0 hits; both bundled plugin gates passed.
+- Isolated install/update/rollback smoke: 67/67; about 2.1.6; both plugins; receipts.
 - Dev-env 100-round Studio UI acceptance (2.1.4 candidate k): 100 PASS / 0 FAIL / 0 BLOCKED, 0 product and harness defects (development/ACCEPTANCE-100-v214.md).
+- Voice formal reproducibility acceptance: identical TTS 4/4 and shot plan 684f/28.5s; both takes PASS; video bytes differ (not claimed identical).
 - Cloud E2E: NOT verified — stored OpenAI key rejected HTTP 401; no cost.
-- CREATIVE: BLOCKED (needs valid authorized OpenAI/Gemini key + max_cost above the quoted single-run estimate). AUTONOMY: prepared; no schedule is enabled by this release.
-- GPU/ComfyUI E2E, model download/resume, sleep-resume, long masters: NOT verified (needs physical GPU machine).
-- Clean Windows/Sandbox, standard non-admin user, CJK/space/long paths, non-D drives, low disk, strict offline install: NOT verified.
-- Authenticode signing: deferred; verify SHA-256. Legal redistribution sign-off for CPython/wheels/FFmpeg/bundled plugins remains a maintainer decision.
+- CREATIVE: BLOCKED (valid authorized OpenAI/Gemini key + max_cost above quoted estimate required). AUTONOMY: prepared; no schedule is enabled by this release.
+- GPU/ComfyUI E2E, model download/resume, sleep-resume, long masters: NOT verified.
+- Clean Windows/Sandbox, standard non-admin user, CJK/space/long paths, low disk, strict offline install: NOT verified.
+- Authenticode signing: deferred; verify SHA-256. Legal sign-off for CPython/wheels/FFmpeg/bundled plugins remains a maintainer decision.
 
 ## Known limitations
 
+- Recovery is restartable for tested boundaries only; not crash-safe or power-loss-safe.
 - Lazy private-pipeline imports in storyboard_handoff.py and production/locked_dialogue_review.py; those private features are not supported in the public build.
 - Model weights, ComfyUI and llama.cpp engines are not bundled.
-- Recovery crash-safety remains HOLD as detailed above.
 
 ## Licensing
 

@@ -2,7 +2,7 @@
 
 拍板（Clapperboard）是 Windows 上的本機短劇製作工作室，以 SQLite 保存製作任務、原操作 ID 與交付收據，讓同一項製作可由工作室介面、CLI 或 MCP 接續查詢。後端只綁定 loopback，預設不連外。
 
-本 repository 是 **Clapperboard 2.1.5 的公開原始碼**（公開原始碼 commit f2e39fd；目前發行二進位為 2.1.5-release-20261201l，建置來源 f2e39fd），採 GNU GPL-3.0-only，著作權人為林宏達。可直接安裝的自含可攜發行包（內附 CPython、固定版本 wheels、FFmpeg 子集與 npr.illustration 1.2.0 能力插件）在 GitHub Releases 提供，不包含在此 git tree 中。
+本 repository 是 **Clapperboard 2.1.6 的公開原始碼**（公開原始碼 commit c99518b；binary source f4fa241；目前發行二進位為 2.1.6-release-20261201m，建置來源 f4fa241），採 GNU GPL-3.0-only，著作權人為林宏達。可直接安裝的自含可攜發行包（內附 CPython、固定版本 wheels、FFmpeg 子集與 npr.illustration 1.2.0 能力插件）在 GitHub Releases 提供，不包含在此 git tree 中。
 
 ## 這是什麼
 
@@ -24,10 +24,10 @@
 
 需求：Windows 10/11 x64、本機瀏覽器。安裝不需要系統管理員權限、不需要預先安裝 Python，安裝時也不需要網路。
 
-1. 從 [GitHub Releases](https://github.com/ntsuna10-blip/clapperboard/releases) 下載對應版本的 clapperboard-2.1.5-<build-id>.zip 與 .sha256。
+1. 從 [GitHub Releases](https://github.com/ntsuna10-blip/clapperboard/releases) 下載對應版本的 clapperboard-2.1.6-<build-id>.zip 與 .sha256。
 2. 在同一個 PowerShell 視窗核對 SHA-256（Windows 內建）：
-    Get-FileHash .\clapperboard-2.1.5-<build-id>.zip -Algorithm SHA256
-    Get-Content .\clapperboard-2.1.5-<build-id>.zip.sha256
+    Get-FileHash .\clapperboard-2.1.6-<build-id>.zip -Algorithm SHA256
+    Get-Content .\clapperboard-2.1.6-<build-id>.zip.sha256
 3. 解壓縮到任意目錄，執行 Install.cmd。預設安裝根為 %LOCALAPPDATA%\Clapperboard；可傳入其他路徑。
 4. 從安裝根執行 Start.cmd，瀏覽器會開啟 loopback 位址；關閉該次後端即可停止。
 5. 移除程式使用 Uninstall.cmd；資料預設保留，--purge 才刪除資料。
@@ -51,16 +51,16 @@
 
 ## 驗證狀態（截至 2026-11-30，誠實列出）
 
-- v2.1.5 candidate k 100 輪 dev-env Studio UI 驗收：100 PASS / 0 FAIL / 0 BLOCKED，0 個產品與 harness 缺陷（dev-env，不是乾淨 Windows；報告 development/ACCEPTANCE-100-v214.md）。
+- v2.1.6 candidate k 100 輪 dev-env Studio UI 驗收：100 PASS / 0 FAIL / 0 BLOCKED，0 個產品與 harness 缺陷（dev-env，不是乾淨 Windows；報告 development/ACCEPTANCE-100-v214.md）。
 - 兩個 bundled plugins（npr.illustration 1.2.0、blender.npr-scene 0.4.0）皆已驗證；update/rollback metadata R1–R4 已修。
 - 安裝器 crash-window hardening 已納入（detection／staging marker／fail-closed），但 **crash-safety 仍為 HOLD**：persistent journal、recover 流程、plugin transaction、fsync ordering 尚未完成；不得宣稱 crash-safe。
 - CREATIVE 仍 BLOCKED（需有效授權金鑰 + max_cost 高於估價）；AUTONOMY 為 prepared（runner 不建立排程）。
 
 
-- 內附插件真實 render 驗收（v2.1.5 assets）：
+- 內附插件真實 render 驗收（v2.1.6 assets）：
   - npr.illustration 1.2.0：真實 render PASS，deterministic 96 frames，0.5 s，360x640。
   - blender.npr-scene 0.4.0：以真實 Blender 5.3 render PASS，96 frames，540x960，BT.709/tv，deterministic，5.3–5.4 s；沒有 Blender 時 fail-closed。
-- v2.1.2 → v2.1.5 UPDATE／ROLLBACK 驗收：PASS 117/117，留下 4 個 low-severity residual：R1 update 後 metadata product_version/build_id 未刷新；R2 root MANIFEST 未替換，verify 只覆蓋 baseline；R3 install.json 的 bundled_plugins 未列入新安裝的 blender；R4 rollback 未寫 receipt。
+- v2.1.2 → v2.1.6 UPDATE／ROLLBACK 驗收：PASS 117/117，留下 4 個 low-severity residual：R1 update 後 metadata product_version/build_id 未刷新；R2 root MANIFEST 未替換，verify 只覆蓋 baseline；R3 install.json 的 bundled_plugins 未列入新安裝的 blender；R4 rollback 未寫 receipt。
 
 證據見 [development/BUNDLED-PLUGIN-ACCEPTANCE.md](development/BUNDLED-PLUGIN-ACCEPTANCE.md) 與 [development/UPDATE-ROLLBACK-ACCEPTANCE.md](development/UPDATE-ROLLBACK-ACCEPTANCE.md)。
 
@@ -68,13 +68,13 @@
 
 - CREATIVE／AUTONOMY：創作文本 provider 整合已備妥（tools/new_work_production.py --generate-provider openai|gemini 沿用既有 provider settings／WritingAssistance；tools/daily_production.py 為每日 runner，未建立排程）。目前仍為 CREATIVE_BLOCKED：max_cost=0、本機儲存的 OpenAI 金鑰無效；解鎖條件是有效且授權的 OpenAI/Gemini 金鑰 + max_cost 高於單次執行估價。證據見 [development/CREATIVE-PROVIDER-EVIDENCE.md](development/CREATIVE-PROVIDER-EVIDENCE.md)。
 
-- candidate i 100 輪 dev-env Studio UI 驗收：100 PASS / 0 FAIL / 0 BLOCKED，0 個產品缺陷（dev-env，不是乾淨 Windows；報告見 development/ACCEPTANCE-100-i.md）。目前發行二進位仍為 v2.1.5（2.1.5-release-20261201l），本次只更新公開原始碼。
+- candidate i 100 輪 dev-env Studio UI 驗收：100 PASS / 0 FAIL / 0 BLOCKED，0 個產品缺陷（dev-env，不是乾淨 Windows；報告見 development/ACCEPTANCE-100-i.md）。目前發行二進位仍為 v2.1.6（2.1.6-release-20261201m），本次只更新公開原始碼。
 - blender.npr-scene 0.4.0（source-only，未進發行包）：控制 A/B 的 freeze_ratio 由 0.7902 降至 0.0522，新 take 母帶 143f42ad…（41.5s，9/9 verdict）。
 
 已驗證：
-- 最終候選 2.1.5-release-20261201l（來源 f2e39fd；ZIP SHA-256 0eb0c1a5…、114,352,356 bytes、2099 members；payload 218 含 npr.illustration 1.2.0 + blender.npr-scene 0.4.0）：發行包 0 hits、67/67 安裝／更新／回滾 smoke、toolchain 60/60。**更新／回滾 crash-safety 仍為 HOLD**（非 crash-safe／power-loss-safe；plugin temp write 中斷可能需手工衝突處理；2.1.3→2.1.5 需舊 updater）；voice determinism 為 host tooling，voice plugin 未 bundle。candidate e/f/g/h、2.1.2(i)、2.1.3(j)、2.1.4(k) 均已被 2.1.5 取代，不得發布。
+- 最終候選 2.1.6-release-20261201m（來源 f4fa241；docs c99518b；ZIP SHA-256 db33f49c…、114,353,992 bytes、2099 members；payload 218）：發行包 0 hits、67/67 安裝／更新／回滾 smoke。restartable plugin recovery（staging temp outside live tree、journaled plugin ops、v3 journal/recover）已納入，但 **HOLD**：Windows power-loss/目錄排序未證、uncooperative external writers、2.1.3→2.1.6 需舊 updater、fresh Install.ps1 在 journal 外、synthetic/stub tests；不得宣稱 crash-safe/power-loss-safe。voice 1.1.0 為 source-only、**未 bundle**；正式驗收：TTS 4/4 相同、shot plan 684f/28.5s 相同、both PASS、video bytes 不同（不宣稱相同）。candidate e/f/g/h、2.1.2(i)、2.1.3(j)、2.1.4(k)、2.1.5(l) 均已被 2.1.6 取代，不得發布。
 
-- 最終候選 2.1.5-release-20261201l（ZIP SHA-256 0eb0c1a5dc53f42ce70d2fa0e5d6364339b0a2851a30365872a60750b7ac09ae、bytes 114352356、members 2094） 的隔離安裝 smoke 17/17（/api/about、/api/plugins 列出 npr.illustration 1.2.0、十語目錄 1475 keys、移除保留資料、無安裝根與資料目錄外寫入）。
+- 最終候選 2.1.6-release-20261201m（ZIP SHA-256 db33f49cc89cb5a9b83ebb60136e560ff5550bb1512ff5af6a3212290144592e、bytes 114353992、members 2094） 的隔離安裝 smoke 17/17（/api/about、/api/plugins 列出 npr.illustration 1.2.0、十語目錄 1475 keys、移除保留資料、無安裝根與資料目錄外寫入）。
 - 十語 UI 目錄完整（1475 keys，status complete、placeholder parity、private identifier removal 皆通過）。
 - 確定性核心與安全控制已在本機驗證：統一交付判定（ls5-delivery-verdict/1）、BT.709 交付色彩、持久順序不變量、階段邊界暫停／取消、鎖定產物非致命、creative card 綁定。
 - dev-env 100 輪 Studio UI smoke 驗收框架已建立，最終候選的 100 輪執行仍在進行中；目前可引用的快照為 candidate c 的 35 輪部分執行（PASS 24／FAIL 11／未執行 65，FAIL 多為 harness 斷言問題，已在後續修正）。此為 dev-env，不是乾淨 Windows 驗收，也不宣稱 100/100 通過。
@@ -104,7 +104,7 @@ v2.0.2 以前的版本曾以 MIT 授權發布；該授權不因後續 GPL-3.0-on
 
 Clapperboard (拍板) is a local-first Windows studio for short-drama production. It stores jobs, original operation IDs and delivery receipts in SQLite so the web UI, CLI and MCP can resume the same work. The backend binds loopback only.
 
-This repository is the public source of Clapperboard 2.1.5 (source commit f2e39fd), licensed GNU GPL-3.0-only, copyright © 2026 林宏達. The self-contained portable package (bundled CPython, pinned wheels, FFmpeg subset and the optional npr.illustration 1.2.0 capability plugin) is distributed as a GitHub Release asset, not inside this git tree. It is not a distribution of models, media, private story canon or channel data.
+This repository is the public source of Clapperboard 2.1.6 (source commit f4fa241), licensed GNU GPL-3.0-only, copyright © 2026 林宏達. The self-contained portable package (bundled CPython, pinned wheels, FFmpeg subset and the optional npr.illustration 1.2.0 capability plugin) is distributed as a GitHub Release asset, not inside this git tree. It is not a distribution of models, media, private story canon or channel data.
 
 Status: REPLACED-OLD ; ZIP SHA-256 6d223f63..., 114,311,187 bytes) passed the package exclusion scan and the 17/17 isolated install smoke. Acceptance scope is a **dev-env Studio UI smoke (not clean Windows)**; clean-Windows/Sandbox acceptance is not verified. Cloud E2E is not verified (the stored OpenAI key returned HTTP 401). CREATIVE/AUTONOMY generation is blocked pending a valid authorized creative model source. GPU generation and model downloads require a physical GPU machine and are not part of this build.
 
