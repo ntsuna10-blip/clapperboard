@@ -24,12 +24,12 @@
       "frames": 107,
       "stack_component_loras": false,
       "evidence": {
-        "output": "D:\\LS5\\.local\\fusion-shot-20261130\\fusion-shot1.mp4",
         "sha256": "5f770d75e9634d1c7e683c1fe29a2a88152e1d9e8af7e6377ed7ff9899208735",
         "bytes": 1872206,
         "duration_s": 4.458333,
         "elapsed_s": 219.87,
-        "prompt_id": "2e11c523-4917-4900-8e11-056f094f61f9"
+        "prompt_id": "2e11c523-4917-4900-8e11-056f094f61f9",
+        "local_evidence_note": "local evidence retained outside public plugin"
       }
     },
     {
@@ -48,7 +48,7 @@
       "lora": null,
       "peak_vram_mib": 10408,
       "elapsed_s": 170.3,
-      "evidence": "ab-fasth3-shot1_00001_.mp4 / ab-test-report.json winner"
+      "evidence": "local A/B evidence retained; not redistributed"
     },
     {
       "id": "pika_h3_flex_ref2va_6step",
@@ -62,7 +62,7 @@
       "frames": 107,
       "peak_vram_mib": 10426,
       "elapsed_s": 173.46,
-      "evidence": "ab-pika-h3-flex-shot1_00001_.mp4 / ab-test-report.json"
+      "evidence": "local A/B evidence retained; not redistributed"
     },
     {
       "id": "native_h3",
