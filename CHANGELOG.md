@@ -1,5 +1,21 @@
 # Changelog / 變更紀錄
 
+## 2.4.3 — 2026-12-01（mainline VoxCPM2 formal voice；來源 commit 860cb21）
+
+Patch release. Build 2.4.3-release-20261201x; ZIP SHA-256 8a4118e01df03d3afb1a7f98d6c0f24d6132d5fae03333d38a9d4a5861a21cb9; 114,588,421 bytes.
+
+### Added
+
+- Optional mainline ggml-org llama-tts voice path (LS5_VOICE_ENGINE=llama-tts) using the official HF VoxCPM2 converted GGUF; role reference audio and deterministic seed are passed through. Python/omni fallback remains.
+- Director planning reserve adjusted so packaged mainline voice fits locked shots; no shot extension.
+- Formal packaged run: job nw-20261130-114008-87ec05; operation b40cd15c-c9e0-4d83-88ce-d02a210d4ae1; model deepseek-flash; usage 411/326; master 5ed75de618261b03c6d62764b158614afe00f231d4b4d67014714aa8e904c773; 9/9 PASS; voice pass.
+
+### Note
+
+- Mainline TTS remains an optional engine; the existing Python VoxCPM2 adapter is not retired until a separate minimal acceptance and rollback decision.
+- The optional voice.voxcpm2-mainline plugin manifest/adapter was validated locally but is not bundled as a second public plugin in this patch.
+
+
 ## 2.4.2 — 2026-12-01（Studio DeepSeek UI；來源 commit 860cb21）
 
 Patch release. Build 2.4.2-release-20261201w; ZIP SHA-256 678e7f2dd50b85f8ec2d0030925d047f9928659bcc99af283998922840853fba; 114,587,974 bytes.

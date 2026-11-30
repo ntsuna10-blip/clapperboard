@@ -10,6 +10,9 @@ import sys
 
 import release_env
 VOX_PY = release_env.tools("vox-native-tts") / "Scripts" / "python.exe"
+LLAMA_TTS = Path(os.environ.get("LS5_VOXCPM2_TTS") or "llama-tts.exe")
+MAINLINE_MODEL = Path(os.environ.get("LS5_VOXCPM2_MODEL") or "VoxCPM2.gguf")
+MAINLINE_MMPROJ = Path(os.environ.get("LS5_VOXCPM2_MMPROJ") or "mmproj-VoxCPM2.gguf")
 VOX_MODEL = release_env.models("VoxCPM2")
 DEFAULT_VOICE_FEMALE = Path(
     release_env.data("voices", "female-reference.wav")
@@ -60,6 +63,11 @@ def synthesize_job_dialogue(ws: Path, data_dir: Path) -> dict[str, int]:
     if not tasks:
         return {"synthesized": 0}
 
+    if str(os.environ.get("LS5_VOICE_ENGINE") or "").lower() in {"llama-tts", "mainline"}:
+        from production.auto_producer import gpu_lock
+        with gpu_lock(data_dir):
+            return _synthesize_mainline(tasks, data_dir)
+
     if not VOX_PY.is_file() or not (VOX_MODEL / "model.safetensors").is_file():
         raise FileNotFoundError(f"Local VoxCPM2 runtime missing: {VOX_PY} / {VOX_MODEL}")
 
@@ -77,6 +85,28 @@ def synthesize_job_dialogue(ws: Path, data_dir: Path) -> dict[str, int]:
             check=True,
             timeout=600,
         )
+    return {"synthesized": len(tasks)}
+
+
+def _synthesize_mainline(tasks: list[dict], data_dir: Path) -> dict[str, int]:
+    """Optional mainline llama-tts path; Python worker remains the fallback."""
+    if not LLAMA_TTS.is_file() or not MAINLINE_MODEL.is_file() or not MAINLINE_MMPROJ.is_file():
+        raise FileNotFoundError("mainline llama-tts / VoxCPM2 GGUF missing")
+    for item in tasks:
+        text = str(item["text"]).replace("\n", "")
+        out_wav = Path(str(item["out_wav"]))
+        out_wav.parent.mkdir(parents=True, exist_ok=True)
+        cmd = [str(LLAMA_TTS), "-m", str(MAINLINE_MODEL), "-mm", str(MAINLINE_MMPROJ),
+               "-p", text, "-o", str(out_wav), "-s", str(int(item["seed"])), "-t", "8"]
+        if str(os.environ.get("LS5_VOICE_DEVICE") or "cpu").lower() != "cuda":
+            cmd += ["-ngl", "0"]
+        ref = Path(str(item.get("ref_wav") or ""))
+        if ref.is_file():
+            cmd += ["--tts-speaker-file", str(ref)]
+        subprocess.run(cmd, check=True, timeout=280,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if not out_wav.is_file() or out_wav.stat().st_size <= 44:
+            raise RuntimeError(f"mainline TTS produced no WAV for line {item['index']}")
     return {"synthesized": len(tasks)}
 
 

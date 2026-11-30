@@ -169,7 +169,7 @@ SERIES_CHECK_RELATIVE = "inputs/series_check.json"
 # Shot rhythm: a planning estimate for spoken Mandarin dialogue (5-6 chars/s) plus
 # one holdable moment per physical action beat. The estimate is a creative target;
 # the measured voice window is always the floor.
-SPEECH_MS_PER_CHAR = 320  # conservative director-planning estimate; voice gate keeps its own calibrated 180 ms/char
+SPEECH_MS_PER_CHAR = 360  # conservative director-planning estimate; voice gate keeps its own calibrated 180 ms/char
 ACTION_BEAT_MS = 350
 # Voice stage speech-extent measurement lives in production.output_sanity so the
 # dialogue window and the output-sanity gate measure the same samples identically.
