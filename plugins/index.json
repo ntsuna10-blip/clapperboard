@@ -1,0 +1,108 @@
+{
+  "schema": "clapperboard-plugin-index/1",
+  "generated_at": "2026-11-30T20:15:00+08:00",
+  "source": "https://github.com/ntsuna10-blip/clapperboard",
+  "plugins": [
+    {
+      "id": "npr.illustration",
+      "version": "1.2.0",
+      "path": "plugins/npr.illustration/1.2.0",
+      "license": "GPL-3.0-only",
+      "kind": "capability-adapter",
+      "capabilities": [
+        "gen.npr_illustration"
+      ],
+      "files": [
+        {
+          "path": "adapter.py",
+          "sha256": "7b5cb9046ffe30e17bf18a036c6c97a3121ebddd4b898904762aa73ba14e28ef",
+          "bytes": 10998
+        },
+        {
+          "path": "manifest.json",
+          "sha256": "d5ff942497d6a49b496b31598fc852ddda84819f4aef67154097fb7ed9c69806",
+          "bytes": 1241
+        },
+        {
+          "path": "picture.py",
+          "sha256": "ea002cf964814c73349e192e632cf318d64e9ccf0ab3610da797935d8a934f0b",
+          "bytes": 9305
+        },
+        {
+          "path": "README.md",
+          "sha256": "c6f8cdf71cc525105b94cac09afe89589ca5bea0da761c1f8b0185c567c28f35",
+          "bytes": 1697
+        }
+      ]
+    },
+    {
+      "id": "blender.npr-scene",
+      "version": "0.4.0",
+      "path": "plugins/blender.npr-scene/0.4.0",
+      "license": "GPL-3.0-only",
+      "kind": "capability-adapter",
+      "capabilities": [
+        "gen.blender_animation"
+      ],
+      "files": [
+        {
+          "path": "adapter.py",
+          "sha256": "38c6e9ab3955d82721b7f4f9b7736d3a467a0f0fe18e57486dfdbde23ded84be",
+          "bytes": 23370
+        },
+        {
+          "path": "manifest.json",
+          "sha256": "f641427691691b185d9eea1998d31be82d6d29d9124cb103a69d5ff68de5cb2c",
+          "bytes": 1658
+        },
+        {
+          "path": "motion.py",
+          "sha256": "b567389d7889fdb49d5c83596f843489032fd20b6e0ec21a2ef5146030f16c40",
+          "bytes": 7683
+        },
+        {
+          "path": "README.md",
+          "sha256": "c3d191547b6d1297d3f2dbb98cb51efbdf161bf38c5c49f13615696b8f48bdc1",
+          "bytes": 1620
+        },
+        {
+          "path": "scene.py",
+          "sha256": "3cffa5fa4e8bc3776cce7f4278a643eea18d02e75b13086249c6391cd5810f28",
+          "bytes": 24799
+        }
+      ]
+    },
+    {
+      "id": "voice.voxcpm2",
+      "version": "1.1.1",
+      "path": "plugins/voice.voxcpm2/1.1.1",
+      "license": "GPL-3.0-only",
+      "kind": "capability-adapter",
+      "capabilities": [
+        "voice.voxcpm2_local"
+      ],
+      "files": [
+        {
+          "path": "adapter.py",
+          "sha256": "fe237060121dac9677951b807dcf6ac8e3d0c4755ae343076307183c3ae5588c",
+          "bytes": 6536
+        },
+        {
+          "path": "manifest.json",
+          "sha256": "5f73ee56d746cc3defc1d2c47d4c066ec5fcd8c5abf1134a752bdf668ac13f21",
+          "bytes": 3364
+        },
+        {
+          "path": "README.md",
+          "sha256": "fbc4e4a0cb25f281539898ad609d05e5c89ab95cf2cd8245690cdab004bb46fb",
+          "bytes": 700
+        },
+        {
+          "path": "worker.py",
+          "sha256": "3a1c6c79a7f66565270adca3b397a2d17ae10881a7f5b5cc36f6a35dd821aa8c",
+          "bytes": 7871
+        }
+      ]
+    }
+  ]
+}
