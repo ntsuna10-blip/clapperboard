@@ -67,13 +67,12 @@ Warnings are recorded in the receipt and the series state; errors and anti-formu
 raise before a job is created, and --allow-similar records an explicit override.  --reuse-from
 merges the prior accepted director-card style profile and voice settings into the new story
 one field at a time (the story may override individual fields).  The series state root is
-caller supplied (default <local-workspace>\series-state) and the formal data root <data-dir> is
+caller supplied (default <series-state-dir>) and the formal data root <data-dir> is
 never written.
 """
 from __future__ import annotations
 
 import argparse
-import array
 from contextlib import closing
 import hashlib
 import json
@@ -85,7 +84,6 @@ import subprocess
 import sys
 import time
 import uuid
-import wave
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Sequence
@@ -98,8 +96,11 @@ from provider_settings import ProviderSettings  # noqa: E402  (path bootstrap ab
 from production import (  # noqa: E402  (path bootstrap above)
     assemble_comfy,
     auto_producer,
+    capability_catalog,
     creative_binding,
+    output_sanity,
     plugin_dispatch,
+    plugin_effects,
     plugin_registry,
     review_video_qc,
     series_music,
@@ -110,17 +111,19 @@ STORY_SCHEMA = "ls5-new-work-story/1"
 RECEIPT_SCHEMA = "ls5-new-work-production/1"
 STAGES_SCHEMA = "ls5-new-work-stages/1"
 BOOTSTRAP_SCHEMA = "ls5-new-work-plugin-bootstrap/1"
-VOICE_CAPABILITY = "voice.voxcpm2_local"
-VOICE_PLUGIN = "voice.voxcpm2"
-STAGE_PLUGINS: dict[str, tuple[str, str]] = {
-    "KEYFRAMES": ("gen.npr_illustration", "npr.illustration"),
-    "CLIPS": ("gen.blender_animation", "blender.npr-scene"),
-}
-REQUIRED_PLUGINS: tuple[tuple[str, str], ...] = (
-    (VOICE_CAPABILITY, VOICE_PLUGIN),
-    (STAGE_PLUGINS["KEYFRAMES"][0], STAGE_PLUGINS["KEYFRAMES"][1]),
-    (STAGE_PLUGINS["CLIPS"][0], STAGE_PLUGINS["CLIPS"][1]),
-)
+# L0/L1 content pack wiring: when a story spec declares no style, an installed data-only
+# pack may supply the style_profile role through the same DirectorPlan/creative_binding
+# path as an authored style. Explicit user/story style always wins; provenance is recorded
+# in inputs/content_source.json and the receipt. No plugin code runs for this.
+CONTENT_CAPABILITY = "content.style-profiles"
+CONTENT_ROLE_STYLE = "style_profile"
+CONTENT_SOURCE_SCHEMA = "ls5-content-source/1"
+CONTENT_SOURCE_RELATIVE = "inputs/content_source.json"
+# The P0 stage/plugin identity comes from the single capability catalog (P1). new-work keeps its
+# fail-closed identity check (resolved plugin must equal the expected plugin id) unchanged.
+VOICE_CAPABILITY, VOICE_PLUGIN = capability_catalog.required_production_plugins()[0]
+STAGE_PLUGINS: dict[str, tuple[str, str]] = capability_catalog.plugin_stage_plugins()
+REQUIRED_PLUGINS: tuple[tuple[str, str], ...] = capability_catalog.required_production_plugins()
 DEFAULT_PLUGINS_FROM = Path(r"<data-dir>/plugins")
 STORY_SHOTS_MIN = 2
 STORY_SHOTS_MAX = 3
@@ -163,13 +166,13 @@ SERIES_CHECK_RELATIVE = "inputs/series_check.json"
 # Shot rhythm: a planning estimate for spoken Mandarin dialogue (5-6 chars/s) plus
 # one holdable moment per physical action beat. The estimate is a creative target;
 # the measured voice window is always the floor.
-SPEECH_MS_PER_CHAR = 180
+SPEECH_MS_PER_CHAR = output_sanity.DEFAULT_SPEECH_MS_PER_CHAR
 ACTION_BEAT_MS = 350
-# Voice stage speech-extent measurement: keep samples above -45 dBFS and a 20 ms
-# guard after the last speech sample; trailing silence is TTS padding, not performance.
-SILENCE_ABS_THRESHOLD = 184
-SPEECH_EDGE_PAD_MS = 20
-MIN_SIGNAL_PEAK = 1000
+# Voice stage speech-extent measurement lives in production.output_sanity so the
+# dialogue window and the output-sanity gate measure the same samples identically.
+SILENCE_ABS_THRESHOLD = output_sanity.SILENCE_ABS_THRESHOLD
+SPEECH_EDGE_PAD_MS = output_sanity.SPEECH_EDGE_PAD_MS
+MIN_SIGNAL_PEAK = output_sanity.MIN_SIGNAL_PEAK
 # Voice reproducibility: one stable seed per dialogue line, derived from the staged story
 # spec sha + line index + text. The same story spec therefore produces the same TTS
 # request; the voice plugin (1.1.0+) reseeds torch/numpy/random from it before generate.
@@ -412,6 +415,83 @@ def load_story_file(path: Path) -> dict[str, Any]:
     return validate_story_spec(raw)
 
 
+# ---------------------------------------------------------------------------
+# L0/L1 content pack content (style role) — read-only, explicit style always wins
+# ---------------------------------------------------------------------------
+
+def content_data_dir(run_dir: Path | str, *, source: Path | None = None) -> Path | None:
+    """Data dir whose <data>/plugins registry supplies content packs, or None.
+
+    An isolated run dir uses its own bootstrapped registry. Before the bootstrap (or for
+    the formal `story` command) the read-only default plugin source stands in, because
+    bootstrap copies that same registry byte for byte into the run dir afterwards. A
+    caller-supplied source may be either a data dir (contains plugins/) or a plugins root;
+    an unreadable explicit source fails closed instead of silently disabling content.
+    """
+    from production import plugin_registry
+
+    if source is not None:
+        path = Path(source)
+        if (plugin_registry.plugins_root(path) / "state.json").is_file():
+            return path
+        if path.name == "plugins" and (path / "state.json").is_file():
+            return path.parent
+        raise NewWorkError("CONTENT_SOURCE_INVALID",
+                           f"content source has no plugin registry state: {path}")
+    root = Path(run_dir)
+    if (plugin_registry.plugins_root(root) / "state.json").is_file():
+        return root
+    default_root = Path(DEFAULT_PLUGINS_FROM)
+    if (default_root / "state.json").is_file():
+        return default_root.parent
+    return None
+
+
+def resolve_content_style(run_dir: Path | str, *, content_from: Path | None = None,
+                          selector: str | None = None) -> dict[str, Any] | None:
+    """Resolve the style_profile role through production.plugin_registry (read-only).
+
+    Returns None when no plugin data root exists at all. An installed but corrupt pack
+    fails closed: silently falling back to built-in defaults would hide tampering.
+    """
+    data_dir = content_data_dir(run_dir, source=content_from)
+    if data_dir is None:
+        return None
+    try:
+        return plugin_registry.resolve_content(data_dir, CONTENT_CAPABILITY,
+                                               CONTENT_ROLE_STYLE, selector=selector)
+    except plugin_registry.PluginError as exc:
+        raise NewWorkError("CONTENT_PACK_INVALID",
+                           f"installed content pack rejected: {exc}") from exc
+
+
+def content_source_block(resolution: dict[str, Any] | None, *,
+                         explicit_style: bool) -> dict[str, Any]:
+    """Receipt/inputs evidence for the director style source (ls5-content-source/1)."""
+    header = {"schema": CONTENT_SOURCE_SCHEMA, "role": CONTENT_ROLE_STYLE,
+              "capability": CONTENT_CAPABILITY}
+    if explicit_style:
+        return {**header, "source": "story_spec",
+                "reasons": ["story spec declares style; explicit user/story style always wins"]}
+    if resolution is not None and resolution.get("status") == "resolved":
+        return {
+            **header, "source": "plugin",
+            "plugin": resolution.get("plugin"), "version": resolution.get("version"),
+            "kind": resolution.get("kind"), "license": resolution.get("license"),
+            "asset": resolution.get("asset"),
+            "asset_schema": resolution.get("asset_schema"),
+            "media_type": resolution.get("media_type"),
+            "sha256": resolution.get("sha256"), "digest": resolution.get("digest"),
+            "bytes": resolution.get("bytes"),
+            "manifest_sha256": resolution.get("manifest_sha256"),
+            "selector": resolution.get("selector"),
+        }
+    return {**header, "source": "none",
+            "reasons": list((resolution or {}).get("reasons")
+                            or ["no installed content pack provides a style profile"]),
+            "skipped": list((resolution or {}).get("skipped") or [])}
+
+
 def shot_duration_plan(spec: dict[str, Any]) -> list[dict[str, Any]]:
     """Derive one shot duration target per shot from the story content, not a constant.
 
@@ -455,16 +535,24 @@ def shot_duration_plan(spec: dict[str, Any]) -> list[dict[str, Any]]:
     return plan
 
 
-def build_director_plan(spec: dict[str, Any]) -> dict[str, Any]:
+def build_director_plan(spec: dict[str, Any],
+                         *, content_style: dict[str, Any] | None = None) -> dict[str, Any]:
     """Compile the story into a validated director card for creative_binding/KEYFRAMES.
 
     The card is creative direction, not generated media: production.creative_binding
     validates it through production.director_bridge.DirectorPlan and the whitelisted
     look reaches the npr.illustration request under params.creative.
+
+    content_style is the already-validated style_profile payload of an installed L0/L1
+    content pack. It is used only when the story spec has no style of its own: an
+    explicit user/story style (including a series-reused one) always wins, and the same
+    DirectorPlan/creative_binding path then carries either style to KEYFRAMES and CLIPS.
     """
     from production import director_bridge
 
     style_raw = spec.get("style") if isinstance(spec.get("style"), dict) else {}
+    if not style_raw and isinstance(content_style, dict):
+        style_raw = content_style
     lens = [int(value) for value in style_raw.get("lens_mm") or [35, 50]]
     moves = [str(value) for value in style_raw.get("moves") or ["locked", "slow-push"]]
     kelvin_range = style_raw.get("light_kelvin") or [3800, 4800]
@@ -563,8 +651,17 @@ def build_director_plan(spec: dict[str, Any]) -> dict[str, Any]:
 
 
 def stage_story(run_dir: Path, *, spec_path: Path | None = None,
-                spec: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Stage a validated story spec plus its director card under <run>/inputs/."""
+                spec: dict[str, Any] | None = None,
+                content_from: Path | None = None,
+                require_content: bool = False) -> dict[str, Any]:
+    """Stage a validated story spec plus its director card under <run>/inputs/.
+
+    With no style declared by the story, an installed data-only content pack may supply
+    the style_profile role (L0/L1). The payload enters the same DirectorPlan as an
+    authored style, so creative_binding compiles KEYFRAMES/CLIPS from it unchanged.
+    Provenance is written to inputs/content_source.json only when a pack was applied;
+    requiring content fails closed when no pack resolves. An explicit style always wins.
+    """
     from production.director_bridge import DirectorPlan
 
     scope = RunScope(run_dir)
@@ -574,9 +671,28 @@ def stage_story(run_dir: Path, *, spec_path: Path | None = None,
         spec = load_story_file(Path(spec_path))
     else:
         spec = validate_story_spec(spec)
-    plan = build_director_plan(spec)
+    explicit_style = isinstance(spec.get("style"), dict) and bool(spec["style"])
+    resolution: dict[str, Any] | None = None
+    if not explicit_style:
+        resolution = resolve_content_style(run_dir, content_from=content_from)
+        if require_content and (resolution is None
+                                or resolution.get("status") != "resolved"):
+            raise NewWorkError(
+                "CONTENT_REQUIRED",
+                f"require_content is set but no installed content pack provides the "
+                f"{CONTENT_ROLE_STYLE} role (capability {CONTENT_CAPABILITY})")
+    style_payload = (resolution.get("data")
+                     if resolution is not None and resolution.get("status") == "resolved"
+                     else None)
+    plan = build_director_plan(spec, content_style=style_payload)
     spec_path_out = scope.write_json("inputs/story_spec.json", spec)
     plan_path_out = scope.write_json("inputs/director_plan.json", plan)
+    content_source = content_source_block(resolution, explicit_style=explicit_style)
+    marker = scope.path(CONTENT_SOURCE_RELATIVE)
+    if content_source["source"] == "plugin":
+        scope.write_json(CONTENT_SOURCE_RELATIVE, content_source)
+    elif marker.is_file():
+        marker.unlink()  # a re-stage without pack content owns the inputs dir, not a stale block
     creative = creative_binding.block_for_plan(
         DirectorPlan.model_validate(plan), "KEYFRAMES",
         [shot["shot"] for shot in spec["shots"]])
@@ -587,6 +703,7 @@ def stage_story(run_dir: Path, *, spec_path: Path | None = None,
         "director_plan_sha256": _sha256_file(plan_path_out),
         "creative_sha256": creative_binding.digest(creative) if creative else None,
         "creative_shots": [row["shot"] for row in (creative or {}).get("shots", [])],
+        "content_source": content_source,
         "shot_plan": shot_duration_plan(spec),
         "title": spec["title"],
         "shots": len(spec["shots"]),
@@ -824,34 +941,132 @@ def _plugin_version_files(version_dir: Path) -> dict[str, str]:
     return files
 
 
+def _stage_for_capability(capability: str) -> str | None:
+    for stage, definition in capability_catalog.STAGE_CAPABILITIES.items():
+        if capability in definition["capabilities"]:
+            return stage
+    return None
+
+
+def _stage_discovery(data_dir: Path, stage: str) -> dict[str, Any]:
+    """Deterministic ordered candidate discovery for one formal stage (discovery v1).
+
+    Read-only; a registry failure degrades to a structured reason so the caller can record
+    it and fail closed instead of crashing before a job exists.
+    """
+    try:
+        return capability_catalog.discover(Path(data_dir), stage=str(stage))
+    except (plugin_registry.PluginError, OSError) as exc:
+        return {"schema": capability_catalog.DISCOVERY_SCHEMA, "stage": str(stage),
+                "role": None, "requested": [], "expected_plugin": None,
+                "matches_expected": None, "selected": None, "capability": None,
+                "fallback_chain": [], "considered": [], "skipped": [], "retired": [],
+                "alternatives": {"declared": [], "used": [], "skipped": []},
+                "reasons": [f"plugin registry unavailable: {type(exc).__name__}: {exc}"]}
+
+
+def stage_capability_resolution(data_dir: Path) -> dict[str, Any]:
+    """Per-stage deterministic resolution record for the run receipt and evidence file.
+
+    The record is ls5-capability-resolution-v1 (P1) plus the discovery decision: the ordered
+    fallback chain, considered/skipped candidates with reasons, and the selected plugin and
+    version. It is produced before any stage runs, so a failed run still shows what the core
+    intended; the per-stage execution record later adds the fallback actually used.
+    """
+    stages: dict[str, Any] = {}
+    for stage in capability_catalog.STAGE_CAPABILITIES:
+        stages[stage] = capability_catalog.capability_resolution_record(
+            _stage_discovery(data_dir, stage))
+    return {"schema": capability_catalog.RESOLUTION_SCHEMA,
+            "discovery_schema": capability_catalog.DISCOVERY_SCHEMA,
+            "at": _now(), "stages": stages}
+
+
 def plugin_evidence(data_dir: Path) -> dict[str, Any]:
-    """Describe the installed plugins this run must use, with file SHAs."""
+    """Describe the installed plugins this run must use, with file SHAs and resolution evidence.
+
+    Every required row carries the deterministic discovery decision (ordered fallback chain,
+    considered candidates with skip reasons, selected plugin and version) so the receipt
+    records *why* a plugin was chosen, not only which one ran. A row is ok when at least one
+    eligible candidate exists; matches_expected records whether that candidate is still the
+    P0 identity plugin, and a compatible alternative keeps the stage runnable instead of
+    failing closed (the run records that identity deviation).
+    """
     versions = plugin_registry.installed_versions(data_dir)
-    evidence: dict[str, Any] = {"installed_versions": versions, "required": {}}
+    evidence: dict[str, Any] = {"installed_versions": versions, "required": {},
+                                 "resolver_schema": capability_catalog.RESOLUTION_SCHEMA,
+                                 "discovery_schema": capability_catalog.DISCOVERY_SCHEMA}
     for capability, expected_id in REQUIRED_PLUGINS:
-        row: dict[str, Any] = {"capability": capability, "plugin": expected_id}
+        row: dict[str, Any] = {"capability": capability, "plugin": expected_id,
+                                "expected_plugin": expected_id}
+        stage = _stage_for_capability(capability)
         try:
-            selected = plugin_registry.select_plugin(data_dir, capability)
+            resolution = (capability_catalog.resolve_stage(data_dir, stage, expected_plugin=expected_id)
+                          if stage is not None else
+                          capability_catalog.resolve_capability(data_dir, capability))
         except (plugin_registry.PluginError, OSError) as exc:
-            row.update({"ok": False, "error": f"select_plugin: {exc}"})
+            row.update({"ok": False, "error": f"resolver: {type(exc).__name__}: {exc}"})
             evidence["required"][expected_id] = row
             continue
-        if selected is None:
-            row.update({"ok": False, "error": "no enabled plugin offers the capability"})
+        resolved = resolution.get("resolved")
+        row["stage"] = stage
+        row["resolver"] = {
+            "schema": resolution.get("schema"),
+            "stage": stage,
+            "capability": resolution.get("capability"),
+            "expected_plugin": expected_id,
+            "matches_expected": resolution.get("matches_expected"),
+            "resolved": resolved,
+            "considered": resolution.get("considered") or [],
+            "skipped": resolution.get("skipped") or [],
+            "retired": resolution.get("retired") or [],
+            "reasons": resolution.get("reasons") or [],
+        }
+        if stage is not None:
+            discovery = _stage_discovery(data_dir, stage)
+        else:
+            discovery = capability_catalog.discover(
+                data_dir, capability_ids=[capability], include_alternatives=False)
+        row["discovery"] = {
+            "schema": discovery.get("schema"),
+            "stage": stage,
+            "requested": discovery.get("requested") or [],
+            "expected_plugin": expected_id,
+            "matches_expected": discovery.get("matches_expected"),
+            "selected": discovery.get("selected"),
+            "fallback_chain": discovery.get("fallback_chain") or [],
+            "considered": discovery.get("considered") or [],
+            "skipped": discovery.get("skipped") or [],
+            "retired": discovery.get("retired") or [],
+            "alternatives": discovery.get("alternatives") or {},
+            "reasons": discovery.get("reasons") or [],
+        }
+        row["capability_resolution"] = capability_catalog.capability_resolution_record(discovery)
+        selected = discovery.get("selected")
+        if not isinstance(selected, dict):
+            selected = resolved if isinstance(resolved, dict) else None
+        if not isinstance(selected, dict):
+            row.update({"ok": False, "error": "no eligible plugin offers the capability",
+                        "resolver_reasons": resolution.get("reasons") or [],
+                        "discovery_reasons": discovery.get("reasons") or []})
             evidence["required"][expected_id] = row
             continue
-        row["selected"] = selected["id"]
+        selected_id = str(selected.get("plugin"))
+        row["selected"] = selected_id
+        row["matches_expected"] = selected_id == expected_id
         try:
-            manifest = plugin_registry.installed_manifest(data_dir, selected["id"])
+            manifest = plugin_registry.installed_manifest(data_dir, selected_id)
         except (plugin_registry.PluginError, OSError) as exc:
             row.update({"ok": False, "error": f"manifest: {exc}"})
             evidence["required"][expected_id] = row
             continue
         version = str(selected.get("version") or "")
-        version_dir = plugin_registry.plugins_root(data_dir) / selected["id"] / "versions" / version
+        version_dir = plugin_registry.plugins_root(data_dir) / selected_id / "versions" / version
         entry = manifest.get("entry")
-        ok = (selected["id"] == expected_id and manifest.get("kind") == "capability-adapter"
-              and capability in (manifest.get("capabilities") or [])
+        declared = {capability_catalog.canonical_id(str(item))
+                    for item in manifest.get("capabilities") or []}
+        ok = (manifest.get("kind") == "capability-adapter"
+              and str(selected.get("capability") or capability) in declared
               and isinstance(entry, str) and bool(entry.strip()) and version_dir.is_dir())
         compat: dict[str, Any] = {"ok": False, "reason": "manifest rejected"}
         if ok:
@@ -873,20 +1088,27 @@ def plugin_evidence(data_dir: Path) -> dict[str, Any]:
             "files": _plugin_version_files(version_dir) if version_dir.is_dir() else {},
             "compatibility": compat,
             "formal_stage_capability": (
-                auto_producer._plugin_stage_capability(data_dir, "KEYFRAMES")
-                if capability == STAGE_PLUGINS["KEYFRAMES"][0] else
-                auto_producer._plugin_stage_capability(data_dir, "CLIPS")
-                if capability == STAGE_PLUGINS["CLIPS"][0] else None),
+                discovery.get("selected", {}).get("capability")
+                if stage in auto_producer.PLUGIN_STAGE_CAPABILITIES else None),
         })
         evidence["required"][expected_id] = row
     evidence["ok"] = all(row.get("ok") for row in evidence["required"].values())
     evidence["unavailable"] = sorted(plugin for plugin, row in evidence["required"].items()
                                      if not row.get("ok"))
+    evidence["identity"] = {
+        expected: bool(evidence["required"][expected].get("matches_expected"))
+        for expected in evidence["required"]}
     return evidence
 
 
 def require_plugins(data_dir: Path) -> dict[str, Any]:
-    """Fail closed before a job exists when any required plugin is unavailable."""
+    """Fail closed before a job exists when a required stage has no compatible plugin.
+
+    The P0 expected plugin identity is evidence, not a hard gate: a user lock, configured
+    priority or a compatible alternative may legitimately select a different plugin, and the
+    stage record and receipt carry that identity deviation. What stays fail-closed is the
+    absence of any eligible candidate for a required stage.
+    """
     evidence = plugin_evidence(data_dir)
     if not evidence["ok"]:
         raise NewWorkError(
@@ -894,16 +1116,16 @@ def require_plugins(data_dir: Path) -> dict[str, Any]:
             "required installed plugin unavailable: " + ", ".join(evidence["unavailable"]),
             details={"plugins": evidence},
         )
-    for stage, (capability, plugin) in STAGE_PLUGINS.items():
-        formal = evidence["required"][plugin].get("formal_stage_capability")
-        if formal != capability:
-            raise NewWorkError(
-                "PLUGIN_UNAVAILABLE",
-                f"{stage} would not select {plugin} ({capability}) in the formal stage "
-                f"machine (got {formal!r})",
-                stage=stage,
-                details={"plugins": evidence},
-            )
+    missing_stages = [stage for stage, (_capability, expected) in STAGE_PLUGINS.items()
+                      if not isinstance((evidence["required"].get(expected) or {}).get("selected"),
+                                        str)]
+    if missing_stages:
+        raise NewWorkError(
+            "PLUGIN_UNAVAILABLE",
+            "required stage(s) have no compatible installed plugin: "
+            + ", ".join(missing_stages),
+            details={"plugins": evidence},
+        )
     return evidence
 
 
@@ -982,31 +1204,62 @@ def _fallback_forbidden(stage: str, detail: str):
 
 
 def plugin_stage_executor(stage: str, recorder: StageRecorder):
-    """Formal _plugin_capable stage with the core fallback replaced by fail-closed."""
-    capability, plugin_id = STAGE_PLUGINS[stage]
-    inner = auto_producer._plugin_capable(stage, _fallback_forbidden(stage, plugin_id))
+    """Formal _plugin_capable stage with a compatible installed plugin as the only vendor.
+
+    The core fallback stays forbidden, but the deterministic discovery chain makes the
+    fallback real inside the plugin layer: when the first candidate is missing or disabled
+    at dispatch, the next compatible candidate serves the stage and the deviation is
+    recorded. A stage that would need the core fails closed, and every recorded candidate
+    must be in the chain discovery produced for the stage.
+    """
+    capability, expected_plugin = STAGE_PLUGINS[stage]
+    inner = auto_producer._plugin_capable(stage, _fallback_forbidden(stage, expected_plugin))
 
     def run(job: dict[str, Any], data_dir: Path) -> dict[str, Any]:
         started = time.monotonic()
+        discovery = _stage_discovery(data_dir, stage)
         result = inner(job, data_dir)
         stage_plugin = result.get("stage_plugin") if isinstance(result, dict) else None
         if not isinstance(stage_plugin, dict) or stage_plugin.get("fallback"):
             raise auto_producer.AutoStageError(
                 "COMFY_SUBMIT_REJECTED",
-                f"{stage} did not complete through {plugin_id}: {stage_plugin!r}")
-        if stage_plugin.get("plugin") != plugin_id:
+                f"{stage} did not complete through a compatible installed plugin: "
+                f"{stage_plugin!r}")
+        plugin_id = stage_plugin.get("plugin")
+        chain = [row for row in discovery.get("fallback_chain") or []
+                 if isinstance(row, dict) and row.get("plugin")]
+        chain_plugins = {str(row.get("plugin")) for row in chain}
+        if chain_plugins and plugin_id not in chain_plugins:
             raise auto_producer.AutoStageError(
                 "COMFY_SUBMIT_REJECTED",
-                f"{stage} ran plugin {stage_plugin.get('plugin')!r}, expected {plugin_id!r}")
+                f"{stage} ran plugin {plugin_id!r}, which is not in the deterministic "
+                f"discovery chain {sorted(chain_plugins)}")
+        stage_discovery = stage_plugin.get("discovery")
+        if not isinstance(stage_discovery, dict):
+            stage_discovery = discovery
+        fallback_used = stage_plugin.get("fallback_used")
+        if fallback_used is None and isinstance(stage_discovery, dict):
+            fallback_used = stage_discovery.get("fallback_used")
+        capability_resolution = stage_plugin.get("capability_resolution")
+        if not isinstance(capability_resolution, dict):
+            capability_resolution = capability_catalog.capability_resolution_record(
+                stage_discovery, fallback_used=fallback_used)
         artifacts = {key: result[key] for key in
                      ("clips", "keyframes", "reused_clips", "reused_keyframes") if key in result}
         recorder.record(stage, {
             "executor": "production.auto_producer._plugin_capable",
             "capability": stage_plugin.get("capability"),
-            "plugin": stage_plugin.get("plugin"),
+            "plugin": plugin_id,
+            "expected_plugin": expected_plugin,
+            "matches_expected": plugin_id == expected_plugin,
             "plugin_version": plugin_registry.installed_versions(data_dir).get(plugin_id),
             "creative_sha256": stage_plugin.get("creative_sha256"),
             "creative_reply": stage_plugin.get("creative_reply"),
+            "resolver": stage_plugin.get("resolver"),
+            "discovery": stage_discovery,
+            "capability_resolution": capability_resolution,
+            "fallback_used": fallback_used,
+            "invocations": 1,
             "out_dir": stage_plugin.get("out_dir"),
             "artifacts": artifacts,
             "elapsed_s": round(time.monotonic() - started, 3),
@@ -1019,40 +1272,15 @@ def plugin_stage_executor(stage: str, recorder: StageRecorder):
 def _speech_extent_ms(wav: Path) -> dict[str, int]:
     """Measure the spoken extent of one TTS line (trailing silence is padding).
 
-    The voice plugin writes the whole model output; VoxCPM2 can leave seconds of
-    trailing near-silence that is not performance. The timeline must follow the
-    performed content, so the voice stage records the last sample above -45 dBFS
-    (plus a 20 ms guard) as the line's speech window. Unreadable/too-quiet WAVs keep
-    their raw duration rather than inventing a shorter dialogue.
+    The implementation lives in production.output_sanity so the output-sanity gate
+    measures exactly the same samples as the timeline's dialogue window.
     """
-    try:
-        with wave.open(str(wav), "rb") as handle:
-            rate = handle.getframerate()
-            channels = handle.getnchannels()
-            width = handle.getsampwidth()
-            frames = handle.getnframes()
-            raw = handle.readframes(frames)
-    except (OSError, wave.Error):
-        return {}
-    if rate <= 0 or channels != 1 or width != 2 or frames <= 0:
-        return {}
-    samples = array.array("h")
-    samples.frombytes(raw)
-    if len(samples) != frames:
-        return {}
-    peak = max(abs(value) for value in samples)
-    raw_ms = round(frames * 1000 / rate)
-    if peak < MIN_SIGNAL_PEAK:
-        return {"raw_ms": raw_ms, "speech_ms": raw_ms, "peak": peak}
-    last = len(samples) - 1
-    while last >= 0 and abs(samples[last]) <= SILENCE_ABS_THRESHOLD:
-        last -= 1
-    if last < 0:
-        return {"raw_ms": raw_ms, "speech_ms": raw_ms, "peak": peak}
-    pad = int(SPEECH_EDGE_PAD_MS * rate / 1000)
-    last = min(len(samples) - 1, last + pad)
-    speech_ms = round((last + 1) * 1000 / rate)
-    return {"raw_ms": raw_ms, "speech_ms": min(speech_ms, raw_ms), "peak": peak}
+    return output_sanity.measure_speech_extent(wav)
+
+
+def _plan_shot_ms(workspace: Path) -> dict[int, int]:
+    """Per-shot director-plan durations (ms) for the dialogue-window budget check."""
+    return output_sanity.load_plan_ms_by_shot(workspace / "inputs" / "director_plan.json")
 
 
 def dialogue_seed(story_spec_sha256: str, index: int, text: str) -> int:
@@ -1096,8 +1324,26 @@ def voice_audio_prep_executor(recorder: StageRecorder, *, device: str = "cuda",
         # Same story spec -> same per-line seed -> same TTS request. The seed is stable
         # across takes: the staged story spec sha256 is a function of the story data only.
         story_spec_sha256 = _sha256_file(spec_path)
-        seed_supported = voice_seed_supported(data_dir, plugin_id)
+        # Deterministic selection before any line runs: the P0 expected plugin stays the
+        # first candidate, and a compatible alternative may serve the line if the selected
+        # one is missing/disabled at dispatch (recorded, never silent).
+        discovery = _stage_discovery(data_dir, "AUDIO_PREP")
+        selected = discovery.get("selected") if isinstance(discovery.get("selected"), dict) else None
+        selected_plugin = str((selected or {}).get("plugin") or plugin_id)
+        dispatch_capability = str((selected or {}).get("capability") or capability)
+        fallback_chain = [row for row in discovery.get("fallback_chain") or []
+                          if isinstance(row, dict) and row.get("plugin")]
+        seed_supported = voice_seed_supported(data_dir, selected_plugin)
+        used_plugins: list[str] = []
+        fallback_used: list[dict[str, Any]] = []
         lines: list[dict[str, Any]] = []
+        line_texts: dict[int, str] = {}
+        # Per-invocation dispatch evidence for the effect ledger (P3): the declared
+        # production calls are one dispatch per dialogue line. This is evidence only; the
+        # ledger decides the effect state.
+        dispatch_loaded = False
+        dispatch_elapsed_s = 0.0
+        dispatch_settings_sha256: str | None = None
         for index, cue in enumerate(spec.get("dialogue") or []):
             text = str(cue.get("text") or "").strip()
             if not text:
@@ -1105,18 +1351,37 @@ def voice_audio_prep_executor(recorder: StageRecorder, *, device: str = "cuda",
             out_wav = workspace / "inputs" / "dialogue" / f"line-{index:04d}.wav"
             out_wav.parent.mkdir(parents=True, exist_ok=True)
             seed = dialogue_seed(story_spec_sha256, index, text)
+            line_texts[index] = text
             request = {"text": text, "out_wav": str(out_wav), "device": device,
                        "timesteps": int(timesteps), "seed": seed,
                        "line_id": f"line-{index:04d}"}
             outcome = plugin_dispatch.dispatch(
-                data_dir, capability, request,
-                _fallback_forbidden("AUDIO_PREP", f"{plugin_id} TTS unavailable"))
+                data_dir, dispatch_capability, request,
+                _fallback_forbidden("AUDIO_PREP", f"{selected_plugin} TTS unavailable"),
+                candidates=fallback_chain or None)
             reply = outcome.get("result") if isinstance(outcome.get("result"), dict) else {}
             if outcome.get("via") != "plugin":
                 raise auto_producer.AutoStageError(
                     "COMFY_SUBMIT_REJECTED",
                     f"AUDIO_PREP TTS fell back to the core: "
                     f"{outcome.get('fallback_reason')!r}")
+            actual_plugin = str(outcome.get("plugin") or selected_plugin)
+            dispatch_loaded = dispatch_loaded or outcome.get("loaded") is True
+            try:
+                dispatch_elapsed_s += float(outcome.get("elapsed_s") or 0.0)
+            except (TypeError, ValueError):
+                pass
+            if isinstance(outcome.get("settings_sha256"), str):
+                dispatch_settings_sha256 = outcome["settings_sha256"]
+            if actual_plugin not in used_plugins:
+                used_plugins.append(actual_plugin)
+            for change in outcome.get("fallback_used") or []:
+                if change not in fallback_used:
+                    fallback_used.append(change)
+            if actual_plugin != selected_plugin:
+                # A different compatible candidate served this line; its own declared seed
+                # support (not the selected plugin's) governs the seed contract below.
+                seed_supported = voice_seed_supported(data_dir, actual_plugin)
             if reply.get("ok") is not True:
                 raise auto_producer.AutoStageError(
                     "COMFY_SUBMIT_REJECTED",
@@ -1148,6 +1413,8 @@ def voice_audio_prep_executor(recorder: StageRecorder, *, device: str = "cuda",
                 "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
                 "wav": str(out_wav), "wav_sha256": sha, "wav_bytes": out_wav.stat().st_size,
                 "rate": reply.get("rate"), "samples": reply.get("samples"),
+                "sample_rate": reply.get("sample_rate"),
+                "sample_rate_source": reply.get("sample_rate_source"),
                 "seed": seed, "seed_source": reply.get("seed_source"),
                 "seed_applied": seed_applied,
                 "generate_s": reply.get("generate_s"), "load_s": reply.get("load_s"),
@@ -1183,18 +1450,95 @@ def voice_audio_prep_executor(recorder: StageRecorder, *, device: str = "cuda",
         recorder.scope.write_json(
             (workspace_relative / "inputs" / "dialogue_window.json").as_posix(),
             dialogue_window)
+        # Output-sanity gate: deterministic WAV/reply/text/plan cross-checks run before
+        # any timeline or assembly exists, plus the installed local ASR recognition
+        # check when available. Hard findings fail closed here (no timeline, no master);
+        # soft deviations are recorded as advisories. A missing ASR plugin is "skipped",
+        # not a pass and not a failure.
+        asr_transcriber, asr_skip_reason = output_sanity.resolve_transcriber(
+            data_dir, enabled=output_sanity.asr_gate_enabled())
+        primary_plugin = used_plugins[0] if used_plugins else selected_plugin
+        try:
+            voice_manifest = plugin_registry.installed_manifest(data_dir, primary_plugin)
+        except (plugin_registry.PluginError, OSError):
+            voice_manifest = None
+        sanity = output_sanity.evaluate_voice_prep(
+            lines=[{
+                "index": line["index"], "shot": line["shot"], "wav": line["wav"],
+                "text": line_texts.get(line["index"], ""),
+                "reply": {
+                    "ok": True,
+                    "sample_rate": line.get("sample_rate"),
+                    "rate": line.get("rate"),
+                    "samples": line.get("samples"),
+                    "sha256": line.get("wav_sha256"),
+                },
+            } for line in lines],
+            plan_ms_by_shot=_plan_shot_ms(workspace),
+            voice_manifest=voice_manifest,
+            transcriber=asr_transcriber,
+            language=output_sanity.ASR_LANGUAGE,
+            ms_per_char=SPEECH_MS_PER_CHAR,
+            asr_skip_reason=asr_skip_reason,
+        )
+        recognized = {row["index"]: row
+                      for row in sanity["recognition"].get("per_line") or []}
+        for line in lines:
+            score = recognized.get(line["index"])
+            if score is not None:
+                line["recognition"] = {"similarity": score["similarity"],
+                                       "transcript": score["transcript"]}
+        recorder.scope.write_json("evidence/voice-sanity.json", sanity)
+        # Optional plugin invoked by this stage: the local ASR recognition gate. It is an
+        # installed plugin with a real dispatch call, so the effect ledger lists it, but its
+        # recognition measurement has no output counterfactual and is never called effective.
+        optional_plugins: list[dict[str, Any]] = []
+        recognition = sanity.get("recognition") or {}
+        if recognition.get("status") not in (None, "skipped"):
+            try:
+                asr_plugin = plugin_registry.select_plugin(data_dir,
+                                                           output_sanity.ASR_CAPABILITY)
+            except (plugin_registry.PluginError, OSError):
+                asr_plugin = None
+            if asr_plugin is not None:
+                optional_plugins.append({
+                    "capability": output_sanity.ASR_CAPABILITY,
+                    "plugin": asr_plugin.get("id"),
+                    "version": asr_plugin.get("version"),
+                    "invocations": len(lines),
+                    "role": "output-sanity recognition check (gate input, advisory/fail)",
+                })
+        if not sanity["ok"]:
+            raise auto_producer.AutoStageError(
+                output_sanity.failure_reason(sanity),
+                output_sanity.failure_message(
+                    sanity, evidence="evidence/voice-sanity.json"))
         result = auto_producer._default_audio_prep(job, data_dir)
         result["voice_tts"] = {
             "schema": "ls5-new-work-voice-tts/1",
-            "capability": capability,
-            "plugin": plugin_id,
-            "plugin_version": plugin_registry.installed_versions(data_dir).get(plugin_id),
+            "capability": dispatch_capability,
+            "plugin": primary_plugin,
+            "expected_plugin": plugin_id,
+            "plugins_used": used_plugins,
+            "fallback_used": fallback_used or None,
+            "capability_resolution": capability_catalog.capability_resolution_record(
+                discovery, fallback_used=fallback_used or None),
+            "plugin_version": plugin_registry.installed_versions(data_dir).get(primary_plugin),
             "device": device,
             "timesteps": int(timesteps),
             "seed_algorithm": VOICE_SEED_ALGORITHM,
             "story_spec_sha256": story_spec_sha256,
             "seed_supported": seed_supported,
             "seeds_applied": sum(1 for line in lines if line.get("seed_applied")),
+            "recognition": output_sanity.recognition_summary(sanity),
+            "invocations": len(lines),
+            "dispatch_evidence": {
+                "loaded": dispatch_loaded,
+                "elapsed_s": round(dispatch_elapsed_s, 3),
+                "settings_sha256": dispatch_settings_sha256,
+                "fallback_used": fallback_used or None,
+            },
+            "optional_plugins": optional_plugins,
             "lines": lines,
             "window": {
                 "schema": DIALOGUE_WINDOW_SCHEMA,
@@ -1206,16 +1550,36 @@ def voice_audio_prep_executor(recorder: StageRecorder, *, device: str = "cuda",
                 "shots": dialogue_window["shots"],
             },
         }
+        result["voice_sanity"] = sanity
         recorder.record("AUDIO_PREP", {
             "executor": "production.auto_producer._default_audio_prep",
-            "voice_plugin": plugin_id,
-            "voice_plugin_version": plugin_registry.installed_versions(data_dir).get(plugin_id),
+            "voice_plugin": primary_plugin,
+            "voice_plugin_expected": plugin_id,
+            "voice_plugin_version": plugin_registry.installed_versions(data_dir).get(primary_plugin),
+            "capability_resolution": capability_catalog.capability_resolution_record(
+                discovery, fallback_used=fallback_used or None),
+            "fallback_used": fallback_used or None,
             "voice_timesteps": int(timesteps),
             "voice_seed_algorithm": VOICE_SEED_ALGORITHM,
             "voice_seed_supported": seed_supported,
             "voice_seeds": [line.get("seed") for line in lines],
             "voice_seeds_applied": sum(1 for line in lines if line.get("seed_applied")),
             "lines": len(lines),
+            "invocations": len(lines),
+            "dispatch_evidence": {
+                "loaded": dispatch_loaded,
+                "elapsed_s": round(dispatch_elapsed_s, 3),
+                "settings_sha256": dispatch_settings_sha256,
+                "fallback_used": fallback_used or None,
+            },
+            "optional_plugins": optional_plugins,
+            "voice_sanity": {
+                "ok": sanity["ok"],
+                "status": sanity["status"],
+                "hard_failures": sanity["hard_failures"],
+                "advisories": sanity["advisories"],
+                "recognition": output_sanity.recognition_summary(sanity),
+            },
             "timeline_total_frames": result.get("total_frames"),
             "elapsed_s": round(time.monotonic() - started, 3),
         })
@@ -1252,7 +1616,7 @@ def engine_evidence() -> dict[str, Any]:
                    "version": _first_line([str(ffmpeg), "-version"]) if ffmpeg.is_file() else None},
         "ffprobe": {"path": str(ffprobe), "exists": ffprobe.is_file()},
         "vox_runtime": {"python": r"<tools-dir>\vox-native-tts\Scripts\python.exe",
-                        "model": r"D:\models\VoxCPM2"},
+                        "model": r"<models-dir>/VoxCPM2"},
     }
 
 
@@ -1503,7 +1867,10 @@ def creative_card_ab(run_dir: Path, job: dict[str, Any], data_dir: Path,
                                 zip(left["rgb_mid"], right["rgb_mid"])), 2))
     shas_differ = ([row["sha256"] for row in with_card]
                    != [row["sha256"] for row in without_card])
-    effective = bool(shas_differ or any(delta > 1.0 for delta in deltas))
+    # One shared decision (production.plugin_effects.creative_effect): the receipt verdict
+    # and the plugin effect ledger must never disagree about the same A/B record.
+    decision = plugin_effects.creative_effect(sha256_differ=shas_differ,
+                                              rgb_max_delta=deltas)
     return {
         **result,
         "ok": True,
@@ -1511,8 +1878,8 @@ def creative_card_ab(run_dir: Path, job: dict[str, Any], data_dir: Path,
         "without_creative": variants["without_creative"],
         "rgb_max_delta": deltas,
         "sha256_differ": shas_differ,
-        "effective": effective,
-        "verdict": "effective" if effective else "ineffective",
+        "effective": decision["effective"],
+        "verdict": decision["verdict"],
     }
 
 
@@ -1613,8 +1980,16 @@ def _anti_slop_items(measure: dict[str, Any], master: dict[str, Any],
         "生活感素材控制能力；需更新/另裝場景插件才可能改善",
         {"clips": measure.get("shots")})
     add(101, "judgment_required",
-        "TTS 為 voice.voxcpm2 單一預設音色、無 prosody 控制；已記錄逐句音訊長度/樣本數與語速供判斷",
-        {"tts": measure.get("tts"), "subtitle_reading_rate": measure.get("reading_rate")})
+        "TTS 為 voice.voxcpm2 單一預設音色、無 prosody 控制；已記錄逐句音訊長度/樣本數與語速，"
+        "並在 ASR 可用時記錄逐句辨識相似度（voice_sanity.recognition）供判斷",
+        {"tts": measure.get("tts"), "subtitle_reading_rate": measure.get("reading_rate"),
+         "recognition": (measure.get("voice_sanity") or {}).get("recognition"),
+         "output_sanity": {"ok": (measure.get("voice_sanity") or {}).get("ok"),
+                           "status": (measure.get("voice_sanity") or {}).get("status"),
+                           "hard_failures": (measure.get("voice_sanity") or {}).get(
+                               "hard_failures"),
+                           "advisories": (measure.get("voice_sanity") or {}).get(
+                               "advisories")}})
     add(102, "measured_support",
         "AUDIO_PREP 節奏為固定契約：導引 250ms、句間 250ms、尾 250ms；本 take 另把"
         "TTS 尾端靜音從 shot 長度中排除（speech extent），已記錄實際 cue 間距與每句"
@@ -1827,6 +2202,9 @@ def _quality_audit(run_dir: Path, job: dict[str, Any], master: dict[str, Any],
                 for line in ((job.get("artifacts") or {}).get("voice_tts") or {}).get("lines", [])],
         "shot_plan": shot_plan,
         "dialogue_windows": dialogue_windows,
+        "voice_sanity": (output_sanity.summary(job["artifacts"]["voice_sanity"])
+                         if isinstance((job.get("artifacts") or {}).get("voice_sanity"),
+                                       dict) else None),
         "clips_camera": clips_camera,
         "clips_creative_reply": clips_reply,
         "music": music,
@@ -1967,6 +2345,7 @@ def creative_source_evidence(spec: dict[str, Any], spec_file: Path,
 
 
 def run_pipeline(run_dir: Path, *, story_spec_path: Path | None = None,
+                 content_from: Path | None = None, require_content: bool = False,
                  job_id: str | None = None, voice_device: str | None = None,
                  voice_timesteps: int | None = None, title: str | None = None,
                  series: str | None = None, state_root: Path | None = None,
@@ -1983,7 +2362,9 @@ def run_pipeline(run_dir: Path, *, story_spec_path: Path | None = None,
     the reuse-merged spec, and an accepted delivery is recorded in the series state.
     With music_bed or music_from_series the ASSEMBLE stage runs the deterministic
     music-bed mix (production.series_music); without either option the dialogue-only
-    assemble path and its bytes are unchanged.
+    assemble path and its bytes are unchanged. content_from/require_content are forwarded
+    to stage_story, and the receipt records the resolved style source (story spec,
+    installed content pack with provenance, or none).
     """
     music = resolve_music_bed(bed_path=music_bed, gain_db=music_gain_db,
                               from_series=music_from_series, series=series,
@@ -1998,10 +2379,12 @@ def run_pipeline(run_dir: Path, *, story_spec_path: Path | None = None,
         "similarity_threshold": similarity_threshold,
         "intentional_new_characters": intentional_new_characters,
     }
+    staged: dict[str, Any] | None = None
     if story_spec_path is not None:
         spec = load_story_file(Path(story_spec_path))
         spec, series_check = series_preflight(spec, **series_options)
-        stage_story(run_dir, spec=spec)
+        staged = stage_story(run_dir, spec=spec, content_from=content_from,
+                             require_content=require_content)
     spec_file = scope.path("inputs/story_spec.json")
     plan_file = scope.path("inputs/director_plan.json")
     if not spec_file.is_file() or not plan_file.is_file():
@@ -2011,10 +2394,25 @@ def run_pipeline(run_dir: Path, *, story_spec_path: Path | None = None,
     if series_check is None and (series or reuse_from or allow_similar):
         staged_spec, series_check = series_preflight(spec, **series_options)
         if staged_spec != spec:
-            stage_story(run_dir, spec=staged_spec)
+            staged = stage_story(run_dir, spec=staged_spec, content_from=content_from,
+                                 require_content=require_content)
         spec = staged_spec
     if series_check is not None:
         scope.write_json(SERIES_CHECK_RELATIVE, series_check)
+    content_source = (staged or {}).get("content_source")
+    if content_source is None:
+        marker = scope.path(CONTENT_SOURCE_RELATIVE)
+        if marker.is_file():
+            try:
+                content_source = json.loads(marker.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                content_source = None
+    if content_source is None:
+        explicit_style = isinstance(spec.get("style"), dict) and bool(spec["style"])
+        content_source = content_source_block(None, explicit_style=explicit_style)
+        if not explicit_style:
+            content_source["reasons"] = [
+                "the staged story records no content provenance for this run"]
     plan = json.loads(plan_file.read_text(encoding="utf-8"))
     voice = _effective_voice(spec, series_check, voice_device, voice_timesteps)
 
@@ -2027,6 +2425,10 @@ def run_pipeline(run_dir: Path, *, story_spec_path: Path | None = None,
     else:
         plugins = bootstrap_plugins(run_dir)
     plugin_info = require_plugins(run_dir)
+    # Deterministic per-stage decision before any stage runs: which capability, the ordered
+    # fallback chain, considered/skipped candidates with reasons and the selected plugin.
+    capability_resolution = stage_capability_resolution(run_dir)
+    scope.write_json("evidence/capability-resolution.json", capability_resolution)
     job_id = job_id or (f"nw-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}-"
                         f"{uuid.uuid4().hex[:6]}")
     recorder = StageRecorder(scope)
@@ -2084,6 +2486,10 @@ def run_pipeline(run_dir: Path, *, story_spec_path: Path | None = None,
         "generated_at": _now(),
         "run_dir": str(scope.root),
         "creative_source": creative_source_evidence(spec, spec_file, plan_file),
+        # L0/L1 content pack provenance (ls5-content-source/1): story_spec | plugin | none.
+        # A plugin source carries the plugin id/version, asset path, file sha256, canonical
+        # content digest and installed manifest digest; no raw document is copied here.
+        "content_source": content_source,
         "policy": {
             "creative_source": (
                 f"provider:{spec['source'].get('provider')} (authorised Studio "
@@ -2114,6 +2520,7 @@ def run_pipeline(run_dir: Path, *, story_spec_path: Path | None = None,
         "git": _git_evidence(),
         "engines": engine_evidence(),
         "plugins": {"bootstrap": plugins, **plugin_info},
+        "capability_resolution": capability_resolution,
         "music": music_block,
         "job": {
             "job_id": job["job_id"],
@@ -2128,7 +2535,7 @@ def run_pipeline(run_dir: Path, *, story_spec_path: Path | None = None,
             "elapsed_s": elapsed,
             "artifacts": {key: (job.get("artifacts") or {}).get(key)
                           for key in ("stage_plugin", "voice_tts", "clips", "keyframes",
-                                      "delivery_verdict", "music_mix")},
+                                      "delivery_verdict", "music_mix", "voice_sanity")},
         },
         "stages": {"schema": STAGES_SCHEMA, "stages": recorder.stages},
         "formal_core_stages": _formal_core_evidence(workspace, job),
@@ -2157,6 +2564,22 @@ def run_pipeline(run_dir: Path, *, story_spec_path: Path | None = None,
             "failure_message": job.get("failure_message"),
         }
     receipt["four_track"] = _four_track(receipt, job)
+    # P3 effect ledger (ls5-plugin-effectiveness-v1): one additive evidence block derived
+    # from the same plugin evidence, stage records and controlled A/B records. It adds no
+    # measurement, DB, table or management layer, and it does not change the delivery
+    # verdict or the four-track judgment.
+    receipt["plugin_effects"] = plugin_effects.build_ledger(
+        plugin_info=plugin_info,
+        stages=recorder.stages,
+        capability_resolution=capability_resolution,
+        creative_ab=(receipt.get("quality") or {}).get("creative_ab") or {},
+        quality=receipt.get("quality"),
+        run={"job_status": job["status"],
+             "completed": job["status"] == "COMPLETED",
+             "blocked_stage": ((receipt.get("blocked") or {}).get("stage")
+                               if isinstance(receipt.get("blocked"), dict) else None)},
+    )
+    scope.write_json("evidence/plugin-effects.json", receipt["plugin_effects"])
     master = receipt.get("master") or {}
     receipt["ok"] = bool(
         job["status"] == "COMPLETED"
@@ -2632,6 +3055,11 @@ def main(argv: list[str] | None = None) -> int:
                             "(default: deterministic daily theme)")
     story.add_argument("--plugins-from", type=Path, default=None,
                        help="installed plugin registry copied read-only into the run dir")
+    story.add_argument("--content-from", type=Path, default=None,
+                       help="installed registry root for L0/L1 content packs (default: the "
+                            "run dir's bootstrapped plugins, else the formal read-only source)")
+    story.add_argument("--require-content", action="store_true",
+                       help="fail closed unless an installed data pack supplies the story style")
     story.add_argument("--shots", type=int, default=2)
     _add_series_arguments(story)
 
@@ -2641,6 +3069,11 @@ def main(argv: list[str] | None = None) -> int:
                      help="stage this story spec before running")
     run.add_argument("--plugins-from", type=Path, default=None,
                      help="installed plugin registry copied read-only into the run dir")
+    run.add_argument("--content-from", type=Path, default=None,
+                     help="installed registry root for L0/L1 content packs (default: the "
+                          "run dir's bootstrapped plugins, else the formal read-only source)")
+    run.add_argument("--require-content", action="store_true",
+                     help="fail closed unless an installed data pack supplies the story style")
     run.add_argument("--job-id", default=None)
     run.add_argument("--voice-device", default=None, choices=("cuda", "cpu"))
     run.add_argument("--voice-timesteps", type=int, default=None)
@@ -2672,7 +3105,9 @@ def main(argv: list[str] | None = None) -> int:
                     args.generate_provider, args.run_dir,
                     provider_db=args.provider_db, brief=args.premise, shots=args.shots)
                 spec, check = series_preflight(spec, **series_options)
-                payload = stage_story(args.run_dir, spec=spec)
+                payload = stage_story(args.run_dir, spec=spec,
+                                      content_from=args.content_from,
+                                      require_content=args.require_content)
                 payload["creative_source"] = spec["source"]
             elif args.generate:
                 if args.plugins_from is not None:
@@ -2680,14 +3115,18 @@ def main(argv: list[str] | None = None) -> int:
                 spec = generate_story_via_plugin(args.run_dir, cli=args.cli,
                                                  shots=args.shots)
                 spec, check = series_preflight(spec, **series_options)
-                payload = stage_story(args.run_dir, spec=spec)
+                payload = stage_story(args.run_dir, spec=spec,
+                                      content_from=args.content_from,
+                                      require_content=args.require_content)
             else:
                 if args.spec is None:
                     raise NewWorkError("STORY_MISSING",
                                        "story needs --spec, --generate or --generate-provider")
                 spec = load_story_file(args.spec)
                 spec, check = series_preflight(spec, **series_options)
-                payload = stage_story(args.run_dir, spec=spec)
+                payload = stage_story(args.run_dir, spec=spec,
+                                      content_from=args.content_from,
+                                      require_content=args.require_content)
             if check is not None:
                 RunScope(args.run_dir).write_json(SERIES_CHECK_RELATIVE, check)
                 payload["series"] = check
@@ -2697,6 +3136,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.plugins_from is not None:
                 bootstrap_plugins(args.run_dir, args.plugins_from)
             result = run_pipeline(args.run_dir, story_spec_path=args.story,
+                                  content_from=args.content_from,
+                                  require_content=args.require_content,
                                   job_id=args.job_id, voice_device=args.voice_device,
                                   voice_timesteps=args.voice_timesteps, title=args.title,
                                   music_bed=args.music_bed,

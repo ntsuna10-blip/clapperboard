@@ -121,7 +121,9 @@ from production.adaptive_router import (
     register_lora as ar_register_lora,
     set_platform_quota as ar_set_platform_quota,
 )
-from production import plugin_registry, resource_library
+from production import (
+    capability_catalog, plugin_effects, plugin_recommend, plugin_registry, resource_library,
+)
 from production.adaptive_deploy import (
     ACTION_PATH as ADAPTIVE_DEPLOY_ACTION_PATH,
     CATALOG_PATH as ADAPTIVE_DEPLOY_CATALOG_PATH,
@@ -208,6 +210,7 @@ PLUGINS_UPLOAD_PATH = "/api/plugins/upload"
 PLUGINS_INDEX_PATH = "/api/plugins/index"
 RESOURCES_PATH = "/api/resources"
 PLUGINS_RESOLVE_PATH = "/api/plugins/resolve"
+PLUGINS_RECOMMEND_PATH = "/api/plugins/recommend"
 CONTROL_CENTER_OVERVIEW_PATH = "/api/control-center/overview"
 CONTROL_CENTER_SERVICES_PATH = "/api/control-center/services"
 CONTROL_CENTER_LOGS_PATH = "/api/control-center/logs"
@@ -660,7 +663,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             self.send_json(HTTPStatus.OK, adaptive_deploy_catalog(self.server.receipts.data_dir))
             return
         if path == PLUGINS_PATH:
-            self.plugins_request()
+            self.plugins_request(query)
             return
         if path == PLUGINS_INDEX_PATH:
             self.plugins_index_request()
@@ -670,6 +673,9 @@ class StudioHandler(BaseHTTPRequestHandler):
             return
         if path == PLUGINS_RESOLVE_PATH:
             self.plugins_resolve_request(query)
+            return
+        if path == PLUGINS_RECOMMEND_PATH:
+            self.plugins_recommend_request(query)
             return
         if path == ADAPTIVE_DEPLOY_RECOMMEND_PATH:
             params = parse_qs(query)
@@ -2383,13 +2389,34 @@ class StudioHandler(BaseHTTPRequestHandler):
             return
         self.send_json(HTTPStatus.OK, {"status": "SAVED", "config": saved.model_dump(mode="json")})
 
-    def plugins_request(self):
+    def plugins_request(self, query: str = ""):
+        """Installed plugins plus the additive last_outcome/effect evidence view.
+
+        P3 (additive): every row keeps its historical shape and gains last_outcome (the
+        plugin state's last recorded dispatch outcome) and effect (from an existing run's
+        ls5-plugin-effectiveness-v1 ledger). The optional read-only run_dir query parameter
+        names that run; without it every effect is an explicit unknown. Nothing here writes
+        plugin state just to cache UI data.
+        """
+        params = parse_qs(query) if query else {}
+        run_dir = str((params.get("run_dir") or [""])[0] or "").strip()
         try:
             rows = plugin_registry.list_plugins(self.server.receipts.data_dir)
         except plugin_registry.PluginError as exc:
             self.send_json(HTTPStatus.UNPROCESSABLE_CONTENT, {"message": str(exc)})
             return
-        self.send_json(HTTPStatus.OK, {"schema": "ls5-plugins/1", "plugins": rows})
+        ledger = None
+        source = None
+        if run_dir:
+            ledger, source = plugin_effects.load_run_ledger(Path(run_dir))
+        payload = plugin_effects.attach_plugin_effects(rows, ledger, source=source)
+        # P5 additive rows: the catalog/stage-table use view for the plugin centre. It only
+        # reports wired capabilities/roles/stages; effect evidence stays owned by P3 above.
+        for row in payload["plugins"]:
+            row["uses"] = capability_catalog.plugin_usage(row.get("capabilities") or [])
+        self.send_json(HTTPStatus.OK, {"schema": "ls5-plugins/1",
+                                       "plugins": payload["plugins"],
+                                       "effects": payload["effects"]})
 
     def plugins_deploy_request(self, body: bytes):
         try:
@@ -2462,6 +2489,41 @@ class StudioHandler(BaseHTTPRequestHandler):
             return
         self.send_json(HTTPStatus.OK, {"capability": capability, "plugin": plugin})
 
+    def plugins_recommend_request(self, query: str):
+        """Read-only recommendation over the current local plugin evidence.
+
+        This is a thin wrapper over the existing production/plugin_recommend.py engine (no
+        second recommender): installed enabled rows, the trusted local index and the shared
+        capability catalog are read, retired/incompatible entries are already refused by the
+        engine's P1 gate, and nothing is installed, enabled or written. The default intent is
+        local production because that is the plugin centre's main use case; mode/quality/needs
+        can be narrowed by query.
+        """
+        params = parse_qs(query) if query else {}
+        mode = str((params.get("mode") or ["local"])[0] or "local").strip()
+        quality = str((params.get("quality") or ["standard"])[0] or "standard").strip()
+        needs = [word.strip() for chunk in params.get("needs") or []
+                 for word in str(chunk).split(",") if word.strip()]
+        intent = {"mode": mode, "quality": quality,
+                  "needs": needs or ["local-production"]}
+        data_dir = self.server.receipts.data_dir
+        try:
+            rows = plugin_registry.list_plugins(data_dir)
+            index_path = data_dir / "plugin-index.json"
+            index_entries = (plugin_registry.load_index(index_path)
+                             if index_path.is_file() else [])
+            result = plugin_recommend.recommend(
+                intent, hardware=None, installed=[row for row in rows if row.get("enabled")],
+                catalog=capability_catalog.catalog(), index_entries=index_entries)
+        except plugin_recommend.RecommendError:
+            self.send_json(HTTPStatus.UNPROCESSABLE_CONTENT, {"message": "請核對插件操作內容。"})
+            return
+        except (plugin_registry.PluginError, OSError) as exc:
+            self.send_json(HTTPStatus.UNPROCESSABLE_CONTENT, {"message": str(exc)})
+            return
+        self.send_json(HTTPStatus.OK, {"schema": "ls5-plugin-recommend-view/1",
+                                       "intent": intent, **result})
+
     def resources_request(self, query: str):
         params = parse_qs(query)
         try:
@@ -2515,6 +2577,13 @@ class StudioHandler(BaseHTTPRequestHandler):
                 result = plugin_registry.remove(data_dir, str(payload.get("id")))
             elif action == "rollback":
                 result = plugin_registry.rollback(data_dir, str(payload.get("id")))
+            elif action == "update":
+                plugin_id = payload.get("id")
+                if not isinstance(plugin_id, str) or not plugin_id:
+                    raise plugin_registry.PluginError("id is required")
+                result = plugin_registry.update_plugin(
+                    data_dir, plugin_id=plugin_id,
+                    index_path=data_dir / "plugin-index.json")
             elif action == "install-index":
                 plugin_id = payload.get("id")
                 if not isinstance(plugin_id, str):

@@ -22,6 +22,13 @@
 - [core autonomy reconciliation](../development/CORE-AUTONOMY-RECONCILIATION.md)
 - [voice/music final evidence](../development/VOICE-MUSIC-FINAL.md)
 - [final master evidence](../development/RESULT-final-master.md)
+- [capability catalog](../development/RESULT-capability-catalog.md)
+- [capability discovery](../development/RESULT-capability-discovery-v1.md)
+- [plugin effectiveness](../development/RESULT-plugin-effectiveness.md)
+- [plugin-centre evidence](../development/RESULT-plugin-centre-evidence.md)
+- [content-pack consumer](../development/RESULT-content-pack-consumer.md)
+- [voice sanity gate](../development/RESULT-voice-sanity-gate.md)
+- [scheduled voice verdict](../development/RESULT-scheduled-voice-verdict.md)
 - [v2.1.2→v2.1.3 UPDATE／ROLLBACK 驗收](../development/UPDATE-ROLLBACK-ACCEPTANCE.md)
 - [前端 API 契約盤點](FRONTEND-API-CONTRACT.md)：web UI 呼叫端與 Studio HTTP dispatch 的路由對照、狀態與已知落差。
 - [UI 語言目錄狀態](UI-LOCALES.md)：十語 UI 目錄的鍵數、驗證方式與翻譯治理邊界。

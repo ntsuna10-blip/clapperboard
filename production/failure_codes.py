@@ -50,6 +50,15 @@ FAILURE_CATALOG: dict[str, dict[str, str]] = {
         "layer": "audio_mux",
         "minimal_fix": "Verify PCM16 48 kHz decode, apply boundary afade and -14 LUFS loudnorm.",
     },
+    "F-AUDIO-CONTRACT": {
+        "code": "F-AUDIO-CONTRACT",
+        "tier": "L0",
+        "layer": "audio_contract",
+        "minimal_fix": "Read evidence/voice-sanity.json: the TTS WAV header/duration/plan "
+                       "or local-ASR recognition contradicts the plugin reply or the expected "
+                       "line. Fix the voice plugin output rate/duration or re-take; do not "
+                       "relabel a WAV header by hand.",
+    },
     "F-DISK-LOW": {
         "code": "F-DISK-LOW",
         "tier": "L0",
@@ -89,6 +98,11 @@ REASON_TO_CODE: dict[str, str] = {
     "DIALOGUE_VALIDATION_FAILED": "F-DIALOGUE-TIME",
     "DIALOGUE_WINDOW_OVERFLOW": "F-DIALOGUE-TIME",
     "AUDIO_DECODE_FAILED": "F-AUDIO-MIX",
+    "AUDIO_RATE_CONTRACT": "F-AUDIO-CONTRACT",
+    "AUDIO_DURATION_SUSPECT": "F-AUDIO-CONTRACT",
+    "AUDIO_RECOGNITION_LOW": "F-AUDIO-CONTRACT",
+    "AUDIO_WAV_INVALID": "F-AUDIO-CONTRACT",
+    "AUDIO_CONTRACT_UNVERIFIED": "F-AUDIO-CONTRACT",
     "DISK_LOW_SPACE": "F-DISK-LOW",
     "GPU_VRAM_PRESSURE": "F-GPU-RESOURCE",
     "VOICE_HOMOPHONE_WARNING": "F-VOICE-ASR-WARN",

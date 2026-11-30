@@ -55,21 +55,30 @@ def test_default_bundle_data_is_versioned_and_complete():
     loaded = pr.load_bundles()
     assert loaded["schema"] == pr.SCHEMA and loaded["version"] == raw["version"]
     identifiers = [row["id"] for row in loaded["bundles"]]
-    # The work order names 12 categories but enumerates 14 distinct ones; every one is present.
-    assert len(identifiers) == 14 and identifiers == sorted(set(identifiers))
+    # P1 removed the retired local-assistant/llama.cpp bundle; the remaining 13 are current.
+    assert len(identifiers) == 13 and identifiers == sorted(set(identifiers))
+    assert "local-assistant" not in identifiers
     for row in loaded["bundles"]:
         assert row["mode"] in pr.MODES and row["label"]["en"] and row["label"]["zh-Hant"] and row["notes"] and row["uses_capabilities"]
 
 
 def test_bundle_capability_ids_are_well_formed():
-    catalog_ids = {row["id"] for row in capability_catalog.catalog()}
+    entries = capability_catalog.catalog()
+    catalog_ids = {row["id"] for row in entries} | set(capability_catalog.CAPABILITY_ALIASES)
+    retired_ids = {row["id"] for row in entries
+                   if row["status"] in capability_catalog.RETIRED_STATUSES}
     for row in pr.load_bundles()["bundles"]:
         used = set(row["uses_capabilities"])
         assert all(pr.CAPABILITY.match(capability) for capability in used)
+        assert all(capability in catalog_ids for capability in used), row["id"]
         for plugin in row["plugins"]:
             assert pr.PLUGIN_ID.match(plugin["plugin"])
             assert set(plugin["provides"]) <= used
+            assert capability_catalog.plugin_retirement_reason(plugin["plugin"]) is None
+            assert not (set(plugin["provides"]) & retired_ids), (row["id"], plugin["plugin"])
         assert all(capability in catalog_ids for capability in row["missing"])
+        assert not (used & retired_ids), row["id"]
+        assert not ({capability_catalog.canonical_id(capability) for capability in used} & retired_ids)
 
 
 def test_bundle_documents_are_validated(tmp_path):
@@ -217,8 +226,27 @@ def test_totals_and_estimate_count_only_new_downloads():
 
 
 def test_deploy_status_for_plugins_with_dependencies():
-    result = recommend(index_entries=[entry("demo.p", ["demo.cap"], deps=["engine.comfyui"])])
+    result = recommend(index_entries=[entry("demo.p", ["demo.cap"], deps=["demo.engine"])])
     assert result["items"][0]["status"] == "deploy"
+
+
+def test_retired_plugins_and_capabilities_are_never_recommended():
+    retired_bundle = document(bundle("retired", [("engine.comfyui", ["engine.comfyui"])]))
+    result = pr.recommend(intent(needs=["retired"]), bundles=retired_bundle,
+                          index_entries=[entry("engine.comfyui", ["engine.comfyui"])])
+    assert result["items"] == []
+    assert any("已退役" in reason for reason in result["excluded"][0]["reasons"])
+    # A dependency on a retired plugin is refused the same way.
+    deps = pr.recommend(
+        intent(needs=["pick"]),
+        bundles=document(bundle("pick", [("demo.p", ["demo.cap"])])),
+        index_entries=[entry("demo.p", ["demo.cap"], deps=["assistant.llama-cpp"])])
+    assert deps["items"] == []
+    assert any("llama-cpp" in reason for reason in deps["excluded"][0]["reasons"])
+    # A retired direct capability produces a retirement gap, not a silently empty result.
+    direct = pr.recommend(intent(extra=["cloud.voai_tts"]),
+                          bundles=document(bundle("pick", [("demo.p", ["demo.cap"])])))
+    assert direct["gaps"] and "已退役" in direct["gaps"][0]["reason"]
 
 
 def test_deterministic_repeat_runs_and_output_shape():
@@ -233,7 +261,12 @@ def test_deterministic_repeat_runs_and_output_shape():
 
 
 def test_assistant_flag_selects_assistant_bundles():
-    assert pr.recommend(intent(assistant=True))["bundles"] == ["local-assistant"]
+    # The retired local llama.cpp assistant bundle is gone: the flag reports a retirement gap
+    # instead of recommending a forbidden engine.
+    local = pr.recommend(intent(assistant=True))
+    assert local["bundles"] == []
+    assert [gap["capability"] for gap in local["gaps"]] == ["assistant.local_llm"]
+    assert "已退役" in local["gaps"][0]["reason"]
     cloud = pr.recommend(intent(mode="cloud", assistant=True))
     assert cloud["bundles"] == ["cloud-assistant"]
     assert [gap["capability"] for gap in cloud["gaps"]] == ["agent.gemini_cli"]

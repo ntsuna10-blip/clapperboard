@@ -12,6 +12,8 @@ import json, math, re
 from pathlib import Path
 from typing import Any
 
+from production import capability_catalog
+
 SCHEMA = "ls5-plugin-recommendations/1"
 DEFAULT_PATH = Path(__file__).resolve().parent / "plugin_recommendations.json"
 MODES, QUALITIES = ("local", "cloud", "hybrid"), ("standard", "high")
@@ -24,6 +26,27 @@ QUALITY_FLOORS = {"standard": 0.7, "high": 0.9}  # same floors as production/mod
 REUSE, LICENSE, SOURCE = "already installed and reused", "license not allowlisted", "source not allowlisted"
 NO_COMPAT, NO_QUALITY, NO_LICENSE = "no compatibility evidence", "no quality evidence", "no license evidence"
 DOWNLOADS, CLOUD, PAID = "downloads additional model resources", "requires authorized cloud provider", "requires paid API"
+RETIRED = "retired capability or plugin"
+
+
+def _retired_reasons(plugin: str, provides: list[str], deps: Any = None) -> list[str]:
+    """P1 gate: a retired plugin/capability (or dependency on one) is never recommended."""
+    reasons = []
+    plugin_reason = capability_catalog.plugin_retirement_reason(plugin)
+    if plugin_reason:
+        reasons.append(plugin_reason)
+    for capability in provides:
+        reason = capability_catalog.retirement_reason(capability)
+        if reason:
+            reasons.append(reason)
+    for dep in deps or []:
+        dep_id = dep.get("id") if isinstance(dep, dict) else dep
+        if not isinstance(dep_id, str):
+            continue
+        reason = capability_catalog.plugin_retirement_reason(dep_id)
+        if reason:
+            reasons.append("depends on " + reason)
+    return reasons
 BUNDLE_KEYS = ("id", "label", "mode", "plugins", "uses_capabilities", "notes")
 
 class RecommendError(ValueError):
@@ -142,6 +165,7 @@ def _merge(rows: list[dict[str, Any]]) -> dict[str, Any]:
     for field in ("compatible", "quality", "size_gib", "license", "version", "source_kind", "provider"):
         merged[field] = merged[field] if merged.get(field) is not None else next((row[field] for row in ordered if row.get(field) is not None), None)
     merged["reasons"] = next((row["reasons"] for row in ordered if row["reasons"]), [])
+    merged["deps"] = sorted({dep for row in ordered for dep in row.get("deps") or []})
     merged["cloud"], merged["paid_api"], merged["deploy"] = (any(row[flag] for row in ordered) for flag in ("cloud", "paid_api", "deploy"))
     return merged
 
@@ -163,6 +187,9 @@ def _index(index_entries: Any) -> dict[str, dict[str, Any]]:
             "quality": QUALITY_FLOORS[quality] if isinstance(quality, str) and quality in QUALITY_FLOORS else _num(quality),
             "cloud": bool(entry.get("cloud")), "paid_api": bool(entry.get("paid_api")), "source_kind": kind if isinstance(kind, str) else None,
             "provider": entry.get("provider") if isinstance(entry.get("provider"), str) else None,
+            "deps": sorted(str(dep.get("id") if isinstance(dep, dict) else dep)
+                           for dep in entry.get("deps") or []
+                           if isinstance(dep.get("id") if isinstance(dep, dict) else dep, str)),
             "deploy": bool(entry.get("deploy")) or bool(entry.get("deps")) or entry.get("kind") == "model-pack"})
     return {plugin: _merge(rows) for plugin, rows in grouped.items()}
 
@@ -198,6 +225,7 @@ def _candidates(bundles: dict[str, dict[str, Any]], installed: dict[str, dict[st
             "compatible": index_row.get("compatible"), "reasons": index_row.get("reasons") or [], "quality": index_row.get("quality"),
             "version": (installed_row or {}).get("version") or index_row.get("version"), "license": (installed_row or {}).get("license") or index_row.get("license"),
             "source_kind": index_row.get("source_kind"), "provider": index_row.get("provider"), "paid_api": bool(index_row.get("paid_api")),
+            "deps": list(index_row.get("deps") or []),
             "cloud": bool(index_row.get("cloud")) or bool(index_row.get("provider")) or any(cap.startswith("cloud.") for cap in provides),
             "deploy": bool(index_row.get("deploy")), "requires": _hardware({"vram_gib": requirement}),
             "size_gib": index_row.get("size_gib") if index_row.get("size_gib") is not None else (max(sizes) if sizes else None)}
@@ -214,6 +242,7 @@ def _assess(row: dict[str, Any], request: dict[str, Any], vram: float | None,
     elif requirement and vram + 1e-9 < requirement:
         hardware_ok = False
         reasons.append(f"hardware requirement not met (needs {requirement:g} GiB VRAM)")
+    reasons.extend(_retired_reasons(row["plugin"], row["provides"], row.get("deps")))
     if request["mode"] == "local" and row["cloud"]:
         reasons.append(CLOUD)
     if not installed:
@@ -308,7 +337,9 @@ def recommend(intent: Any, *, hardware: Any = None, installed: Any = None, catal
     gaps = []
     for capability in sorted(needed):
         if capability not in covered:
-            reason = ("all candidate plugins excluded" if capability in excluded_caps else
+            retired_reason = capability_catalog.retirement_reason(capability)
+            reason = (retired_reason if retired_reason else
+                      "all candidate plugins excluded" if capability in excluded_caps else
                       "catalog capability has no installable plugin" if capability in catalog_rows else
                       "no plugin provides the capability")
             gaps.append({"capability": capability, "reason": reason, "bundles": sorted(needed[capability])})

@@ -62,8 +62,10 @@ def test_three_modes_recommendation_and_cloud_avoids_local_downloads():
         "degraded": False,
         "errors": [],
     }
+    active_local = {capability for capability in adaptive_deploy.LOCAL_STAGE_CAPABILITY.values()
+                     if capability}
     installed_all_local = {
-        "capabilities": {cap_id: {"installed": True} for cap_id in adaptive_deploy.LOCAL_STAGE_CAPABILITY.values()}
+        "capabilities": {capability: {"installed": True} for capability in active_local}
     }
     installed_hybrid = {
         "capabilities": {
@@ -94,6 +96,8 @@ def test_three_modes_recommendation_and_cloud_avoids_local_downloads():
     for stage in adaptive_deploy.QUALITY_STAGES["standard"]:
         assert local_plan["stage_plan"][stage]["provider"] == "local"
 
+    # Cloud production no longer has an active video or voice capability (Comfy Cloud and VOAI
+    # are retired): those stages are reported as unavailable setup records, never planned ids.
     cloud_plan = adaptive_deploy.recommend_payload(
         "cloud",
         quality_need="high",
@@ -102,11 +106,23 @@ def test_three_modes_recommendation_and_cloud_avoids_local_downloads():
         cloud=cloud_ready,
     )
     assert cloud_plan["mode"] == "cloud"
-    assert cloud_plan["status"] == "ready"
-    assert cloud_plan["satisfied"] is True
+    assert cloud_plan["status"] == "setup_required"
+    assert cloud_plan["satisfied"] is False
     assert cloud_plan["local_models_required"] is False
     assert cloud_plan["downloads_required"] == []
     assert cloud_plan["download_total_gib"] == 0
+    assert cloud_plan["stage_plan"]["pipeline"]["provider"] == "local"
+    for stage in ("image", "llm", "vision"):
+        assert cloud_plan["stage_plan"][stage]["provider"] == "cloud"
+    for stage in ("video", "voice"):
+        assert stage not in cloud_plan["stage_plan"]
+    unavailable = {step["stage"]: step for step in cloud_plan["setup_steps"]
+                   if step.get("action") == "capability_unavailable"}
+    assert set(unavailable) == {"video", "voice"}
+    assert "已退役" in unavailable["video"]["message"]
+    assert "cloud.comfy_cloud" in unavailable["video"]["message"]
+    assert "cloud.voai_tts" in unavailable["voice"]["message"]
+    assert "capability" in cloud_plan["blocked_by"]
 
     cloud_weak_hw_plan = adaptive_deploy.recommend_payload(
         "cloud",
@@ -125,10 +141,11 @@ def test_three_modes_recommendation_and_cloud_avoids_local_downloads():
     assert cloud_weak_hw_plan["local_models_required"] is False
     assert cloud_weak_hw_plan["downloads_required"] == []
     assert cloud_weak_hw_plan["download_total_gib"] == 0
-    for stage in adaptive_deploy.QUALITY_STAGES["high"]:
-        if stage != "pipeline":
-            assert cloud_weak_hw_plan["stage_plan"][stage]["provider"] == "cloud"
+    for stage in ("image", "llm", "vision"):
+        assert cloud_weak_hw_plan["stage_plan"][stage]["provider"] == "cloud"
+    assert cloud_weak_hw_plan["stage_plan"]["pipeline"]["provider"] == "local"
 
+    # Hybrid keeps the retired cloud video path out: video reuses/runs the local Blender plugin.
     hybrid_plan = adaptive_deploy.recommend_payload(
         "hybrid",
         quality_need="standard",
@@ -137,12 +154,42 @@ def test_three_modes_recommendation_and_cloud_avoids_local_downloads():
         cloud=cloud_ready,
     )
     assert hybrid_plan["mode"] == "hybrid"
-    assert hybrid_plan["status"] == "ready"
-    assert hybrid_plan["satisfied"] is True
+    assert hybrid_plan["status"] == "setup_required"
+    assert hybrid_plan["satisfied"] is False
     for stage in ("image", "voice", "llm"):
         assert hybrid_plan["stage_plan"][stage]["provider"] == "local"
-    assert hybrid_plan["stage_plan"]["video"]["provider"] == "cloud"
+    assert hybrid_plan["stage_plan"]["video"]["provider"] == "local"
     assert hybrid_plan["downloads_required"] == []
+    video_setup = [step for step in hybrid_plan["setup_steps"]
+                   if step.get("action") == "install_plugin" and step.get("stage") == "video"]
+    assert video_setup and video_setup[0]["plugin"] == "blender.npr-scene"
+
+
+def test_retired_capabilities_are_reported_and_never_planned():
+    plan = adaptive_deploy.recommend_payload(
+        "local",
+        quality_need="high",
+        hardware=_hardware(64.0, 12.0, 200.0,
+                           {"cpu": True, "cuda": True, "comfyui": True, "cloud": True}),
+        installed={"capabilities": {}},
+        cloud={"providers": {}},
+    )
+    retired_ids = {row["id"] for row in capability_catalog.catalog()
+                   if row["status"] in capability_catalog.RETIRED_STATUSES}
+    planned = {item["capability_id"] for item in plan["minimal_effective_config"]}
+    planned |= {row["capability_id"] for row in plan["downloads_required"]}
+    planned |= {row["capability_id"] for row in plan["optional_stages"]}
+    planned |= {step.get("capability_id") for step in plan["setup_steps"] if step.get("capability_id")}
+    assert planned.isdisjoint(retired_ids)
+    unsupported = {step["stage"]: step for step in plan["setup_steps"]
+                   if step.get("action") == "capability_unavailable"}
+    assert "vision" in unsupported
+    assert "vision.gemma4_e4b_local" in unsupported["vision"]["message"]
+    assert "vision" not in plan["stage_plan"]
+    assert plan["status"] == "setup_required"
+
+
+
 
 
 def _hardware(ram_gib, vram_gib, disk_free_gib, backends):
@@ -431,7 +478,7 @@ def test_cloud_capabilities_are_not_reported_as_local_installs():
 
 
 def test_shared_root_walks_up_from_a_worktree(tmp_path, monkeypatch):
-    """Isolated checkouts do not carry the shared tool/runtime directories; the resolver must find the shared root."""
+    """Worktrees do not carry .tools/.runtime; the resolver must find the shared root."""
     main = tmp_path / "main"
     worktree = main / "sub" / "wt"
     (main / ".tools").mkdir(parents=True)

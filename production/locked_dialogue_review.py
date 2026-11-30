@@ -47,7 +47,7 @@ def assess(expected, heard, language, probability):
 
 
 def transcribe(model, samples, expected):
-    from production.last_day_audio_scan import normalize
+    from production.text_similarity import normalize_text as normalize
 
     segments, info = model.transcribe(samples, language=None, beam_size=3,
                                       condition_on_previous_text=False, vad_filter=True, word_timestamps=True)

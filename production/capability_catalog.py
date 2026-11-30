@@ -8,6 +8,14 @@ and the modules under `production/`.
 Status vocabulary is fixed. Research prototypes and isolated candidates can never be `formal`.
 Machine paths are resolved through the existing settings/resolvers (`ls5_paths.MODEL_ROOT` or
 `LS5_MODEL_DIR`, `LS5_VISION_DIR`, `LS5_COMFY_DESKTOP_DIR`); nothing here pins a developer machine.
+
+P1 (2026-11-30) adds the single capability-identity layer: aliases, direction/input/output kinds,
+stage tables and a read-only resolver from capability -> eligible enabled plugin candidates
+(`resolve_capability`/`resolve_stage`). P2 (2026-11-30) adds `discover`: an ordered candidate chain
+for a stage/capability list/role built on the same resolver, with a selected decision, skip
+reasons, a dispatch fallback chain and P0 identity reporting. The raw plugin manifest fields are
+untouched; the plugin registry is always read, never written here, and retirement is reported
+with a concrete reason.
 """
 
 from __future__ import annotations
@@ -46,6 +54,26 @@ REQUIRED_FIELDS: tuple[str, ...] = (
     "version",
 )
 HARDWARE_FIELDS: tuple[str, ...] = ("ram_gib", "vram_gib", "disk_gib", "backends")
+#: Direction vocabulary for the identity layer (read-only normalisation, additive to entries).
+DIRECTIONS: tuple[str, ...] = ("produce", "consume", "transform", "control")
+#: A capability in one of these states is never installed, selected, planned or recommended again.
+RETIRED_STATUSES: tuple[str, ...] = ("retired", "incompatible")
+RESOLUTION_SCHEMA = "ls5-capability-resolution-v1"
+#: Deterministic discovery (P2): ordered candidates + fallback chain on top of the resolver.
+DISCOVERY_SCHEMA = "ls5-capability-discovery-v1"
+#: Historical or manifest-side capability ids -> the canonical catalog id. Aliases are read-only:
+#: the raw id a line/receipt recorded stays in that receipt, it is only normalised during lookup.
+CAPABILITY_ALIASES: dict[str, str] = {
+    # The installed ASR adapter manifest declares the short id; the catalog has always used _local.
+    "asr.faster_whisper": "asr.faster_whisper_local",
+    # Pre-428e20e formal route and the old combo test used the h3 name; the catalog id is fasth3.
+    "gen.comfy_h3_video": "gen.comfy_fasth3_video",
+}
+#: Plugins retired by policy even when their old manifest declares an unknown capability id.
+RETIRED_PLUGIN_IDS: dict[str, str] = {
+    "engine.comfyui": "插件 engine.comfyui 已退役（ComfyUI 引擎）；不可重新安裝、選用或推薦。",
+    "assistant.llama-cpp": "插件 assistant.llama-cpp 已退役（llama.cpp 本機助理）；不可重新安裝、選用或推薦。",
+}
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -106,6 +134,11 @@ def _entry(
     install: dict[str, Any] | None = None,
     hardware_source: str = "baseline",
     manifest: dict[str, Any] | None = None,
+    direction: str | None = None,
+    inputs: tuple[str, ...] = (),
+    outputs: tuple[str, ...] = (),
+    core_min: str = "0.0.0",
+    plugin: str | None = None,
 ) -> dict[str, Any]:
     ram_gib, vram_gib, disk_gib, backends = hardware
     entry: dict[str, Any] = {
@@ -134,6 +167,20 @@ def _entry(
         # without moving it out of the core catalog (2026-11-29 plugin architecture).
         "manifest": manifest,
     }
+    # Identity metadata is additive: entries written before P1 stay readable, and the
+    # resolver/identity view supplies defaults instead of forcing every row to restate them.
+    if direction is not None:
+        if direction not in DIRECTIONS:
+            raise ValueError(f"{id}: invalid direction {direction!r}")
+        entry["direction"] = direction
+    if inputs:
+        entry["inputs"] = list(inputs)
+    if outputs:
+        entry["outputs"] = list(outputs)
+    if core_min != "0.0.0":
+        entry["core_min"] = core_min
+    if plugin is not None:
+        entry["plugin"] = plugin
     return entry
 
 
@@ -686,6 +733,90 @@ _ENTRIES: tuple[dict[str, Any], ...] = (
         limits="此組合不相容；夥伴節點需送出到 Comfy Cloud 並取得付費授權。",
         source="production/comfy_workflow_studio.py check_compatibility", version=REPO_VERSION,
     ),
+    # ---- plugin-provided capabilities (P1 identity; raw manifest fields stay unchanged) ----
+    # Plugin manifests and the catalog are two vocabularies. The entries below make the
+    # plugin-only capabilities first-class catalog ids so stage tables, recommendations and
+    # the UI share one identity; source points at the installed plugin that provides it.
+    _entry(
+        id="gen.npr_illustration", name="NPR 插畫插件生成（npr.illustration）",
+        status="optional", category="generation", roles=("image",),
+        direction="produce", inputs=("director-card", "timeline"), outputs=("keyframe-image",),
+        core_min="2.0.0", plugin="npr.illustration",
+        purpose="以已安裝的 npr.illustration 插件產生逐鏡關鍵影格。",
+        scenarios=("KEYFRAMES 插件生成", "角色一致性參考圖", "分鏡首幀"),
+        hardware=(0, 0, 0, ("cpu",)),
+        license=_GPL, deps=("production/auto_producer.py", "production/plugin_registry.py"),
+        limits="由插件提供，核心不內建渲染器；是否可執行由插件 manifest／宿主驗證。",
+        source="plugin:npr.illustration（KEYFRAMES 正式路由）",
+        version="1.2.0", hardware_source="plugin",
+    ),
+    _entry(
+        id="gen.blender_animation", name="Blender NPR 場景動畫插件（blender.npr-scene）",
+        status="optional", category="3d_animation", roles=("video", "animation"),
+        direction="produce", inputs=("director-card", "timeline", "keyframe-image"), outputs=("shot-video",),
+        core_min="2.0.0", plugin="blender.npr-scene",
+        purpose="以已安裝的 blender.npr-scene 插件產生逐鏡影片。",
+        scenarios=("CLIPS 插件生成", "Blender 場景建構", "NPR 動畫"),
+        hardware=(8, 0, 2, ("cpu",)),
+        license=_GPL, deps=("production/auto_producer.py", "production/plugin_registry.py"),
+        limits="由插件提供；Blender 與模型版本由插件 manifest 宣告，核心不改其設定。",
+        source="plugin:blender.npr-scene（CLIPS 正式路由）",
+        version="0.4.0", hardware_source="plugin",
+    ),
+    _entry(
+        id="content.style-profiles", name="共用風格檔資料插件（content.ls5-core）",
+        status="optional", category="content", roles=("content",),
+        direction="consume", inputs=("director-card",), outputs=("style-profile",),
+        core_min="2.0.0", plugin="content.ls5-core",
+        purpose="提供跨鏡一致的風格檔資料（純資料插件，不執行插件碼）。",
+        scenarios=("角色一致性風格", "專案共用風格檔"),
+        hardware=(0, 0, 0, ("cpu",)),
+        license=_GPL, deps=("production/plugin_registry.py",),
+        limits="純資料；未接入消費端前不影響成片（後續 L0/L1 切片）。",
+        source="plugin:content.ls5-core（skill-pack 資料插件）",
+        version="1.0.0", hardware_source="plugin",
+    ),
+    _entry(
+        id="agent.external_cli", name="外部 CLI 開發代理插件（agent.external-cli）",
+        status="optional", category="agent", roles=("agent",),
+        direction="control", inputs=("text",), outputs=("text",),
+        core_min="2.0.0", plugin="agent.external-cli",
+        purpose="開發期故事草稿的 CLI 代理轉接；不進正式製片與 QC 路徑。",
+        scenarios=("開發期故事生成", "低風險文字代理"),
+        hardware=(0, 0, 0, ("cpu",)),
+        license=_GPL, deps=("production/plugin_registry.py",),
+        limits="僅開發期；正式產線以 provider writing-assistance 為準。",
+        source="plugin:agent.external-cli（dev-time only）",
+        version="0.1.0", hardware_source="plugin",
+    ),
+    # ---- retired engines/vendors that old receipts may still name (never re-usable) ----
+    _entry(
+        id="engine.comfyui", name="ComfyUI 引擎插件（已退役）",
+        status="retired", category="engine", roles=("engine",),
+        direction="produce", inputs=("workflow",), outputs=("image", "video"),
+        plugin="engine.comfyui",
+        purpose="以本機 ComfyUI 引擎執行已核准工作流。",
+        scenarios=("舊工作流執行", "舊母帶重現"),
+        hardware=(32, 12, 30, ("cuda", "comfyui")),
+        license=_GPL, deps=("ComfyUI 0.45/0.46", "NVIDIA GPU + CUDA"),
+        limits="已退役（ComfyUI）；不可重新安裝、選用或推薦。本機生成改由 npr.illustration／blender.npr-scene 插件負責。",
+        source="plugin:engine.comfyui（舊 receipt 仍保留此 id）",
+        version="0.1.0", detect=("comfy_flux", "main.py"),
+        hardware_source="installed_estimate",
+    ),
+    _entry(
+        id="assistant.local_llm", name="llama.cpp 本機助理插件（已退役）",
+        status="retired", category="assistant", roles=("llm", "assistant"),
+        direction="produce", outputs=("text",),
+        plugin="assistant.llama-cpp",
+        purpose="以本機 llama.cpp 提供助理對話與文字整理。",
+        scenarios=("本機助理", "離線文字整理"),
+        hardware=(16, 0, 7, ("cpu",)),
+        license=_GPL, deps=("llama-server", "GGUF 模型"),
+        limits="已退役（llama.cpp）；不可重新安裝、選用或推薦。正式文字生成走 provider 路徑。",
+        source="plugin:assistant.llama-cpp（舊 receipt 仍保留此 id）",
+        version="0.1.0", hardware_source="installed_estimate",
+    ),
 )
 # fmt: on
 
@@ -703,14 +834,703 @@ def catalog() -> list[dict[str, Any]]:
 
 
 def get_capability(capability_id: str) -> dict[str, Any]:
+    """Return one catalog entry; historical/alias ids resolve to their canonical entry."""
+    canonical = canonical_id(capability_id)
     for entry in catalog():
-        if entry["id"] == capability_id:
+        if entry["id"] == canonical:
             return entry
     raise KeyError(capability_id)
 
 
 def capabilities_by_role(role: str, *, statuses: tuple[str, ...] = ("formal", "optional")) -> list[dict[str, Any]]:
     return [entry for entry in catalog() if role in entry["roles"] and entry["status"] in statuses]
+
+# ---------------------------------------------------------------------------
+# Capability identity: one stage table, aliases, retirement gate and resolver
+# ---------------------------------------------------------------------------
+
+#: Production stage table (single source for auto_producer and new-work). A stage may list
+#: several capabilities in preference order; the first one with an eligible plugin wins.
+#: auto_dispatch stages run through production.auto_producer._plugin_capable;
+#: required entries are the P0 fail-closed required plugins of tools/new_work_production.
+STAGE_CAPABILITIES: dict[str, dict[str, Any]] = {
+    "AUDIO_PREP": {"capabilities": ("voice.voxcpm2_local",), "plugin": "voice.voxcpm2",
+                   "required": True},
+    "KEYFRAMES": {"capabilities": ("gen.npr_illustration",), "plugin": "npr.illustration",
+                  "auto_dispatch": True, "required": True},
+    "CLIPS": {"capabilities": ("gen.blender_animation",), "plugin": "blender.npr-scene",
+              "auto_dispatch": True, "required": True},
+}
+
+#: Adaptive-deployment stage table (single source for production/adaptive_deploy.py).
+#: capabilities holds the current, non-retired candidates; replaces records the retired ids
+#: the stage used before P1 so an unsupported stage can explain the retirement instead of
+#: putting a forbidden engine back into a plan.
+ADAPTIVE_STAGE_CAPABILITIES: dict[str, dict[str, dict[str, Any]]] = {
+    "local": {
+        "pipeline": {"capabilities": ("core.deterministic_pipeline",)},
+        "image": {"capabilities": ("gen.npr_illustration",),
+                  "replaces": ("gen.comfy_flux3_image",)},
+        "video": {"capabilities": ("gen.blender_animation",),
+                  "replaces": ("gen.comfy_fasth3_video",)},
+        "voice": {"capabilities": ("voice.voxcpm2_local",)},
+        "llm": {"capabilities": ("cloud.gemini_media",)},
+        "vision": {"capabilities": (), "replaces": ("vision.gemma4_e4b_local",)},
+        "asr": {"capabilities": ("asr.faster_whisper_local",)},
+    },
+    "cloud": {
+        "pipeline": {"capabilities": ("core.deterministic_pipeline",)},
+        "image": {"capabilities": ("cloud.gemini_media",), "replaces": ("cloud.comfy_cloud",)},
+        "video": {"capabilities": (), "replaces": ("cloud.comfy_cloud",)},
+        "voice": {"capabilities": (), "replaces": ("cloud.voai_tts",)},
+        "llm": {"capabilities": ("cloud.gemini_media",)},
+        "vision": {"capabilities": ("cloud.gemini_media",)},
+        "asr": {"capabilities": ("asr.faster_whisper_local",)},
+    },
+}
+
+
+def canonical_id(capability_id: str) -> str:
+    """Return the canonical catalog id for a raw/manifest/historical capability id."""
+    return CAPABILITY_ALIASES.get(str(capability_id), str(capability_id))
+
+
+def _aliases_of(canonical: str) -> list[str]:
+    return sorted(alias for alias, target in CAPABILITY_ALIASES.items() if target == canonical)
+
+
+def _default_direction(entry: dict[str, Any]) -> str:
+    """Direction for pre-P1 entries that never declared one (keeps the identity view total)."""
+    roles = set(entry.get("roles") or [])
+    category = str(entry.get("category") or "")
+    if category == "agent":
+        return "control"
+    if roles & {"asr", "vision", "analysis", "wiki", "onboarding", "constraint"}:
+        return "consume"
+    if category in {"pipeline", "operations"}:
+        return "transform"
+    return "produce"
+
+
+def status_of(capability_id: str) -> str | None:
+    """Catalog status of a capability; None for ids that are plugin-only/unknown."""
+    try:
+        return get_capability(capability_id)["status"]
+    except KeyError:
+        return None
+
+
+def retirement_reason(capability_id: str) -> str | None:
+    """Concrete refusal reason for a retired/incompatible capability, else None.
+
+    Unknown ids return None: the catalog is the identity layer for capabilities it knows, and
+    a plugin-only extension capability is not silently treated as retired.
+    """
+    canonical = canonical_id(capability_id)
+    try:
+        entry = get_capability(canonical)
+    except KeyError:
+        return None
+    status = entry["status"]
+    if status not in RETIRED_STATUSES:
+        return None
+    state = "已退役" if status == "retired" else "與目前核心不相容"
+    limits = str(entry.get("limits") or "").strip()
+    reason = f"能力 {canonical} {state}；不可安裝、選用或推薦。"
+    return f"{reason}{limits}" if limits else reason
+
+
+def plugin_retirement_reason(plugin_id: str) -> str | None:
+    """Concrete refusal reason for a retired plugin id, else None."""
+    return RETIRED_PLUGIN_IDS.get(str(plugin_id))
+
+
+def is_retired(capability_id: str) -> bool:
+    return retirement_reason(capability_id) is not None
+
+
+def identity(capability_id: str) -> dict[str, Any]:
+    """Read-only identity view used by tests, API callers and later discovery slices."""
+    requested = str(capability_id)
+    canonical = canonical_id(requested)
+    try:
+        entry = get_capability(canonical)
+    except KeyError:
+        return {"schema": "ls5-capability-identity-v1", "id": canonical, "requested": requested,
+                "known": False, "status": None, "retired": False, "reason": None,
+                "aliases": _aliases_of(canonical), "direction": None, "inputs": [],
+                "outputs": [], "plugin": None, "core_min": "0.0.0", "name": None, "roles": []}
+    reason = retirement_reason(canonical)
+    return {"schema": "ls5-capability-identity-v1", "id": canonical, "requested": requested,
+            "known": True, "status": entry["status"], "retired": reason is not None,
+            "reason": reason, "aliases": _aliases_of(canonical),
+            "direction": entry.get("direction") or _default_direction(entry),
+            "inputs": list(entry.get("inputs") or []),
+            "outputs": list(entry.get("outputs") or []),
+            "plugin": entry.get("plugin"), "core_min": entry.get("core_min") or "0.0.0",
+            "name": entry["name"], "roles": list(entry["roles"])}
+
+
+def plugin_usage(capability_ids: Any) -> dict[str, Any]:
+    """Read-only verified-use view for one plugin's declared capabilities (plugin centre).
+
+    Each declared capability is normalised through the catalog aliases and mapped to its
+    catalog status/roles plus the production and adaptive stage tables that route it. The
+    stage tables are the same single source production selection and P2 discovery read, so a
+    "used_in" stage here is a wired integration point, not an invocation claim: no run
+    evidence is invented and nothing is written.
+    """
+    declared: list[str] = []
+    for item in capability_ids or []:
+        if isinstance(item, str) and item.strip() and item.strip() not in declared:
+            declared.append(item.strip())
+    rows: list[dict[str, Any]] = []
+    roles: set[str] = set()
+    stages: set[str] = set()
+    adaptive: list[str] = []
+    for raw in declared:
+        canonical = canonical_id(raw)
+        try:
+            entry = get_capability(canonical)
+        except KeyError:
+            entry = None
+        row_stages = [stage for stage, definition in STAGE_CAPABILITIES.items()
+                      if canonical in (definition.get("capabilities") or ())]
+        row_adaptive = [f"{mode}:{stage}" for mode, table in ADAPTIVE_STAGE_CAPABILITIES.items()
+                        for stage, definition in table.items()
+                        if canonical in (definition.get("capabilities") or ())]
+        row_roles = list(entry.get("roles") or ()) if entry else []
+        reason = retirement_reason(canonical)
+        rows.append({
+            "capability": canonical,
+            "declared": raw,
+            "known": entry is not None,
+            "status": entry["status"] if entry else None,
+            "roles": row_roles,
+            "stages": row_stages,
+            "adaptive_stages": row_adaptive,
+            "plugin": entry.get("plugin") if entry else None,
+            "retired": reason is not None,
+            "reason": reason,
+        })
+        roles.update(row_roles)
+        stages.update(row_stages)
+        adaptive.extend(row_adaptive)
+    return {
+        "capabilities": rows,
+        "roles": sorted(roles),
+        "stages": sorted(stages),
+        "adaptive_stages": sorted(set(adaptive)),
+        "retired": any(row["retired"] for row in rows),
+        "unknown": [row["capability"] for row in rows if not row["known"]],
+    }
+
+
+def stage_definition(stage: str) -> dict[str, Any] | None:
+    return STAGE_CAPABILITIES.get(str(stage))
+
+
+def stage_capabilities(stage: str) -> tuple[str, ...]:
+    definition = STAGE_CAPABILITIES.get(str(stage)) or {}
+    return tuple(definition.get("capabilities") or ())
+
+
+def auto_stage_capabilities() -> dict[str, tuple[str, ...]]:
+    """Stages served by production.auto_producer._plugin_capable, in preference order."""
+    return {stage: tuple(row["capabilities"]) for stage, row in STAGE_CAPABILITIES.items()
+            if row.get("auto_dispatch")}
+
+
+def plugin_stage_plugins() -> dict[str, tuple[str, str]]:
+    """auto_dispatch stage -> (first capability, expected plugin id)."""
+    result: dict[str, tuple[str, str]] = {}
+    for stage, row in STAGE_CAPABILITIES.items():
+        capabilities, plugin = tuple(row.get("capabilities") or ()), row.get("plugin")
+        if row.get("auto_dispatch") and capabilities and plugin:
+            result[stage] = (capabilities[0], str(plugin))
+    return result
+
+
+def required_production_plugins() -> tuple[tuple[str, str], ...]:
+    """P0 fail-closed required plugins, in stage-table order (voice, KEYFRAMES, CLIPS)."""
+    result = []
+    for row in STAGE_CAPABILITIES.values():
+        capabilities, plugin = tuple(row.get("capabilities") or ()), row.get("plugin")
+        if row.get("required") and capabilities and plugin:
+            result.append((capabilities[0], str(plugin)))
+    return tuple(result)
+
+
+def adaptive_stage_capabilities(mode: str) -> dict[str, tuple[str, ...]]:
+    table = ADAPTIVE_STAGE_CAPABILITIES.get(str(mode))
+    if table is None:
+        raise KeyError(mode)
+    return {stage: tuple(row.get("capabilities") or ()) for stage, row in table.items()}
+
+
+def adaptive_capability_map(mode: str) -> dict[str, str | None]:
+    """stage -> first non-retired capability for one adaptive mode (None means unsupported)."""
+    table = ADAPTIVE_STAGE_CAPABILITIES.get(str(mode))
+    if table is None:
+        raise KeyError(mode)
+    result: dict[str, str | None] = {}
+    for stage, row in table.items():
+        active = next((canonical_id(capability) for capability in row.get("capabilities") or ()
+                       if retirement_reason(capability) is None), None)
+        result[stage] = active
+    return result
+
+
+def adaptive_stage_replaced(mode: str, stage: str) -> tuple[str, ...]:
+    """Retired capability ids this adaptive stage used before P1 (reason material only)."""
+    row = (ADAPTIVE_STAGE_CAPABILITIES.get(str(mode)) or {}).get(str(stage)) or {}
+    return tuple(str(capability) for capability in row.get("replaces") or ())
+
+
+def _version_tuple(value: str) -> tuple[int, ...] | None:
+    try:
+        return tuple(int(part) for part in str(value).split("."))
+    except (TypeError, ValueError):
+        return None
+
+
+def _catalog_core_problem(entry: dict[str, Any]) -> str | None:
+    """Catalog-level compatibility: a declared core_min above the running plugin core blocks."""
+    minimum = entry.get("core_min")
+    if not minimum or minimum == "0.0.0":
+        return None
+    need = _version_tuple(minimum)
+    if need is None:
+        return f"invalid catalog core_min: {minimum!r}"
+    from production import plugin_registry  # lazy: the catalog stays importable on its own
+    have = _version_tuple(str(plugin_registry.CORE_VERSION))
+    if have is None:
+        return f"invalid running core version: {plugin_registry.CORE_VERSION!r}"
+    width = max(len(have), len(need))
+    padded_have = have + (0,) * (width - len(have))
+    padded_need = need + (0,) * (width - len(need))
+    if padded_have < padded_need:
+        return f"requires plugin core >= {minimum}, running {plugin_registry.CORE_VERSION}"
+    return None
+
+
+def resolve_capability(data_dir: Path, capability_id: str, *, stage: str | None = None) -> dict[str, Any]:
+    """Resolve one capability to eligible enabled plugins (read-only; never writes or installs).
+
+    Result shape (ls5-capability-resolution-v1): canonical capability, catalog status, a
+    retirement reason when the id must never be used again, ordered considered rows with
+    eligibility, skipped rows with reasons, and the first eligible resolved candidate.
+    Ordering is the existing registry contract: locked first, then priority, then plugin id.
+    """
+    from production import plugin_registry  # lazy: registry owns state/version/compat checks
+
+    data = Path(data_dir)
+    requested = str(capability_id)
+    canonical = canonical_id(requested)
+    entry = None
+    try:
+        entry = get_capability(canonical)
+    except KeyError:
+        pass
+    result: dict[str, Any] = {
+        "schema": RESOLUTION_SCHEMA,
+        "stage": stage,
+        "capability": canonical,
+        "requested": requested,
+        "status": entry["status"] if entry else None,
+        "retired": [],
+        "resolved": None,
+        "considered": [],
+        "skipped": [],
+        "reasons": [],
+    }
+    refusal = retirement_reason(canonical)
+    if refusal is not None:
+        result["retired"].append({"capability": canonical, "status": result["status"],
+                                  "reason": refusal})
+        result["skipped"].append({"capability": canonical, "plugin": None, "version": None,
+                                  "reasons": [refusal]})
+        result["reasons"].append(refusal)
+        return result
+    try:
+        state = plugin_registry._load_state(data)
+        versions = plugin_registry.installed_versions(data)
+        candidates = plugin_registry.select_candidates(data, canonical)
+    except (plugin_registry.PluginError, OSError) as exc:
+        result["reasons"].append(f"plugin registry unavailable: {type(exc).__name__}: {exc}")
+        return result
+    catalog_problem = _catalog_core_problem(entry) if entry else None
+    for candidate in candidates:
+        plugin_id = candidate["id"]
+        record = state["plugins"].get(plugin_id) or {}
+        manifest = record.get("manifest") or {}
+        version = candidate.get("version") or record.get("current")
+        row: dict[str, Any] = {
+            "capability": canonical, "plugin": plugin_id, "version": version,
+            "priority": int(candidate.get("priority", 0)),
+            "locked": bool(candidate.get("locked", False)),
+            "mode": candidate.get("mode") or "auto",
+            "eligible": False, "reasons": [],
+        }
+        problems: list[str] = row["reasons"]
+        if catalog_problem:
+            problems.append(catalog_problem)
+        if not candidate.get("enabled"):
+            problems.append("plugin is disabled")
+        refusal = plugin_retirement_reason(plugin_id)
+        if refusal:
+            problems.append(refusal)
+        if manifest.get("kind") != "capability-adapter":
+            problems.append(f"plugin kind {manifest.get('kind')!r} is not an executable capability-adapter")
+        declared_ids = {canonical_id(str(item)) for item in manifest.get("capabilities") or []}
+        if canonical not in declared_ids:
+            problems.append(f"manifest does not declare capability {canonical}")
+        for declared in sorted(declared_ids):
+            if retirement_reason(declared) is not None:
+                problems.append(f"manifest declares a retired capability: {declared}")
+        entry_path = manifest.get("entry")
+        if not isinstance(entry_path, str) or not entry_path.strip():
+            problems.append("manifest entry is missing")
+        elif (Path(entry_path).is_absolute() or ".." in Path(entry_path).parts
+              or Path(entry_path).suffix.lower() != ".py"):
+            problems.append(f"manifest entry is not a relative .py path: {entry_path!r}")
+        else:
+            version_dir = plugin_registry.plugins_root(data) / plugin_id / "versions" / str(version)
+            if not version_dir.is_dir():
+                problems.append(f"installed version directory is missing: {plugin_id}@{version}")
+            elif not (version_dir / entry_path).is_file():
+                problems.append(f"entry file is missing: {entry_path}")
+            if not (version_dir / "manifest.json").is_file():
+                problems.append("installed manifest file is missing")
+        try:
+            compatibility = plugin_registry.check_compatibility(manifest, installed=versions)
+        except Exception as exc:  # noqa: BLE001 - a validation failure is ineligibility, not a crash
+            compatibility = {"ok": False, "reasons": [f"{type(exc).__name__}: {exc}"]}
+        if not compatibility.get("ok"):
+            problems.extend(compatibility.get("reasons") or ["incompatible"])
+        if not problems:
+            row["eligible"] = True
+        result["considered"].append(row)
+        if problems:
+            result["skipped"].append({"capability": canonical, "plugin": plugin_id,
+                                      "version": version, "reasons": problems})
+        elif result["resolved"] is None:
+            result["resolved"] = {
+                "capability": canonical, "plugin": plugin_id, "version": version,
+                "priority": row["priority"], "locked": row["locked"], "mode": row["mode"],
+                "status": result["status"],
+            }
+    if result["resolved"] is None and not result["reasons"]:
+        result["reasons"].append(
+            f"no eligible plugin provides capability {canonical}"
+            + (f" ({len(result['skipped'])} candidate(s) skipped)" if result["skipped"] else ""))
+    return result
+
+
+def resolve_stage(data_dir: Path, stage: str, *, expected_plugin: str | None = None) -> dict[str, Any]:
+    """Resolve one production stage through the stage table to an eligible plugin candidate.
+
+    The stage table is the only stage->capability source; expected_plugin records the P0
+    identity contract (new-work still fails closed when a different plugin would be selected).
+    """
+    result: dict[str, Any] = {
+        "schema": RESOLUTION_SCHEMA,
+        "stage": str(stage),
+        "expected_plugin": expected_plugin,
+        "capability": None,
+        "resolved": None,
+        "considered": [],
+        "skipped": [],
+        "retired": [],
+        "reasons": [],
+    }
+    definition = STAGE_CAPABILITIES.get(str(stage))
+    if definition is None:
+        result["reasons"].append(f"no production stage mapping for {stage}")
+        return result
+    result["requested"] = list(definition.get("capabilities") or ())
+    for capability in definition.get("capabilities") or ():
+        one = resolve_capability(data_dir, capability, stage=str(stage))
+        result["considered"].extend(one["considered"])
+        result["skipped"].extend(one["skipped"])
+        result["retired"].extend(one["retired"])
+        if result["resolved"] is None and one["resolved"] is not None:
+            result["resolved"] = one["resolved"]
+            result["capability"] = one["capability"]
+        elif one["resolved"] is None:
+            result["reasons"].extend(reason for reason in one["reasons"]
+                                     if reason not in result["reasons"])
+    if result["resolved"] is None and not result["reasons"]:
+        result["reasons"].append(f"no eligible plugin for stage {stage}")
+    if expected_plugin is not None:
+        result["matches_expected"] = bool(
+            result["resolved"] and result["resolved"]["plugin"] == expected_plugin)
+        if result["resolved"] is not None and not result["matches_expected"]:
+            result["reasons"].append(
+                f"resolved plugin {result['resolved']['plugin']!r} does not match the P0 "
+                f"expected plugin {expected_plugin!r}")
+    return result
+
+
+def _discovery_request(stage: str | None, capability_ids: Any, role: str | None,
+                       ) -> tuple[list[str], str | None]:
+    """Ordered capability ids for one discovery request and the P0 expected plugin, if any.
+
+    Priority is explicit capability ids, then the production stage table, then catalog roles.
+    The expected plugin is only carried over from the stage table so the P0 identity contract
+    can be reported, never invented for ad-hoc capability/role requests.
+    """
+    if capability_ids:
+        requested: list[str] = []
+        for item in capability_ids:
+            name = canonical_id(str(item).strip())
+            if name and name not in requested:
+                requested.append(name)
+        definition = STAGE_CAPABILITIES.get(str(stage)) if stage is not None else None
+        return requested, (definition or {}).get("plugin")
+    if stage is not None and str(stage) in STAGE_CAPABILITIES:
+        definition = STAGE_CAPABILITIES[str(stage)]
+        return ([canonical_id(str(item)) for item in definition.get("capabilities") or ()],
+                definition.get("plugin"))
+    if role:
+        return ([canonical_id(str(entry["id"])) for entry in capabilities_by_role(str(role))],
+                None)
+    return [], None
+
+
+def _selection_reason(selected: dict[str, Any], chain: list[dict[str, Any]]) -> str:
+    """Concrete, deterministic reason the first candidate won (receipt-friendly)."""
+    capability = selected.get("capability")
+    same = [row for row in chain if row.get("capability") == capability]
+    if selected.get("locked"):
+        return f"user lock (locked=true) wins for capability {capability}"
+    if len(same) == 1:
+        return f"only eligible plugin for capability {capability}"
+    priority = int(selected.get("priority") or 0)
+    if any(int(row.get("priority") or 0) == priority for row in same[1:]):
+        names = ", ".join(str(row.get("plugin")) for row in same[:2])
+        return (f"configured priority {priority} tied; deterministically resolved by plugin "
+                f"id ({names})")
+    return f"highest configured priority {priority} for capability {capability}"
+
+
+def discover(data_dir: Path, *, stage: str | None = None, capability_ids: Any = None,
+             role: str | None = None, include_alternatives: bool = True) -> dict[str, Any]:
+    """Deterministic ordered plugin candidates for a stage, capability list or role.
+
+    Resolution is fully deterministic and read-only (no install, enable, configure or write):
+
+    1. capabilities come from the caller (ordered ids), the production stage table or the
+       catalog role index;
+    2. every capability is resolved through resolve_capability, so installed/enabled state,
+       manifest compatibility, core/contract/platform ranges, retired/incompatible
+       capabilities and plugin retirement are the same hard gates as P1;
+    3. candidate order is the existing registry contract: user lock first (a lock must win),
+       then configured priority, then plugin id (descending), so the first candidate is exactly
+       what plugin_registry.select_plugin would pick for a single capability;
+    4. optional manifest alternatives (capability ids an installed candidate declares as
+       acceptable substitutes) are appended after the direct candidates, tagged with the
+       declaring plugin and resolved through the same hard gates.
+
+    The result schema is ls5-capability-discovery-v1: the ordered fallback_chain (dispatch
+    order), every considered candidate with eligibility, the skipped rows with concrete
+    reasons, the selected first candidate plus its selection reason, and reasons when nothing
+    is eligible (the caller must fail closed). matches_expected records the P0 identity
+    contract when a stage table declares an expected plugin.
+    """
+    data = Path(data_dir)
+    requested, expected_plugin = _discovery_request(stage, capability_ids, role)
+    result: dict[str, Any] = {
+        "schema": DISCOVERY_SCHEMA,
+        "stage": str(stage) if stage is not None else None,
+        "role": str(role) if role is not None else None,
+        "requested": requested,
+        "capabilities": [],
+        "expected_plugin": expected_plugin,
+        "matches_expected": None,
+        "selected": None,
+        "capability": None,
+        "fallback_chain": [],
+        "considered": [],
+        "skipped": [],
+        "retired": [],
+        "alternatives": {"declared": [], "used": [], "skipped": []},
+        "reasons": [],
+    }
+    if not requested:
+        result["reasons"].append(
+            "no stage mapping, capability id or role was supplied for capability discovery")
+        return result
+    if stage is not None and str(stage) in STAGE_CAPABILITIES:
+        source = "stage-table"
+    elif capability_ids:
+        source = "requested"
+    else:
+        source = "role"
+    seen_considered: set[tuple[str, str]] = set()
+    seen_chain: set[tuple[str, str]] = set()
+
+    def merge(one: dict[str, Any], row_source: str, *, declared_by: str | None = None,
+              summary: bool = True) -> None:
+        for entry in one.get("retired") or []:
+            result["retired"].append({**entry, "source": row_source})
+        for row in one.get("considered") or []:
+            key = (str(row.get("capability")), str(row.get("plugin")))
+            if key in seen_considered:
+                continue
+            seen_considered.add(key)
+            item: dict[str, Any] = {
+                "capability": row.get("capability"),
+                "plugin": row.get("plugin"),
+                "version": row.get("version"),
+                "priority": int(row.get("priority") or 0),
+                "locked": bool(row.get("locked")),
+                "mode": row.get("mode") or "auto",
+                "eligible": bool(row.get("eligible")),
+                "reasons": list(row.get("reasons") or []),
+                "source": row_source,
+            }
+            if declared_by is not None:
+                item["declared_by"] = declared_by
+            result["considered"].append(item)
+            if item["eligible"] and key not in seen_chain:
+                seen_chain.add(key)
+                chain_row = {name: item[name] for name in
+                             ("capability", "plugin", "version", "priority", "locked", "mode",
+                              "source")}
+                if declared_by is not None:
+                    chain_row["declared_by"] = declared_by
+                result["fallback_chain"].append(chain_row)
+        for reason in one.get("reasons") or []:
+            if reason not in result["reasons"]:
+                result["reasons"].append(reason)
+        if summary:
+            result["capabilities"].append({
+                "capability": one.get("capability"),
+                "requested": one.get("requested"),
+                "status": one.get("status"),
+                "retired": bool(one.get("retired")),
+                "considered": len(one.get("considered") or []),
+                "eligible": sum(1 for row in one.get("considered") or []
+                                if row.get("eligible")),
+                "reasons": list(one.get("reasons") or []),
+            })
+
+    for capability in requested:
+        merge(resolve_capability(data, capability, stage=stage), source)
+    if include_alternatives and result["considered"]:
+        declarations: list[dict[str, Any]] = []
+        seen_declarations: set[tuple[str, str]] = set()
+        try:
+            from production import plugin_registry
+            state = plugin_registry._load_state(data)
+        except Exception:  # noqa: BLE001 - discovery is read-only and must stay degradable
+            state = {"plugins": {}}
+        for row in result["considered"]:
+            if row.get("source") != source:
+                continue
+            manifest = (state["plugins"].get(row.get("plugin")) or {}).get("manifest") or {}
+            for alternative in manifest.get("alternatives") or []:
+                capability = canonical_id(str(alternative))
+                key = (str(row.get("plugin")), capability)
+                if key in seen_declarations:
+                    continue
+                seen_declarations.add(key)
+                declarations.append({"declared_by": row.get("plugin"),
+                                     "declared_version": row.get("version"),
+                                     "capability": capability})
+        result["alternatives"]["declared"] = declarations
+        for declaration in declarations:
+            capability = declaration["capability"]
+            if capability in requested:
+                result["alternatives"]["skipped"].append(
+                    {**declaration, "reasons": ["already a directly requested capability"]})
+                continue
+            refusal = retirement_reason(capability)
+            if refusal is not None:
+                result["alternatives"]["skipped"].append({**declaration, "reasons": [refusal]})
+                result["skipped"].append({
+                    "capability": capability, "plugin": None, "version": None,
+                    "reasons": [refusal], "source": "manifest-alternatives",
+                    "declared_by": declaration["declared_by"]})
+                continue
+            one = resolve_capability(data, capability, stage=stage)
+            if not any(row.get("eligible") for row in one.get("considered") or []):
+                reasons = list(one.get("reasons") or
+                               [f"no eligible plugin provides alternative capability {capability}"])
+                result["alternatives"]["skipped"].append({**declaration, "reasons": reasons})
+                result["skipped"].append({
+                    "capability": capability, "plugin": None, "version": None,
+                    "reasons": reasons, "source": "manifest-alternatives",
+                    "declared_by": declaration["declared_by"]})
+                continue
+            before = len(result["fallback_chain"])
+            merge(one, "manifest-alternatives", declared_by=declaration["declared_by"],
+                  summary=False)
+            used = result["fallback_chain"][before:]
+            result["alternatives"]["used"].append({
+                **declaration,
+                "candidates": [{"plugin": row["plugin"], "version": row["version"]}
+                               for row in used]})
+    for row in result["considered"]:
+        if row["eligible"]:
+            continue
+        skipped = {
+            "capability": row["capability"], "plugin": row["plugin"],
+            "version": row["version"], "reasons": list(row["reasons"]),
+            "source": row["source"],
+        }
+        if row.get("declared_by"):
+            skipped["declared_by"] = row["declared_by"]
+        result["skipped"].append(skipped)
+    if result["fallback_chain"]:
+        selected = dict(result["fallback_chain"][0])
+        selected["status"] = status_of(str(selected.get("capability")))
+        selected["reason"] = _selection_reason(selected, result["fallback_chain"])
+        result["selected"] = selected
+        result["capability"] = selected["capability"]
+    elif not result["reasons"]:
+        result["reasons"].append("no eligible plugin for " + ", ".join(requested))
+    if expected_plugin is not None:
+        chosen = result["selected"] if isinstance(result["selected"], dict) else {}
+        result["matches_expected"] = bool(
+            chosen and chosen.get("plugin") == expected_plugin)
+        if chosen and not result["matches_expected"]:
+            result["reasons"].append(
+                f"selected plugin {chosen.get('plugin')!r} does not match the expected "
+                f"P0 plugin {expected_plugin!r}")
+    return result
+
+
+def capability_resolution_record(discovery: dict[str, Any] | None, *,
+                                 fallback_used: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Per-stage ls5-capability-resolution-v1 record for run receipts and evidence.
+
+    Additive to the P1 resolver evidence: it keeps capability/considered/skipped/selected
+    (with version) and adds the ordered fallback chain plus the fallback actually used, so a
+    receipt proves both the deterministic decision and whether execution deviated from it.
+    """
+    value = discovery if isinstance(discovery, dict) else {}
+    selected = value.get("selected") if isinstance(value.get("selected"), dict) else None
+    reasons = [str(item) for item in value.get("reasons") or []]
+    reason = selected.get("reason") if selected else ("; ".join(reasons) or None)
+    return {
+        "schema": RESOLUTION_SCHEMA,
+        "discovery_schema": DISCOVERY_SCHEMA,
+        "stage": value.get("stage"),
+        "capability": (selected or {}).get("capability") or value.get("capability"),
+        "expected_plugin": value.get("expected_plugin"),
+        "matches_expected": value.get("matches_expected"),
+        "selected": selected,
+        "fallback_chain": value.get("fallback_chain") or [],
+        "considered": value.get("considered") or [],
+        "skipped": value.get("skipped") or [],
+        "retired": value.get("retired") or [],
+        "alternatives": value.get("alternatives") or {"declared": [], "used": [], "skipped": []},
+        "fallback_used": fallback_used,
+        "reason": reason,
+        "reasons": reasons,
+    }
 
 
 def catalog_summary() -> dict[str, Any]:

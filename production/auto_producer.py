@@ -94,6 +94,7 @@ from typing import Any, Callable
 import uuid
 import wave
 
+from production import capability_catalog
 from production.auto_subtitles import generate_subtitles, scaffold_story_from_topic
 from production.failure_codes import classify_failure
 from production.skill_rules import compute_retimed_shot_frames, load_contracts, validate_subtitle_cue
@@ -112,12 +113,11 @@ STAGES: tuple[str, ...] = (
 import release_env
 STAGE_INDEX = {name: idx for idx, name in enumerate(STAGES)}
 
-# Declarative stage -> plugin capability preference. The first capability served by an
-# enabled, compatible installed plugin wins; the core stage function is the fallback.
-PLUGIN_STAGE_CAPABILITIES: dict[str, tuple[str, ...]] = {
-    "KEYFRAMES": ("gen.npr_illustration",),
-    "CLIPS": ("gen.blender_animation",),
-}
+# Declarative stage -> plugin capability preference, from the single capability catalog.
+# The first capability served by an enabled, compatible installed plugin wins; the core stage
+# function is the fallback. Selection is resolved by capability_catalog.resolve_stage, which
+# records considered/skipped candidates instead of duplicating the mapping here.
+PLUGIN_STAGE_CAPABILITIES: dict[str, tuple[str, ...]] = capability_catalog.auto_stage_capabilities()
 PLUGIN_STAGE_OUTPUT_DIR = "plugin-stages"
 PLUGIN_STAGE_SCHEMA = "ls5-stage-plugin-artifact/1"
 
@@ -136,6 +136,12 @@ MAX_ARTIFACT_CONFLICTS = 20
 # lease or a human lock. ARTIFACT_LOCKED is caught at the stage boundary (A3) and
 # turned into a retained artifact + recorded candidate, so it never reaches this set.
 _ARTIFACT_NO_RETRY = frozenset({"ARTIFACT_LOCKED", "ARTIFACT_CONFLICT"})
+# Deterministic output-contract rejections cannot be fixed by repeating the same stage
+# with the same seed: the same bytes would be produced again (see production.output_sanity).
+_OUTPUT_CONTRACT_NO_RETRY = frozenset({
+    "AUDIO_RATE_CONTRACT", "AUDIO_DURATION_SUSPECT", "AUDIO_RECOGNITION_LOW",
+    "AUDIO_WAV_INVALID", "AUDIO_CONTRACT_UNVERIFIED",
+})
 _ARTIFACT_FAILURE_TAXONOMY: dict[str, dict[str, str]] = {
     "ARTIFACT_LOCKED": {
         "code": "F-ASSET-QA", "tier": "L0", "layer": "artifact_control",
@@ -1825,46 +1831,59 @@ def _update_job(data_dir: Path, job_id: str, *, token: str | None = None,
     return revision
 
 
-def _plugin_stage_capability(data_dir: Path, stage: str) -> str | None:
-    """Return the first mapped capability served by an enabled, compatible plugin.
+def _plugin_stage_resolution(data_dir: Path, stage: str) -> dict[str, Any]:
+    """Structured stage resolution (capability_catalog.resolve_stage), degraded on registry errors.
 
-    Selection goes through plugin_registry.select_plugin so locked/priority order and
-    manual control are never bypassed. The chosen record is then verified: executable
-    adapter kind, installed version directory and entry file present, and a clean
-    check_compatibility verdict. Anything short of that counts as unavailable, so the
-    caller keeps the core fallback instead of guessing.
+    The resolver returns the ordered capability candidates, the considered/skipped plugin rows
+    with concrete reasons, and the first eligible plugin. Callers keep the P0 behaviour: the
+    stage runs through that plugin or falls back to the core once; nothing here writes state.
     """
     from production import plugin_registry
 
-    data = Path(data_dir)
+    expected = (capability_catalog.plugin_stage_plugins().get(str(stage)) or (None, None))[1]
     try:
-        state = plugin_registry._load_state(data)
-        installed = plugin_registry.installed_versions(data)
-    except (plugin_registry.PluginError, OSError):
+        return capability_catalog.resolve_stage(Path(data_dir), str(stage),
+                                                expected_plugin=expected)
+    except (plugin_registry.PluginError, OSError) as exc:
+        return {"schema": capability_catalog.RESOLUTION_SCHEMA, "stage": str(stage),
+                "capability": None, "resolved": None, "expected_plugin": expected,
+                "considered": [], "skipped": [], "retired": [],
+                "reasons": [f"plugin registry unavailable: {type(exc).__name__}: {exc}"]}
+
+
+def _plugin_stage_capability(data_dir: Path, stage: str) -> str | None:
+    """Return the first resolved capability served by an eligible enabled plugin, else None.
+
+    Kept as the historical helper for direct callers and receipts; the selection itself is
+    capability_catalog.resolve_stage so locked/priority order, compatibility and the retired
+    gate all come from the one resolver instead of a second scan here.
+    """
+    if str(stage) not in PLUGIN_STAGE_CAPABILITIES:
         return None
-    for capability in PLUGIN_STAGE_CAPABILITIES.get(stage, ()):
-        try:
-            selected = plugin_registry.select_plugin(data, capability)
-        except (plugin_registry.PluginError, OSError):
-            return None
-        if selected is None:
-            continue
-        record = state["plugins"].get(selected["id"]) or {}
-        manifest = record.get("manifest") or {}
-        if manifest.get("kind") != "capability-adapter":
-            continue
-        if capability not in (manifest.get("capabilities") or []):
-            continue
-        entry = manifest.get("entry")
-        if not isinstance(entry, str) or not entry.strip() or Path(entry).is_absolute() or ".." in Path(entry).parts:
-            continue
-        version_dir = plugin_registry.plugins_root(data) / selected["id"] / "versions" / str(record.get("current"))
-        if not (version_dir / entry).is_file():
-            continue
-        if not plugin_registry.check_compatibility(manifest, installed=installed)["ok"]:
-            continue
-        return capability
-    return None
+    resolution = _plugin_stage_resolution(data_dir, stage)
+    resolved = resolution.get("resolved")
+    return resolved["capability"] if isinstance(resolved, dict) else None
+
+
+def _plugin_stage_discovery(data_dir: Path, stage: str) -> dict[str, Any]:
+    """Deterministic ordered candidate discovery for one stage (capability discovery v1).
+
+    Returns the ls5-capability-discovery-v1 decision: the ordered fallback_chain dispatch
+    walks when a candidate turns out to be unavailable, every considered candidate with its
+    skip reasons, the selected candidate and the P0 identity report. Read-only and degraded
+    to a structured reason instead of raising, so a bad registry cannot crash a job.
+    """
+    from production import plugin_registry
+
+    try:
+        return capability_catalog.discover(Path(data_dir), stage=str(stage))
+    except (plugin_registry.PluginError, OSError) as exc:
+        return {"schema": capability_catalog.DISCOVERY_SCHEMA, "stage": str(stage),
+                "role": None, "requested": [], "expected_plugin": None,
+                "matches_expected": None, "selected": None, "capability": None,
+                "fallback_chain": [], "considered": [], "skipped": [], "retired": [],
+                "alternatives": {"declared": [], "used": [], "skipped": []},
+                "reasons": [f"plugin registry unavailable: {type(exc).__name__}: {exc}"]}
 
 
 def _plugin_stage_request(job: dict[str, Any], data_dir: Path, stage: str) -> dict[str, Any]:
@@ -2036,6 +2055,24 @@ def _materialize_stage_artifacts(
     return records
 
 
+def _stage_resolver_evidence(resolution: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Compact resolver evidence for receipts: considered/skipped rows plus the decision."""
+    if not isinstance(resolution, dict):
+        return None
+    return {
+        "schema": resolution.get("schema"),
+        "stage": resolution.get("stage"),
+        "capability": resolution.get("capability"),
+        "expected_plugin": resolution.get("expected_plugin"),
+        "matches_expected": resolution.get("matches_expected"),
+        "resolved": resolution.get("resolved"),
+        "considered": resolution.get("considered") or [],
+        "skipped": resolution.get("skipped") or [],
+        "retired": resolution.get("retired") or [],
+        "reasons": resolution.get("reasons") or [],
+    }
+
+
 def _normalize_plugin_stage_result(
     stage: str,
     capability: str,
@@ -2043,6 +2080,8 @@ def _normalize_plugin_stage_result(
     reply: Any,
     request: dict[str, Any],
     fence: "_ArtifactFence | None" = None,
+    resolution: dict[str, Any] | None = None,
+    discovery: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Turn an adapter reply into a stage-artifact dict, or None when it is unusable.
 
@@ -2104,12 +2143,18 @@ def _normalize_plugin_stage_result(
 
     if not found or not artifacts:
         return None
+    discovery_evidence = dict(discovery) if isinstance(discovery, dict) else None
     artifacts["stage_plugin"] = {
         "schema": PLUGIN_STAGE_SCHEMA,
         "stage": stage,
         "capability": capability,
         "plugin": plugin_id,
         "out_dir": str(out_dir),
+        "resolver": _stage_resolver_evidence(resolution),
+        "discovery": discovery_evidence,
+        "capability_resolution": capability_catalog.capability_resolution_record(
+            discovery_evidence,
+            fallback_used=(discovery_evidence or {}).get("fallback_used")),
     }
     creative = (request.get("params") or {}).get("creative")
     if creative:
@@ -2126,6 +2171,12 @@ def _normalize_plugin_stage_result(
 def _with_stage_plugin_fallback(result: Any, **receipt: Any) -> dict[str, Any]:
     """Attach a fallback receipt to a core stage result without inventing success."""
     merged = dict(result) if isinstance(result, dict) else {"result": result}
+    discovery = receipt.get("discovery")
+    if isinstance(discovery, dict):
+        receipt.setdefault(
+            "capability_resolution",
+            capability_catalog.capability_resolution_record(
+                discovery, fallback_used=discovery.get("fallback_used")))
     merged.setdefault("stage_plugin", {"schema": PLUGIN_STAGE_SCHEMA, **receipt})
     return merged
 
@@ -2148,28 +2199,61 @@ def _plugin_capable(target: str, core: Callable[[dict[str, Any], Path], dict[str
             request = _plugin_stage_request(job, data_dir, stage)
             outcome = plugin_dispatch.dispatch(data_dir, target, request, lambda: core(job, data_dir))
             return outcome.get("result") or {}
-        capability = _plugin_stage_capability(data_dir, target)
-        if capability is None:
+        discovery = _plugin_stage_discovery(data_dir, target)
+        resolution = _plugin_stage_resolution(data_dir, target)
+        selected = discovery.get("selected")
+        if not isinstance(selected, dict):
+            # Nothing eligible for the stage (direct candidates and manifest alternatives
+            # are both exhausted); the caller's core function runs exactly once.
             return core(job, data_dir)
+        capability = str(selected.get("capability") or "")
         try:
             request = _plugin_stage_request(job, data_dir, target)
         except (OSError, ValueError, TypeError):
             return core(job, data_dir)
-        outcome = plugin_dispatch.dispatch(data_dir, capability, request, lambda: core(job, data_dir))
+        chain = [row for row in discovery.get("fallback_chain") or []
+                 if isinstance(row, dict) and row.get("plugin")]
+        outcome = plugin_dispatch.dispatch(data_dir, capability, request,
+                                           lambda: core(job, data_dir), candidates=chain or None)
         plugin_id = outcome.get("plugin")
+        fallback_used = outcome.get("fallback_used")
+        discovery_evidence = dict(discovery)
+        if fallback_used:
+            discovery_evidence["fallback_used"] = fallback_used
+        elif plugin_id and plugin_id != selected.get("plugin"):
+            discovery_evidence["fallback_used"] = [{
+                "from": selected.get("plugin"), "to": plugin_id,
+                "capability": outcome.get("capability") or capability,
+                "failure": "selection_changed",
+                "reason": "dispatch ran a candidate other than the discovered first choice",
+            }]
         fence = job.get("_artifact_fence")
         if outcome.get("via") == "plugin":
-            artifacts = _normalize_plugin_stage_result(target, capability, plugin_id,
-                                                       outcome.get("result"), request, fence=fence)
+            candidates = {str(row.get("plugin")) for row in chain}
+            if candidates and plugin_id not in candidates:
+                # The dispatch-selected plugin is not in the deterministic chain; never guess
+                # which one produced the bytes, run the core once.
+                return _with_stage_plugin_fallback(
+                    core(job, data_dir), stage=target, capability=capability, plugin=plugin_id,
+                    fallback="selection_changed", resolver=_stage_resolver_evidence(resolution),
+                    discovery=discovery_evidence,
+                )
+            artifacts = _normalize_plugin_stage_result(
+                target, str(outcome.get("capability") or capability), plugin_id,
+                outcome.get("result"), request, fence=fence, resolution=resolution,
+                discovery=discovery_evidence,
+            )
             if artifacts is not None:
                 return artifacts
             return _with_stage_plugin_fallback(
                 core(job, data_dir), stage=target, capability=capability, plugin=plugin_id,
-                fallback="unusable_artifacts",
+                fallback="unusable_artifacts", resolver=_stage_resolver_evidence(resolution),
+                discovery=discovery_evidence,
             )
         return _with_stage_plugin_fallback(
             outcome.get("result") or {}, stage=target, capability=capability, plugin=plugin_id,
             fallback="plugin_failure", error=outcome.get("fallback_reason"),
+            resolver=_stage_resolver_evidence(resolution), discovery=discovery_evidence,
         )
 
     return runner
@@ -3106,7 +3190,9 @@ def _execute_claimed_job(
                 break
             except Exception as exc:
                 reason = exc.reason_code if isinstance(exc, AutoStageError) else "COMFY_TIMEOUT"
-                no_retry = reason in ("COMFY_UNKNOWN", "COMFY_SUBMIT_REJECTED") or reason in _ARTIFACT_NO_RETRY
+                no_retry = (reason in ("COMFY_UNKNOWN", "COMFY_SUBMIT_REJECTED")
+                            or reason in _ARTIFACT_NO_RETRY
+                            or reason in _OUTPUT_CONTRACT_NO_RETRY)
                 attempts += 1
                 if not no_retry and attempts <= max_retries:
                     update_job(retries=attempts)

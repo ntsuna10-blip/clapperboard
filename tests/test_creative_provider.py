@@ -259,7 +259,7 @@ def test_daily_runner_ready_path_wires_provider_story_and_formal_pipeline(tmp_pa
         "brief": "2026-11-30，主題：收攤前最後一位客人",
         "instruction_sha256": "0" * 64})
     monkeypatch.setattr(nw, "generate_story_via_provider", lambda *args, **kwargs: spec)
-    monkeypatch.setattr(nw, "stage_story", lambda run_dir, spec=None: {
+    monkeypatch.setattr(nw, "stage_story", lambda run_dir, spec=None, **kwargs: {
         "story_spec": str(Path(run_dir) / "inputs" / "story_spec.json"),
         "story_sha256": "a" * 64})
     pipeline_receipt = {

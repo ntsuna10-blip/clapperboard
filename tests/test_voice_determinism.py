@@ -4,8 +4,10 @@ The plugin versions are the committed staging sources under plugins-work/: v1.0 
 rollback copy of the installed 1.0.0 plugin and v1.1 adds deterministic seeding.  Adapter
 tests run the real adapter script against a stub worker, so the seed wire and the backward
 compatible 1.0.0 request shape are exercised without loading VoxCPM2.  Runner tests stub
-only the plugin dispatch and the formal core retiming; the seed derivation and the
-fail-closed verification are the production code paths.
+only the plugin dispatch and the formal core retiming; the dispatch stub mirrors the real
+signature, including the P2 deterministic candidate-chain keyword, so the runner's actual
+call shape is exercised.  The seed derivation and the fail-closed verification are the
+production code paths.
 """
 from __future__ import annotations
 
@@ -288,17 +290,29 @@ def _workspace(tmp_path: Path) -> tuple[Path, Path, dict]:
 
 
 def _fake_dispatch_factory(captured: list[dict], *, echo_seed: bool = True):
-    def dispatch(data_dir, capability, request, fallback):
-        captured.append(dict(request))
+    """Stub of production.plugin_dispatch.dispatch with the real call signature.
+
+    P2 added the optional ``candidates`` keyword: the stage passes the deterministic
+    candidate chain it discovered.  The stub accepts and records it so the runner's call
+    shape stays covered without loading the plugin host.
+    """
+
+    def dispatch(data_dir, capability, request, fallback, *, candidates=None):
+        captured.append({"request": dict(request), "candidates": candidates})
         out_wav = Path(request["out_wav"])
         out_wav.parent.mkdir(parents=True, exist_ok=True)
+        # Non-silent PCM16 whose length tracks the line text (~1.22x the 180 ms/char
+        # planning estimate), so the AUDIO_PREP output-sanity gate sees a plausible
+        # take instead of a 0.1 s / silent stub.
+        rate = 16000
+        frames = int(rate * max(0.7, 0.22 * len(str(request.get("text") or ""))))
         with wave.open(str(out_wav), "wb") as handle:
             handle.setnchannels(1)
             handle.setsampwidth(2)
-            handle.setframerate(16000)
-            handle.writeframes(b"\x00\x00" * 1600)
+            handle.setframerate(rate)
+            handle.writeframes((12000).to_bytes(2, "little", signed=True) * frames)
         result = {"ok": True, "wav": str(out_wav), "sha256": _sha256(out_wav),
-                  "bytes": out_wav.stat().st_size, "rate": 16000, "samples": 1600,
+                  "bytes": out_wav.stat().st_size, "rate": rate, "samples": frames,
                   "generate_s": 0.25}
         if echo_seed:
             result.update({"seed": request["seed"], "seed_source": "request"})
@@ -330,9 +344,12 @@ def test_audio_prep_sends_and_records_the_stable_line_seeds(tmp_path, monkeypatc
     story_sha = prepared["story_sha"]
     expected = [nw.dialogue_seed(story_sha, index, cue["text"])
                 for index, cue in enumerate(prepared["spec"]["dialogue"])]
-    assert [request["seed"] for request in prepared["captured"]] == expected
-    assert [request["line_id"] for request in prepared["captured"]] == [
+    assert [call["request"]["seed"] for call in prepared["captured"]] == expected
+    assert [call["request"]["line_id"] for call in prepared["captured"]] == [
         "line-0000", "line-0001"]
+    # P2: dispatch receives the stage's discovered candidate chain for every line.  This
+    # fixture installs no plugin, so the chain is empty and the runner passes candidates=None.
+    assert [call["candidates"] for call in prepared["captured"]] == [None, None]
     voice_tts = prepared["result"]["voice_tts"]
     assert voice_tts["seed_algorithm"] == nw.VOICE_SEED_ALGORITHM
     assert voice_tts["story_spec_sha256"] == story_sha

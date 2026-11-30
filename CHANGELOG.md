@@ -2,6 +2,31 @@
 
 本檔記錄公開發行與公開原始碼的變更。發行包的建置證據另見 RELEASE-EVIDENCE.md 與 GitHub Release notes。
 
+## 2.1.8 — 2026-12-01（release；來源 commit b85c631）
+
+Patch release on the 2.1.x line. Candidate o: 2.1.8-release-20261201o，ZIP SHA-256 3467ad76e1c7df9c30db0ea413f51ec1a6b01da580c645c125aaaaa1bda6654b、114,425,622 bytes、2105 members、payload 223 files（214 selected + npr.illustration 1.2.0 + blender.npr-scene 0.4.0）。
+
+### Added
+
+- MAXIMUM CORE INTELLIGENCE 首發：capability catalog + retired gate（52 entries、10 retired；comfy/llama/voai 清理）、deterministic discovery/fallback、plugin effectiveness ledger、plugin-centre evidence UI（十語 1500 keys）、L0/L1 content-pack loader + content.ls5-core style consumer、voice output sanity gate（48k 契約／ASR；16k takes fail）、scheduled audio contract + advisory recognition。
+- 保留 restartable plugin recovery、journal/recover v3、update metadata fixes、Migrate.cmd、optional deterministic music-bed。
+
+### HOLD（不變；不得宣稱 crash-safe／power-loss-safe）
+
+- Plugin-temp kill 已修 tested boundaries；Windows power-loss/directory ordering 未證。
+- External writers；direct payload/old update.cmd bypass（Migrate documented）；fresh Install.ps1 在 journal 外；synthetic/stub tests。
+
+### Voice/master notes
+
+- voice plugin 1.1.1 source-only、未 bundle；48k 契約修正。
+- 舊 1.0.0/1.1.0 new-work masters 16k label 無效（11 個保留、未刪除）；有效母帶 b03b6f51...（10.583s，PASS 9/9）。
+- local ASR 無法轉錄 voice.voxcpm2 輸出（Microsoft TTS 可），另案調查。
+
+### Verification
+
+- capability gate + install/update/rollback smoke 86/86；About 2.1.8；both bundled plugins；receipts。
+- candidate e/f/g/h、2.1.2(i)至 2.1.7(n) 均不得發布；僅 candidate o 可發布。
+
 ## 2.1.7 後續 source/docs 更新 — 2026-11-30（來源 commit ced16b4）
 
 發行二進位不變（仍為 2.1.7-release-20261201n，ZIP SHA-256 3ef35a9b...）；ZIP 不含 voice plugin。本節記錄 docs-only 更新：

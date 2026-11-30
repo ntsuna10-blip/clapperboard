@@ -74,3 +74,41 @@ result = plugin_dispatch.dispatch(data_dir, "gen.comfy_flux3_image", request, co
 - 拒絕私人影音與專案檔（`.blend`／`.wav`／`.mp4`／`.psd`／金鑰檔等）。
 - 拒絕文字檔中的憑證樣式（api_key／password／private key 等）。
 - 回傳 `{ok, problems}`；有問題即不得發布。
+
+## 8. L0/L1 資料型內容插件（免程式碼）
+
+`kind` 為 `skill-pack`／`workflow-template`／`model-pack`／`ui-pack` 且
+`permissions.exec=false`、無 `entry` 的插件是純資料包：核心只讀 JSON 資產，不匯入也不執行插件碼。
+不新增 kind 或 level 欄位。
+
+Manifest 可選 `data` 區塊（additive，仍是 `ls5-plugin/1`）：
+
+```json
+"data": {
+  "assets": [
+    {"path": "style/alu001-alley-crossing.json",
+     "role": "style_profile",
+     "media_type": "application/json",
+     "schema": "ls5-style-profile/1",
+     "selector": "alu001-alley-crossing",
+     "sha256": "<64 hex，選填的內容釘選>"}
+  ]
+}
+```
+
+- `path` 必須是包內相對 `.json`（不得逃逸）；`role` 為消費端宣告的角色；`sha256` 有宣告就強制比對；
+  同一 `role`＋`selector` 不得重複。檔案存在性與 digest 在讀取時驗證，安裝不讀未使用的內容。
+- 讀取 API（唯讀；`production/plugin_registry.py`）：`data_assets(data_dir, capability?)` 盤點資料包、
+  `load_pack(data_dir, plugin_id, relative_path)` 讀單一資產、`resolve_content(data_dir, capability, role, selector?)`
+  依 registry 既有選路（鎖定→priority→id）解析角色內容並回傳 `ls5-content-pack/1`
+  （plugin／version／kind／license／asset／sha256／manifest_sha256／canonical digest／data）。
+- 失敗策略：找不到內容＝消費端 no-op；停用／退役／不相容／可執行插件＝跳過並記原因；
+  已選中的包在 license／版本一致性／digest／角色 schema 不符時 fail closed（`ContentPackError`）。
+- 目前消費端：`tools/new_work_production.py` 的 `stage_story`。故事 spec 沒有 `style` 時，以
+  capability `content.style-profiles`、role `style_profile` 取得內容，寫入同一個
+  `production/director_bridge.DirectorPlan`（`creative_binding` 再編譯成 KEYFRAMES／CLIPS 的
+  `params.creative`）。明確的使用者／故事 style（含 series reuse）永遠優先，且不讀資料包。
+  來源寫入 `<run>/inputs/content_source.json` 與收據 `content_source`（`ls5-content-source/1`）；
+  沒有套用資料包時，director plan 與 creative request 與原本位元相同。
+- 向後相容：沒有 `data` 區塊的既有資料包（例如 `content.ls5-core` 1.0.0）以 shipped 佈局
+  `style/<selector>.json` 搭配設定 `style` 解析，不需要重新打包。

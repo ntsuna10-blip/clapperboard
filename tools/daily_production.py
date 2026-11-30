@@ -16,7 +16,7 @@ settings DB mode=ro, installed plugin registry copied read-only); every write st
 --run-root.
 
 Usage:
-    python tools/daily_production.py --run-root <daily-run-dir>
+    python tools/daily_production.py --run-root <local-workspace>\daily-production
     python tools/daily_production.py --provider gemini --run-root R --provider-db DB
 """
 from __future__ import annotations
@@ -35,7 +35,7 @@ if str(REPO_ROOT) not in sys.path:
 from tools import new_work_production as nw  # noqa: E402  (path bootstrap above)
 
 SCHEMA = "ls5-daily-production/1"
-DEFAULT_RUN_ROOT = Path(r"<daily-run-dir>")
+DEFAULT_RUN_ROOT = Path(r"<local-workspace>\daily-production")
 BLOCKED_EXIT = 2
 FAILED_EXIT = 1
 
@@ -141,7 +141,9 @@ def run_daily(provider: str = "openai", *, run_root: Path | str = DEFAULT_RUN_RO
         spec = nw.generate_story_via_provider(
             provider, run_dir, provider_db=provider_db, brief=readiness["brief"],
             shots=shots, settings=settings)
-        staged = nw.stage_story(run_dir, spec=spec)
+        staged = nw.stage_story(
+            run_dir, spec=spec,
+            content_from=(Path(plugins_from) if plugins_from is not None else None))
     except nw.NewWorkError as exc:
         blocked = exc.code in ("CREATIVE_BLOCKED", "CREATIVE_PROVIDER_UNKNOWN")
         status = "CREATIVE_BLOCKED" if blocked else "FAILED"

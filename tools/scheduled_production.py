@@ -1,4 +1,4 @@
-"""Studio-free scheduled production runner for the approved three-shot master.
+"""Studio-free scheduled production runner for the approved internal sample three-shot master.
 
 This CLI is safe to invoke from Windows Task Scheduler. It never contacts Studio,
 ComfyUI, a local LLM, a paid API or the network, and it never regenerates approved
@@ -23,7 +23,10 @@ STORYBOARD probe the approved clips (per-shot frame counts derive the 288-frame
 SOUND      copy the approved narration/subtitle/soundtrack files; verify their
            sha256 against the approved audio receipt (and the master receipt when
            present); verify every voice take against its approved 48 kHz recording
-           and its shot window; cross-check the formal voice receipts read-only.
+           and its shot window; cross-check the formal voice receipts read-only;
+           validate the approved 48 kHz mono PCM16 audio contract (WAV header rate,
+           header duration vs approved cue, header samples vs approved receipt)
+           through production.output_sanity and fail closed on a hard mismatch.
            Marked reused_approved; no audio is synthesized.
 ANIMATION  build the documented v2 plugin-stage request and re-render the three
            shots through the installed gen.npr_illustration capability-adapter in
@@ -41,9 +44,13 @@ EDIT       normalize every re-rendered clip to 540x960@24fps with the approved
            compared against the approved master hash when the approved receipt
            records one. Marked assembled.
 QC         ffprobe spec/frames/fps/duration/delivery color plus a full audio+video
-           decode and the approved-master comparison; emits the shared versioned
-           ls5-delivery-verdict/1 object; bounded retries for probe/decode flake.
-           Marked validated.
+           decode and the approved-master comparison; decodes the delivered audio
+           and validates it against the approved soundtrack contract (rate, mono,
+           duration, sample count), records local-ASR recognition of the delivered
+           dialogue windows as advisory-only evidence, and emits the shared
+           versioned ls5-delivery-verdict/1 object with additive
+           voice_output/recognition blocks (old check ids unchanged); bounded
+           retries for probe/decode flake. Marked validated.
 RECEIPT    receipt.json (schema ls5-scheduled-master/3) with source hashes, the
            seven ordered stage evidence blocks, the shared ls5-delivery-verdict/1
            object, the delivery color mode, the master sha256 and the
@@ -58,6 +65,20 @@ pre-existing run id) so a run can never SKIP or overwrite a run directory produc
 the other mode. The mode is recorded in the receipt (delivery_color) and in the
 delivery verdict (color.enabled/color.mode); QC skips the BT.709 tag assertion when the
 mode is untagged while still requiring the full decode and the spec checks.
+
+Audio output contract (2026-11-30): the chain reuses the approved P0 Microsoft
+TTS recordings, so their WAV headers, approved cue durations and approved sample
+counts are a hard contract (48 kHz mono PCM16). SOUND fails closed with failure
+"audio_contract" when production.output_sanity finds a hard mismatch, instead of
+reusing a mislabelled recording. QC decodes the delivered master audio and requires
+the approved soundtrack's rate/mono/duration/sample contract ("qc_output_contract"),
+then records local-ASR recognition of the delivered dialogue windows as ADVISORY
+only: pre-approved audio can never be rejected by a weak ASR transcript. New
+evidence is additive: stages.SOUND.audio_contract, stages.QC.voice_output /
+stages.QC.recognition, the same voice_output/recognition fields plus one
+checks[].id == "voice_output" row inside the unchanged ls5-delivery-verdict/1
+object, and evidence/audio-contract.json / evidence/delivery-audio.json under the
+run directory. SCRIPT_VERSION 4 invalidates runs that predate the contract.
 
 Provenance database: the formal <data-dir>/receipts.sqlite3 is opened through a
 read-only sqlite URI (mode=ro) and never written. Story tables are discovered by
@@ -91,11 +112,13 @@ import sys
 import time
 from typing import Any
 
-# Version 3 (2026-12-01): the master carries BT.709 delivery color tags and QC emits the
-# shared versioned ls5-delivery-verdict/1 object. Bumping SCRIPT_VERSION keeps run
-# directories from version 2 from being skipped; untagged masters stay readable only as
-# pre-version-3 evidence (rolled back by reverting this commit, not by mutating files).
-SCRIPT_VERSION = "ls5-scheduled-production/3"
+# Version 4 (2026-11-30): SOUND and QC also enforce the approved audio output contract
+# through production.output_sanity (48 kHz/mono/header duration/handoff sample count;
+# delivered master audio vs approved soundtrack) and emit additive voice_output /
+# recognition evidence in the unchanged ls5-delivery-verdict/1 object. Bumping
+# SCRIPT_VERSION keeps earlier run directories (whose receipts carry no audio-contract
+# evidence) from being skipped; they stay readable as pre-version-4 evidence.
+SCRIPT_VERSION = "ls5-scheduled-production/4"
 RECEIPT_SCHEMA = "ls5-scheduled-master/3"
 SOURCE_SCHEMA = "ls5-scheduled-source/2"
 CAPABILITY = "gen.npr_illustration"
@@ -132,6 +155,11 @@ STORY_SHA256_RE = re.compile(r'"story_sha256"\s*:\s*"([0-9a-fA-F]{64})"')
 WORK_ID_RE = re.compile(r'"work_id"\s*:\s*"([^"]{1,200})"')
 VOICE_TABLE_TOKENS = ("voice", "voai", "dialogue", "speech", "take", "sound")
 VOICE_TEXT_TOKENS = ("request", "receipt", "result", "snapshot", "evidence", "payload")
+# The approved P0 audio is adopted at 48 kHz; output_sanity validates the actual
+# headers/handoffs and only a true contract violation fails the run closed.
+AUDIO_CONTRACT_RATE = 48000
+VOICE_OUTPUT_CHECK = "voice_output"
+OUTPUT_CONTRACT_FAILURES = ("audio_contract", "qc_output_contract")
 
 
 class ScheduledError(RuntimeError):
@@ -148,6 +176,12 @@ def _review_video_qc():
     """Lazy import of the one delivery-verdict authority (keeps this module's import light)."""
     from production import review_video_qc
     return review_video_qc
+
+
+def _output_sanity():
+    """Lazy import of the shared audio output-sanity gate (generated and approved audio)."""
+    from production import output_sanity
+    return output_sanity
 
 
 def _delivery_color() -> dict[str, Any]:
@@ -390,6 +424,9 @@ class RunContext:
         self.audio_receipt: dict[str, Any] | None = None
         self.assembly_report: dict[str, Any] | None = None
         self.approved_master_receipt: dict[str, Any] | None = None
+        # Approved dialogue cues (time window + primary subtitle line) for the
+        # audio-contract duration check and the advisory recognition comparison.
+        self.audio_cues: list[dict[str, Any]] = []
 
     @property
     def total_frames(self) -> int:
@@ -582,6 +619,19 @@ def receipt_problems(receipt: Any, *, run_id: str | None = None,
     require(qc.get("mode") == "validated", "stages.QC.mode must be validated")
     require(qc.get("full_decode") == "passed", "stages.QC.full_decode must be passed")
     require(isinstance(qc.get("ffprobe"), dict), "stages.QC.ffprobe summary is missing")
+    voice_output = qc.get("voice_output")
+    require(isinstance(voice_output, dict), "stages.QC.voice_output is missing")
+    if isinstance(voice_output, dict):
+        require(voice_output.get("ok") is True, "stages.QC.voice_output.ok must be true")
+        require(voice_output.get("mode") == "pre_approved",
+                "stages.QC.voice_output.mode must be pre_approved")
+        require(not voice_output.get("hard_failures"),
+                "stages.QC.voice_output must record no hard failures")
+    recognition = qc.get("recognition")
+    require(isinstance(recognition, dict), "stages.QC.recognition is missing")
+    if isinstance(recognition, dict):
+        require(recognition.get("mode") == "advisory",
+                "stages.QC.recognition.mode must be advisory for pre-approved audio")
 
     master = receipt.get("master")
     require(isinstance(master, dict), "master must be an object")
@@ -623,6 +673,25 @@ def receipt_problems(receipt: Any, *, run_id: str | None = None,
         require(isinstance(checks, list) and bool(checks) and all(
             isinstance(check, dict) and check.get("status") == "PASS" for check in checks),
             "delivery_verdict.checks must all pass")
+        check_ids = [check.get("id") for check in checks] if isinstance(checks, list) else []
+        for legacy_id in ("probe", "duration", "audio", "full_decode", "color"):
+            require(legacy_id in check_ids,
+                    "delivery_verdict.checks must keep the legacy check ids")
+        require(VOICE_OUTPUT_CHECK in check_ids,
+                "delivery_verdict.checks must append the additive voice_output check")
+        recorded_output = verdict.get("voice_output")
+        require(isinstance(recorded_output, dict),
+                "delivery_verdict.voice_output is missing")
+        if isinstance(recorded_output, dict):
+            require(recorded_output.get("ok") is True,
+                    "delivery_verdict.voice_output.ok must be true")
+            require(not recorded_output.get("hard_failures"),
+                    "delivery_verdict.voice_output must record no hard failures")
+            if isinstance(voice_output, dict):
+                require(recorded_output == voice_output,
+                        "delivery_verdict.voice_output must match stages.QC.voice_output")
+        require(isinstance(verdict.get("recognition"), dict),
+                "delivery_verdict.recognition is missing")
         verdict_color = verdict.get("color")
         require(isinstance(verdict_color, dict), "delivery_verdict.color is missing")
         if isinstance(verdict_color, dict):
@@ -976,6 +1045,89 @@ def _parse_srt(data: bytes) -> list[dict[str, Any]]:
     return cues
 
 
+# ---------------------------------------------------------------- audio contract
+
+
+def _approved_audio_descriptors(ctx: RunContext) -> tuple[list[dict[str, Any]],
+                                                          dict[str, Any]]:
+    """The reused approved takes/soundtrack as approved-audio contract inputs."""
+    audio = ctx.audio_receipt or {}
+    dialogue = [take for take in audio.get("dialogue") or []
+                if isinstance(take, dict)]
+    cues = ctx.audio_cues
+    takes: list[dict[str, Any]] = []
+    for index, take in enumerate(dialogue, 1):
+        cue = cues[index - 1] if index <= len(cues) else {}
+        takes.append({
+            "index": index, "shot": take.get("shot"),
+            "wav": str(ctx.run_dir / "audio" / f"{take.get('shot')}-48k.wav"),
+            "expected_ms": (int(take["end_ms"]) - int(take["start_ms"])
+                            if isinstance(take.get("start_ms"), int)
+                            and isinstance(take.get("end_ms"), int) else None),
+            "declared_samples": take.get("samples"),
+            "text": cue.get("text") or "",
+        })
+    return takes, {"wav": str(ctx.run_dir / "audio" / "soundtrack.wav")}
+
+
+def _approved_audio_contract(ctx: RunContext, *,
+                             master_audio: dict[str, Any] | None = None,
+                             delivered: list[dict[str, Any]] | None = None,
+                             transcriber: Any = None,
+                             asr_skip_reason: str | None = None) -> dict[str, Any]:
+    """Run the shared output-sanity gate over the approved/delivered audio."""
+    module = _output_sanity()
+    takes, soundtrack = _approved_audio_descriptors(ctx)
+    return module.evaluate_pre_approved_audio(
+        takes=takes, soundtrack=soundtrack, master_audio=master_audio,
+        delivered=delivered, contract_rate=AUDIO_CONTRACT_RATE,
+        transcriber=transcriber, asr_skip_reason=asr_skip_reason)
+
+
+def _voice_output_detail(summary: dict[str, Any]) -> str:
+    """One bounded checks[].detail line for the additive voice_output check."""
+    takes = summary.get("takes") or []
+    rates = sorted({row.get("header_rate") for row in takes if row.get("header_rate")})
+    master = summary.get("master_audio") or {}
+    recognition = summary.get("recognition") or {}
+    parts = [f"{len(takes)} approved take(s) rate=" + (
+        "/".join(str(rate) for rate in rates) if rates else "n/a"),
+        f"master audio {master.get('duration_ms')}ms {master.get('sample_rate')}Hz/"
+        f"{master.get('channels')}ch",
+        f"recognition {recognition.get('status')} ({recognition.get('mode')})"]
+    if summary.get("advisories"):
+        parts.append("advisory " + ", ".join(summary["advisories"]))
+    return "; ".join(parts)[:400]
+
+
+def _decode_master_audio(ffmpeg: Path, master: Path, target: Path, *,
+                         timeout: float, stage: str = "QC") -> dict[str, Any] | None:
+    """Decode the delivered master audio to PCM and return its WAV header."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    _run_tool([ffmpeg, "-v", "error", "-nostdin", "-y", "-i", master,
+               "-map", "0:a:0", "-c:a", "pcm_s16le", "-f", "wav", target],
+              timeout=timeout, stage=stage)
+    return _output_sanity().read_wav_header(target)
+
+
+def _cut_dialogue_windows(ffmpeg: Path, audio: Path, cues: list[dict[str, Any]],
+                          out_dir: Path, *, timeout: float,
+                          stage: str = "QC") -> list[dict[str, Any]]:
+    """Cut the delivered dialogue windows so recognition runs on the generated mix."""
+    records: list[dict[str, Any]] = []
+    for position, cue in enumerate(cues, 1):
+        start_ms, end_ms = int(cue["start_ms"]), int(cue["end_ms"])
+        target = out_dir / f"qc-dialogue-{position:02d}.wav"
+        _run_tool([ffmpeg, "-v", "error", "-nostdin", "-y",
+                   "-ss", f"{start_ms / 1000:.3f}", "-t", f"{(end_ms - start_ms) / 1000:.3f}",
+                   "-i", audio, "-c:a", "pcm_s16le", "-f", "wav", target],
+                  timeout=timeout, stage=stage)
+        records.append({"index": position, "shot": cue.get("shot"),
+                        "wav": str(target), "text": cue.get("text") or "",
+                        "status": "measured"})
+    return records
+
+
 # ----------------------------------------------------------------------- run stages
 
 
@@ -1153,7 +1305,14 @@ def script_stage(ctx: RunContext) -> dict[str, Any]:
             raise ScheduledError("provenance_mismatch",
                                  f"subtitle cue {index} runs {cue['start_ms']}-{cue['end_ms']}ms "
                                  f"but the approved voice take runs {start}-{end}ms", "SCRIPT")
-        voice_cues.append({"shot": shot, "voice": voice, "start_ms": start, "end_ms": end})
+        primary_text = (cue["text"].splitlines() or [""])[0].strip()
+        voice_cues.append({"shot": shot, "voice": voice, "start_ms": start, "end_ms": end,
+                           "text": primary_text})
+    # The local zh ASR compares each delivered dialogue window against the primary
+    # (first) subtitle line; the translation line would only dilute the similarity.
+    ctx.audio_cues = [{"shot": take["shot"], "start_ms": take["start_ms"],
+                       "end_ms": take["end_ms"], "text": take["text"]}
+                      for take in voice_cues]
     ctx.log(f"SCRIPT reused_approved script_sha256={digest[:12]} cues={len(cues)} "
             f"voices={[cue['voice'] for cue in voice_cues]}")
     return {"mode": "reused_approved",
@@ -1416,6 +1575,20 @@ def sound_stage(ctx: RunContext) -> dict[str, Any]:
         ctx.data_dir, work_id=root.get("work_id") or "",
         story_operation_id=root.get("story_operation_id") or "",
         story_sha256=audio.get("story_sha256") or "", stage="SOUND")
+    # Approved audio contract: the adopted recordings are 48 kHz mono PCM16, and
+    # their header duration/sample count must agree with the approved cue/receipt.
+    # A hard mismatch fails closed here, before any rendering or muxing.
+    contract = _approved_audio_contract(
+        ctx, asr_skip_reason="deferred to QC (delivered dialogue recognition)")
+    _write_json(ctx.run_dir / "evidence" / "audio-contract.json", contract)
+    ctx.log(f"SOUND audio_contract ok={contract['ok']} status={contract['status']} "
+            f"hard={contract['hard_failures']} advisories={contract['advisories']}")
+    if not contract["ok"]:
+        raise ScheduledError(
+            "audio_contract",
+            _output_sanity().failure_message(
+                contract, evidence="evidence/audio-contract.json"),
+            "SOUND")
     ctx.log("SOUND reused_approved " + ", ".join(
         f"{name}={record['sha256'][:12]}" for name, record in sorted(records.items()))
         + f" voice_takes={len(voice_takes)} db={db_voice_receipts.get('status')}")
@@ -1425,6 +1598,7 @@ def sound_stage(ctx: RunContext) -> dict[str, Any]:
             "voice_takes": voice_takes,
             "voice_status": voice_status,
             "db_voice_receipts": db_voice_receipts,
+            "audio_contract": _output_sanity().pre_approved_summary(contract),
             "soundtrack_matches_receipt": all(check["ok"] for check in checks),
             "regenerated": False,
             "voice_regenerated": False}
@@ -1843,9 +2017,57 @@ def qc_stage(ctx: RunContext) -> dict[str, Any]:
                                              expect_color=ctx.delivery_color_enabled)
             _decode_master(ffmpeg, ctx.master_path,
                            timeout=ctx.remaining(300), stage="QC")
+            # Delivered audio output contract: decode the generated master audio and
+            # require the approved soundtrack's rate/mono/duration/sample contract.
+            # Recognition of the generated dialogue windows is ADVISORY only because
+            # the reused P0 narration was approved before this run; a weak ASR
+            # transcript can never reject it. A hard contract finding fails closed.
+            stage_dir = ctx.run_dir / "stage"
+            master_audio_path = stage_dir / "qc-master-audio.wav"
+            master_audio = _decode_master_audio(
+                ffmpeg, ctx.master_path, master_audio_path,
+                timeout=ctx.remaining(120), stage="QC")
+            if master_audio is None:
+                raise ScheduledError(
+                    "qc_output_contract",
+                    "the delivered master audio could not be measured as a PCM WAV header",
+                    "QC")
+            module = _review_video_qc()
+            sanity = _output_sanity()
+            transcriber, asr_skip_reason = sanity.resolve_transcriber(
+                ctx.data_dir, enabled=sanity.asr_gate_enabled())
+            delivered = _cut_dialogue_windows(
+                ffmpeg, master_audio_path, ctx.audio_cues, stage_dir,
+                timeout=ctx.remaining(120), stage="QC")
+            audio_contract = _approved_audio_contract(
+                ctx,
+                master_audio={"source": "decoded master audio (pcm_s16le)",
+                              "sample_rate": master_audio["rate"],
+                              "channels": master_audio["channels"],
+                              "frames": master_audio["frames"],
+                              "duration_ms": master_audio["duration_ms"]},
+                delivered=delivered, transcriber=transcriber,
+                asr_skip_reason=asr_skip_reason)
+            _write_json(ctx.run_dir / "evidence" / "delivery-audio.json", audio_contract)
+            ctx.log(f"QC audio_contract ok={audio_contract['ok']} "
+                    f"hard={audio_contract['hard_failures']} "
+                    f"advisories={audio_contract['advisories']} "
+                    f"recognition={audio_contract['recognition'].get('status')} "
+                    f"master_audio={master_audio['rate']}Hz/"
+                    f"{master_audio['duration_ms']}ms")
+            if not audio_contract["ok"]:
+                raise ScheduledError(
+                    "qc_output_contract",
+                    sanity.failure_message(audio_contract,
+                                           evidence="evidence/delivery-audio.json"),
+                    "QC")
+            voice_output = sanity.pre_approved_summary(audio_contract)
+            recognition = voice_output["recognition"]
+            for leftover in (master_audio_path,
+                             *(Path(row["wav"]) for row in delivered)):
+                leftover.unlink(missing_ok=True)
             matches_approved_master = (None if approved_master is None
                                        else master_sha256 == approved_master)
-            module = _review_video_qc()
             video_probe = _video_stream(probe) or {}
             audio_probe = _audio_stream(probe) or {}
             color = module.color_tags(video_probe)
@@ -1870,6 +2092,10 @@ def qc_stage(ctx: RunContext) -> dict[str, Any]:
                         "color",
                         color["bt709"] if ctx.delivery_color_enabled else True,
                         json.dumps({field: color[field] for field in module.DELIVERY_COLOR})),
+                    # Additive output-contract check; the five legacy check ids above
+                    # are unchanged. FAIL only on a true rate/duration contract breach.
+                    module.delivery_check(VOICE_OUTPUT_CHECK, bool(voice_output["ok"]),
+                                          _voice_output_detail(voice_output)),
                 ],
                 master_sha256=master_sha256, duration=duration_value,
                 frames=ctx.total_frames, fps=FPS,
@@ -1879,6 +2105,10 @@ def qc_stage(ctx: RunContext) -> dict[str, Any]:
                 color={**color, "required": ctx.delivery_color_enabled,
                        **ctx.delivery_color},
             )
+            # Additive evidence only: the verdict schema and every legacy check id are
+            # unchanged, so pre-slice receipts stay readable through receipt_problems.
+            verdict["voice_output"] = voice_output
+            verdict["recognition"] = recognition
             ctx.log(f"QC passed attempt={attempt} full_decode=passed "
                     f"frames={ctx.total_frames} "
                     f"duration={summary['format'].get('duration')} "
@@ -1893,10 +2123,15 @@ def qc_stage(ctx: RunContext) -> dict[str, Any]:
                     "master_sha256": master_sha256,
                     "approved_master_sha256": approved_master,
                     "matches_approved_master": matches_approved_master,
+                    "voice_output": voice_output,
+                    "recognition": recognition,
                     "delivery_verdict": verdict}
         except ScheduledError as exc:
             last_error = exc
             ctx.log(f"QC attempt {attempt} failed: {exc.failure}: {exc.message}")
+            if exc.failure in OUTPUT_CONTRACT_FAILURES:
+                # Deterministic evidence mismatch: retrying the same bytes cannot help.
+                raise
             if attempt <= QC_RETRIES:
                 time.sleep(QC_RETRY_DELAY_S)
     assert last_error is not None
@@ -1908,7 +2143,7 @@ def qc_stage(ctx: RunContext) -> dict[str, Any]:
 
 def _prepare_run_dir(run_dir: Path, log: RunLog, *, existed: bool) -> None:
     run_dir.mkdir(parents=True, exist_ok=True)
-    for name in ("clips", "audio", "plugin-stages", "stage", "master"):
+    for name in ("clips", "audio", "plugin-stages", "stage", "master", "evidence"):
         target = run_dir / name
         if target.is_dir():
             shutil.rmtree(target, ignore_errors=True)
@@ -2108,14 +2343,20 @@ def run(*, data_dir: Path, source_dir: Path, out_root: Path,
                     receipt = _success_receipt(ctx, ctx.stage_results)
                     _write_json(run_dir / "receipt.json", receipt)
                     master = receipt["master"]
+                    output_contract = receipt["stages"]["QC"]["voice_output"]
+                    recognition = receipt["stages"]["QC"]["recognition"]
                     log.write(f"OK run_id={run_id} master={master['path']} "
                               f"sha256={master['sha256']} bytes={master['bytes']} "
                               f"frames={ctx.total_frames} decode=passed "
+                              f"audio_contract={output_contract['status']} "
+                              f"recognition={recognition.get('status')} "
                               f"stages={list(receipt['stages'])}")
                     print(f"OK run_id={run_id} master={master['path']} "
                           f"sha256={master['sha256']} bytes={master['bytes']} "
                           f"frames={ctx.total_frames} duration_s="
                           f"{receipt['stages']['QC']['duration_s']} full_decode=passed "
+                          f"audio_contract={output_contract['status']} "
+                          f"recognition={recognition.get('status')} "
                           f"stages={list(receipt['stages'])}", flush=True)
                     return 0
                 except ScheduledError as exc:

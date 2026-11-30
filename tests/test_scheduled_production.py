@@ -19,6 +19,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import wave
 from hashlib import sha256
 from pathlib import Path
 
@@ -28,13 +29,13 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from tools import scheduled_production as sp
+from tools import scheduled_production as sp  # noqa: E402
 
 FPS = 24
 CLIP_FRAMES = 2
 TOTAL_FRAMES = 3 * CLIP_FRAMES
 COLOURS = {1: "red", 2: "green", 3: "blue"}
-WORK_ID = "TEST-DEV-20261128-01"
+WORK_ID = "internal sample-DEV-20261128-01"
 STORY_OPERATION_ID = "d12070f7-cfbd-4e88-8f71-6a704575ae30"
 STORY_SHA256 = sha256(b"scheduled production story fixture").hexdigest()
 OLD_SCRIPT_VERSION = "ls5-scheduled-production/2"
@@ -76,6 +77,19 @@ def _make_wav(ffmpeg: Path, target: Path, seconds: float = 1.0) -> None:
                "-ac", "1", "-c:a", "pcm_s16le", target])
 
 
+def _relabel_wav_rate(path: Path, rate: int) -> None:
+    """Keep the PCM payload but rewrite the WAV header rate (the old 16 kHz defect)."""
+    with wave.open(str(path), "rb") as handle:
+        channels = handle.getnchannels()
+        width = handle.getsampwidth()
+        payload = handle.readframes(handle.getnframes())
+    with wave.open(str(path), "wb") as handle:
+        handle.setnchannels(channels)
+        handle.setsampwidth(width)
+        handle.setframerate(rate)
+        handle.writeframes(payload)
+
+
 def make_source(root: Path) -> Path:
     """Build the tiny approved-source fixture the scheduled chain consumes."""
     ffmpeg, _ffprobe = sp.media_tools()
@@ -85,8 +99,12 @@ def make_source(root: Path) -> Path:
         path = source / "clips" / f"shot-{shot}.mp4"
         _make_clip(ffmpeg, path, COLOURS[shot], CLIP_FRAMES)
         clips[shot] = path
-    for name in ("2-48k.wav", "3-48k.wav", "soundtrack.wav"):
-        _make_wav(ffmpeg, source / "audio" / name, 1.0)
+    # Approved P0 audio contract fixture: the take WAVs match their approved cue
+    # windows exactly (50 ms / 70 ms at 48 kHz); only the soundtrack spans the
+    # full one-second assembled mix the tiny timeline is muxed with.
+    _make_wav(ffmpeg, source / "audio" / "2-48k.wav", 0.050)
+    _make_wav(ffmpeg, source / "audio" / "3-48k.wav", 0.070)
+    _make_wav(ffmpeg, source / "audio" / "soundtrack.wav", 1.0)
     (source / "audio" / "sound-captions.srt").write_text(SRT_TEXT, encoding="utf-8",
                                                          newline="\n")
     audio_receipt = {
@@ -100,9 +118,9 @@ def make_source(root: Path) -> Path:
             "sound-captions.srt": _sha256(source / "audio" / "sound-captions.srt"),
         },
         "dialogue": [
-            {"shot": 2, "voice": "fixture-voice-a", "samples": 48000, "start_ms": 100,
+            {"shot": 2, "voice": "fixture-voice-a", "samples": 2400, "start_ms": 100,
              "end_ms": 150, "source_sha256": _sha256(source / "audio" / "2-48k.wav")},
-            {"shot": 3, "voice": "fixture-voice-b", "samples": 48000, "start_ms": 170,
+            {"shot": 3, "voice": "fixture-voice-b", "samples": 3360, "start_ms": 170,
              "end_ms": 240, "source_sha256": _sha256(source / "audio" / "3-48k.wav")},
         ],
     }
@@ -187,7 +205,7 @@ def test_end_to_end_records_formal_chain(stub_render, tmp_path):
     assert master.is_file()
     assert receipt["status"] == "ok"
     assert receipt["schema"] == sp.RECEIPT_SCHEMA == "ls5-scheduled-master/3"
-    assert receipt["script_version"] == sp.SCRIPT_VERSION == "ls5-scheduled-production/3"
+    assert receipt["script_version"] == sp.SCRIPT_VERSION == "ls5-scheduled-production/4"
     assert receipt["run_id"] == manifest["run_id"]
     assert receipt["source"]["manifest_sha256"] == manifest["manifest_sha256"]
     assert receipt["source"]["files"]["receipt.json"]["sha256"] == _sha256(
@@ -241,6 +259,18 @@ def test_end_to_end_records_formal_chain(stub_render, tmp_path):
     for name in sp.AUDIO_FILES:
         assert sound["files"][name]["sha256"] == _sha256(run_dir / "audio" / name)
     assert sound["soundtrack_matches_receipt"] is True
+    # Approved audio contract: 48 kHz takes whose header duration/sample count
+    # agree with the approved cue and receipt (no ASR runs in SOUND).
+    contract = sound["audio_contract"]
+    assert contract["schema"] == "ls5-output-sanity/1"
+    assert contract["mode"] == "pre_approved"
+    assert contract["ok"] is True
+    assert contract["hard_failures"] == []
+    assert [row["header_rate"] for row in contract["takes"]] == [48000, 48000]
+    assert [row["duration_ms"] for row in contract["takes"]] == [50, 70]
+    assert [row["expected_ms"] for row in contract["takes"]] == [50, 70]
+    assert contract["soundtrack"]["header"]["rate"] == 48000
+    assert contract["recognition"]["status"] == "skipped"
 
     animation = receipt["stages"]["ANIMATION"]
     assert animation["mode"] == "regenerated"
@@ -268,6 +298,23 @@ def test_end_to_end_records_formal_chain(stub_render, tmp_path):
     assert qc["matches_approved_master"] is None
     assert qc["ffprobe"]["streams"][0]["color_primaries"] == "bt709"
     assert qc["delivery_color"] == {"enabled": True, "mode": "bt709"}
+    # Delivered master audio vs the approved soundtrack: decoded PCM preserves the
+    # approved rate/mono/duration/sample contract; no ASR plugin here, so the
+    # pre-approved recognition is recorded as skipped advisory evidence.
+    voice_output = qc["voice_output"]
+    assert voice_output["schema"] == "ls5-output-sanity/1"
+    assert voice_output["mode"] == "pre_approved"
+    assert voice_output["ok"] is True
+    assert voice_output["hard_failures"] == []
+    assert voice_output["master_audio"]["sample_rate"] == 48000
+    assert voice_output["master_audio"]["channels"] == 1
+    assert voice_output["master_audio"]["duration_ms"] == 1000
+    assert voice_output["master_audio"]["duration_delta_ms"] == 0
+    assert voice_output["recognition"]["mode"] == "advisory"
+    assert voice_output["recognition"]["gate"] == "advisory"
+    assert voice_output["recognition"]["status"] == "skipped"
+    assert "AUDIO_RECOGNITION_SKIPPED" in voice_output["advisories"]
+    assert qc["recognition"] == voice_output["recognition"]
 
     # Both producer paths emit the same versioned delivery verdict, and the master itself
     # carries the BT.709 tags the verdict asserts.
@@ -278,8 +325,12 @@ def test_end_to_end_records_formal_chain(stub_render, tmp_path):
     assert verdict["master_sha256"] == receipt["master"]["sha256"] == _sha256(master)
     assert (verdict["frames"], verdict["fps"]) == (TOTAL_FRAMES, FPS)
     assert all(check["status"] == "PASS" for check in verdict["checks"])
-    assert {"probe", "duration", "audio", "full_decode", "color"} <= {
-        check["id"] for check in verdict["checks"]}
+    # The verdict is additive: the five legacy check ids and their order are
+    # unchanged, and the voice_output contract is appended as a sixth check.
+    assert [check["id"] for check in verdict["checks"]] == [
+        "probe", "duration", "audio", "full_decode", "color", "voice_output"]
+    assert verdict["voice_output"] == voice_output
+    assert verdict["recognition"] == voice_output["recognition"]
     assert verdict["color"]["bt709"] is True and verdict["color"]["required"] is True
     assert verdict["color"]["enabled"] is True and verdict["color"]["mode"] == "bt709"
     for field, value in BT709_COLOR.items():
@@ -329,7 +380,7 @@ def test_idempotent_skip_on_new_version(stub_render, tmp_path, monkeypatch, caps
                 {"schema": "ls5-scheduled-master/1", "status": "ok"})
     assert _run(stub_render, tmp_path / "data", out_root) == 0
     captured = capsys.readouterr().out
-    assert "SKIP" not in captured
+    assert "SKIP run_id=" not in captured
     run_dir = out_root / f"run-{manifest['run_id']}"
     assert run_dir.is_dir()
     receipt_path = run_dir / "receipt.json"
@@ -349,7 +400,7 @@ def test_idempotent_skip_on_new_version(stub_render, tmp_path, monkeypatch, caps
     monkeypatch.setattr(sp, "_call_plugin", must_not_render)
     assert _run(stub_render, tmp_path / "data", out_root) == 0
     captured = capsys.readouterr().out
-    assert "SKIP" in captured
+    assert "SKIP run_id=" in captured
     assert calls == []
     assert _sha256(master) == digest_before
     assert master.stat().st_mtime_ns == mtime_before
@@ -367,7 +418,7 @@ def test_idempotent_skip_on_new_version(stub_render, tmp_path, monkeypatch, caps
     monkeypatch.setattr(sp, "_call_plugin", counting_call)
     assert _run(stub_render, tmp_path / "data", out_root) == 0
     captured = capsys.readouterr().out
-    assert "SKIP" not in captured
+    assert "SKIP run_id=" not in captured
     assert rendered, "a previous-version receipt must be re-run, not silently reused"
     receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
     assert receipt["script_version"] == sp.SCRIPT_VERSION
@@ -423,6 +474,77 @@ def test_provenance_mismatch_fails_closed(fixture_source, tmp_path):
     assert "assembly-report.story_sha256" in receipt["error"]
     assert receipt["master"] is None
     assert not (run_dir / "master").exists()
+
+
+def test_mislabelled_16k_voice_take_fails_closed_before_rendering(stub_render, tmp_path):
+    """A 48 kHz payload relabelled 16 kHz must stop the scheduled chain at SOUND.
+
+    This is the exact voice-rate failure class: the approved contract is a 48 kHz
+    recording, so a 16 kHz WAV header is a true contract violation. The run must
+    fail closed with a clear reason and write the audio-contract evidence, without
+    rendering clips or a master.
+    """
+    source = tmp_path / "source"
+    shutil.copytree(stub_render, source)
+    take = source / "audio" / "2-48k.wav"
+    _relabel_wav_rate(take, 16000)
+    audio_receipt_path = source / "audio" / "audio-receipt.json"
+    audio_receipt = json.loads(audio_receipt_path.read_text(encoding="utf-8"))
+    audio_receipt["dialogue"][0]["source_sha256"] = _sha256(take)
+    _write_json(audio_receipt_path, audio_receipt)
+    out_root = tmp_path / "out"
+    assert _run(source, tmp_path / "data", out_root) == 1
+    receipt, run_dir = _receipt(out_root, source)
+    assert receipt["status"] == "failed"
+    assert receipt["stage"] == "SOUND"
+    assert receipt["failure"] == "audio_contract"
+    assert "AUDIO_RATE_MISMATCH" in receipt["error"]
+    assert "16000" in receipt["error"]
+    assert "evidence/audio-contract.json" in receipt["error"]
+    assert receipt["master"] is None
+    assert not (run_dir / "master").exists()
+    assert not (run_dir / "clips").exists()
+    evidence = json.loads(
+        (run_dir / "evidence" / "audio-contract.json").read_text(encoding="utf-8"))
+    assert evidence["schema"] == "ls5-output-sanity/1"
+    assert evidence["mode"] == "pre_approved"
+    assert evidence["ok"] is False
+    assert "AUDIO_RATE_MISMATCH" in evidence["hard_failures"]
+    finding = next(row for row in evidence["findings"]
+                   if row["code"] == "AUDIO_RATE_MISMATCH")
+    assert finding["severity"] == "hard"
+    assert finding["expected"] == 48000 and finding["actual"] == 16000
+    assert finding["shot"] == 2
+
+
+def test_qc_output_contract_fails_closed_on_master_audio_mismatch(
+        stub_render, tmp_path, monkeypatch):
+    """A delivered audio/soundtrack duration mismatch must fail QC, clear the master and
+    expose a clear reason; a deterministic contract breach is never retried."""
+    measured = {"rate": 48000, "frames": 144000, "channels": 1, "sampwidth": 2,
+                "duration_ms": 3000}
+    monkeypatch.setattr(sp, "_decode_master_audio", lambda *args, **kwargs: measured)
+    monkeypatch.setattr(sp, "_cut_dialogue_windows",
+                        lambda *args, **kwargs: [])
+    out_root = tmp_path / "out"
+    assert _run(stub_render, tmp_path / "data", out_root) == 1
+    receipt, run_dir = _receipt(out_root, stub_render)
+    assert receipt["status"] == "failed"
+    assert receipt["stage"] == "QC"
+    assert receipt["failure"] == "qc_output_contract"
+    assert "AUDIO_DURATION_SUSPECT" in receipt["error"]
+    assert "AUDIO_SAMPLE_COUNT_MISMATCH" in receipt["error"]
+    assert "evidence/delivery-audio.json" in receipt["error"]
+    assert receipt["master"] is None
+    assert not (run_dir / "master").exists()
+    log = (run_dir / "logs.txt").read_text(encoding="utf-8")
+    assert "QC attempt 2" not in log, "a deterministic contract breach must not retry"
+    evidence = json.loads(
+        (run_dir / "evidence" / "delivery-audio.json").read_text(encoding="utf-8"))
+    assert evidence["ok"] is False
+    assert "AUDIO_DURATION_SUSPECT" in evidence["hard_failures"]
+    assert evidence["master_audio"]["duration_ms"] == 3000
+    assert evidence["soundtrack"]["header"]["duration_ms"] == 1000
 
 
 def test_provenance_db_conflict_fails_closed(fixture_source, tmp_path):
@@ -616,14 +738,38 @@ def test_untagged_env_reproduces_approved_master_and_default_stays_tagged(
     assert _sha256(reproduced_master) == untagged_sha
 
 
+def _valid_voice_output() -> dict:
+    """The additive pre-approved output-contract block a valid receipt records."""
+    summary = {
+        "schema": "ls5-output-sanity/1", "mode": "pre_approved", "ok": True,
+        "status": "pass", "contract_rate": 48000, "thresholds": {"contract_rate": 48000},
+        "hard_failures": [], "advisories": ["AUDIO_RECOGNITION_SKIPPED"],
+        "takes": [{"index": 1, "header_rate": 48000}],
+        "soundtrack": {"file": "audio/soundtrack.wav"},
+        "master_audio": {"sample_rate": 48000, "channels": 1, "duration_ms": 1000},
+        "recognition": {"status": "skipped", "available": False, "mode": "advisory",
+                        "gate": "advisory", "applies_to": "delivered_master_dialogue",
+                        "mean": None, "max": None, "low_lines": [], "reason": "fixture",
+                        "per_line": [], "errors": []},
+        "findings": [],
+    }
+    return summary
+
+
 def _valid_verdict(sha: str) -> dict:
     module = sp._review_video_qc()
-    return module.delivery_verdict(
-        checks=[module.delivery_check("probe", True, "fixture")],
+    voice_output = _valid_voice_output()
+    verdict = module.delivery_verdict(
+        checks=[module.delivery_check(check_id, True, "fixture")
+                for check_id in ("probe", "duration", "audio", "full_decode", "color")]
+                + [module.delivery_check(sp.VOICE_OUTPUT_CHECK, True, "fixture")],
         master_sha256=sha, duration=TOTAL_FRAMES / FPS, frames=TOTAL_FRAMES, fps=FPS,
         audio={"stream": True, "codec": "aac", "sample_rate": "48000", "channels": 1},
         color={**module.DELIVERY_COLOR, "bt709": True, "required": True},
     )
+    verdict["voice_output"] = voice_output
+    verdict["recognition"] = voice_output["recognition"]
+    return verdict
 
 
 def _valid_receipt() -> dict:
@@ -655,7 +801,9 @@ def _valid_receipt() -> dict:
                                     for shot in (1, 2, 3)]},
             "EDIT": {"mode": "assembled", "bytes": 1024, "master_stage": "stage/master.mp4"},
             "QC": {"mode": "validated", "full_decode": "passed",
-                   "ffprobe": {"streams": []}},
+                   "ffprobe": {"streams": []},
+                   "voice_output": _valid_voice_output(),
+                   "recognition": _valid_voice_output()["recognition"]},
         },
         "master": {"path": "master/shots-01-03.mp4", "sha256": sha, "bytes": 1024},
         "delivery_verdict": _valid_verdict(sha),
@@ -750,6 +898,36 @@ def test_receipt_rejects_malformed_and_missing_stages():
     failed_check = json.loads(json.dumps(receipt))
     failed_check["delivery_verdict"]["checks"][0]["status"] = "FAIL"
     assert "delivery_verdict.checks must all pass" in sp.receipt_problems(failed_check)
+
+    # The additive audio-contract evidence is mandatory in a version-4 receipt, and
+    # the verdict must keep the legacy check ids while appending voice_output.
+    missing_voice_output = json.loads(json.dumps(receipt))
+    missing_voice_output["stages"]["QC"].pop("voice_output")
+    assert "stages.QC.voice_output is missing" in sp.receipt_problems(missing_voice_output)
+
+    failed_voice_output = json.loads(json.dumps(receipt))
+    failed_voice_output["stages"]["QC"]["voice_output"]["ok"] = False
+    failed_voice_output["stages"]["QC"]["voice_output"]["hard_failures"] = [
+        "AUDIO_RATE_MISMATCH"]
+    assert "stages.QC.voice_output.ok must be true" in sp.receipt_problems(
+        failed_voice_output)
+
+    advisory_recognition = json.loads(json.dumps(receipt))
+    advisory_recognition["stages"]["QC"]["recognition"]["mode"] = "hard"
+    assert "stages.QC.recognition.mode must be advisory for pre-approved audio" in \
+        sp.receipt_problems(advisory_recognition)
+
+    dropped_voice_output_check = json.loads(json.dumps(receipt))
+    dropped_voice_output_check["delivery_verdict"]["checks"] = [
+        check for check in dropped_voice_output_check["delivery_verdict"]["checks"]
+        if check["id"] != sp.VOICE_OUTPUT_CHECK]
+    assert "delivery_verdict.checks must append the additive voice_output check" in         sp.receipt_problems(dropped_voice_output_check)
+
+    dropped_legacy_check = json.loads(json.dumps(receipt))
+    dropped_legacy_check["delivery_verdict"]["checks"] = [
+        check for check in dropped_legacy_check["delivery_verdict"]["checks"]
+        if check["id"] != "duration"]
+    assert "delivery_verdict.checks must keep the legacy check ids" in         sp.receipt_problems(dropped_legacy_check)
 
     untagged_verdict = json.loads(json.dumps(receipt))
     untagged_verdict["delivery_verdict"]["color"]["bt709"] = False

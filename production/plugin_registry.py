@@ -18,6 +18,10 @@ Design rules (2026-11-29 EXTENSIBLE PLUGIN ARCHITECTURE):
 - User control is additive and never silently overridden: every plugin runs in auto, hybrid
   or manual mode, individual settings keys can be locked, and stored settings can be
   snapshotted and restored without touching the version, priority, mode or locks.
+- L0/L1 content packs are read-only data. A skill-pack/workflow-template/model-pack/ui-pack
+  may declare JSON assets in an optional manifest `data` block; resolve_content()/load_pack()
+  enforce kind, licence, installed version, file digest and role schema without importing or
+  executing plugin code, and consumers read structured content by role (never a raw document).
 """
 from __future__ import annotations
 
@@ -64,10 +68,41 @@ MAX_ARCHIVE_FILE_BYTES = 512 * 1024
 MAX_ARCHIVE_ENTRIES = 256
 MAX_ARCHIVE_COMPRESSION_RATIO = 200
 _ARCHIVE_COPY_CHUNK = 64 * 1024
+# L0/L1 declarative content pack contract (read-only data, no plugin code). The existing
+# kinds plus permissions.exec=false / no entry express "data-only"; no new kind or level is
+# added. Content is resolved by a role the core consumer declares, never by raw documents.
+DATA_KINDS = ("skill-pack", "workflow-template", "model-pack", "ui-pack")
+CONTENT_SCHEMA = "ls5-content-pack/1"
+CONTENT_ROLE_ID = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+CONTENT_SELECTOR = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+CONTENT_MEDIA_TYPES = ("application/json",)
+MAX_CONTENT_ASSET_BYTES = 256 * 1024
+CONTENT_DATA_KEYS = frozenset({"assets"})
+CONTENT_ASSET_KEYS = frozenset({"path", "role", "media_type", "schema", "sha256", "selector"})
+#: Role id -> the capability that supplies it and the schema its payload must satisfy.
+CONTENT_ROLES: dict[str, dict[str, str]] = {
+    "style_profile": {"capability": "content.style-profiles",
+                      "schema": "ls5-style-profile/1"},
+}
+#: Role id -> the pack setting that selects an asset (declarative packs, no data block).
+CONTENT_ROLE_SETTINGS: dict[str, str] = {"style_profile": "style"}
+#: Role id -> the shipped pack path layout, used only when a pack declares no data block
+#: (content.ls5-core 1.0.0 ships style/<style-id>.json with the selector in settings.style).
+CONTENT_ROLE_PATHS: dict[str, tuple[str, ...]] = {
+    "style_profile": ("style/{selector}.json", "styles/{selector}.json"),
+}
 
 
 class PluginError(ValueError):
     """Manifest or lifecycle rejection."""
+
+
+class ContentPackError(PluginError):
+    """An eligible content pack exists but its asset/digest/schema/licence/version is unusable.
+
+    Absence of content is not an error (a consumer no-ops); this exception is the
+    fail-closed path for a pack that would otherwise be read.
+    """
 
 
 def _now() -> str:
@@ -351,6 +386,13 @@ def _save_state(data_dir: Path, state: dict[str, Any]) -> None:
 
 @_locked_mutation
 def record_outcome(data_dir: Path, plugin_id: str, outcome: dict[str, Any]) -> None:
+    """Store the last completed invocation outcome on the installed plugin.
+
+    P3 keeps this additive on purpose: the outcome dict may carry an effect-shaped field
+    (for example loaded/settings_sha256) without a state schema bump, and the run receipt's
+    ls5-plugin-effectiveness-v1 ledger remains the effect authority. No table or column is
+    added here.
+    """
     state = _load_state(data_dir)
     record = state["plugins"].get(plugin_id)
     if record:
@@ -427,6 +469,64 @@ def _matches_output(value: Any, schema: dict[str, Any]) -> bool:
     return True
 
 
+def validate_content_data(raw: Any) -> dict[str, Any]:
+    """Validate the optional manifest `data` block of a declarative content pack.
+
+    The block is additive to ls5-plugin/1 (no schema bump): a data-only pack may declare
+    JSON assets with a role, an optional media type/schema id and an optional pinned
+    sha256. Paths are confined to the package, only JSON objects are loadable, and a role
+    may not appear twice with the same selector. Whether the declared files exist and
+    match their digest is verified when a consumer reads them (load_pack/resolve_content),
+    so an install never has to read content it will not use.
+    """
+    if not isinstance(raw, dict) or set(raw) - CONTENT_DATA_KEYS:
+        raise PluginError("manifest data must be an object with an assets list")
+    assets = raw.get("assets", [])
+    if not isinstance(assets, list):
+        raise PluginError("manifest data.assets must be a list")
+    clean: list[dict[str, Any]] = []
+    seen: set[tuple[str, str | None]] = set()
+    for index, asset in enumerate(assets):
+        label = f"manifest data.assets[{index}]"
+        if not isinstance(asset, dict) or set(asset) - CONTENT_ASSET_KEYS:
+            raise PluginError(f"{label} must be an object with known keys")
+        path = asset.get("path")
+        relative = Path(path) if isinstance(path, str) else None
+        if (relative is None or relative.is_absolute() or ".." in relative.parts
+                or not relative.parts or relative.suffix.lower() != ".json"):
+            raise PluginError(f"{label}.path must be a relative .json path inside the pack")
+        role = asset.get("role")
+        if not isinstance(role, str) or not CONTENT_ROLE_ID.match(role):
+            raise PluginError(f"{label}.role must match [a-z][a-z0-9_]{{0,63}}")
+        media_type = asset.get("media_type", "application/json")
+        if media_type not in CONTENT_MEDIA_TYPES:
+            raise PluginError(f"{label}.media_type must be one of {CONTENT_MEDIA_TYPES}")
+        schema_id = asset.get("schema")
+        if schema_id is not None and (not isinstance(schema_id, str) or not schema_id.strip()):
+            raise PluginError(f"{label}.schema must be a non-empty schema id")
+        digest = asset.get("sha256")
+        if digest is not None and (not isinstance(digest, str) or not SHA256.match(digest.lower())):
+            raise PluginError(f"{label}.sha256 must be 64 hex characters")
+        selector = asset.get("selector")
+        if selector is not None and (not isinstance(selector, str)
+                                     or not CONTENT_SELECTOR.match(selector)):
+            raise PluginError(f"{label}.selector is not a valid content selector")
+        key = (role, selector)
+        if key in seen:
+            raise PluginError(f"duplicate data asset for role {role!r} and selector {selector!r}")
+        seen.add(key)
+        entry: dict[str, Any] = {"path": relative.as_posix(), "role": role,
+                                 "media_type": media_type}
+        if schema_id is not None:
+            entry["schema"] = schema_id
+        if digest is not None:
+            entry["sha256"] = digest.lower()
+        if selector is not None:
+            entry["selector"] = selector
+        clean.append(entry)
+    return {"assets": clean}
+
+
 def validate_manifest(raw: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise PluginError("manifest must be a JSON object")
@@ -466,6 +566,18 @@ def validate_manifest(raw: dict[str, Any]) -> dict[str, Any]:
     capabilities = raw.get("capabilities") or []
     if not isinstance(capabilities, list) or not all(isinstance(item, str) for item in capabilities):
         raise PluginError("manifest capabilities must be a list of capability ids")
+    # P1 identity gate: a retired/incompatible plugin or capability can never be (re)installed.
+    # The catalog is a read-only normalisation layer; the manifest itself keeps its raw fields.
+    from production import capability_catalog  # local import: registry stays importable without it
+    retired_plugin = capability_catalog.plugin_retirement_reason(plugin_id)
+    if retired_plugin:
+        raise PluginError(retired_plugin)
+    retired_capabilities = [reason for reason in
+                            (capability_catalog.retirement_reason(capability)
+                             for capability in capabilities) if reason]
+    if retired_capabilities:
+        raise PluginError("retired capability cannot be installed: "
+                          + "; ".join(retired_capabilities))
     i18n = raw.get("i18n") or {}
     if not isinstance(i18n, dict):
         raise PluginError("manifest i18n must be an object")
@@ -553,6 +665,8 @@ def validate_manifest(raw: dict[str, Any]) -> dict[str, Any]:
     if "output" in raw:
         _validate_output_schema(raw["output"], root=True)
     clean = dict(raw)
+    if "data" in raw:
+        clean["data"] = validate_content_data(raw["data"])
     clean["compat"] = {**compat, "core_min": compat.get("core_min", "0.0.0")}
     clean["permissions"] = {key: bool(permissions.get(key, False)) for key in PERMISSIONS}
     clean["capabilities"] = sorted(set(capabilities))
@@ -1107,31 +1221,474 @@ def control(data_dir: Path, plugin_id: str, *, locked: bool | None = None,
             "priority": record.get("priority", 0), "mode": record.get("mode", "auto")}
 
 
-def select_plugin(data_dir: Path, capability_id: str) -> dict[str, Any] | None:
-    """Pick the enabled plugin offering a capability: locked entries win, then priority.
+def select_candidates(data_dir: Path, capability_id: str) -> list[dict[str, Any]]:
+    """Ordered plugins that declare a capability, including disabled ones (read-only).
 
-    The scheduler must use this helper instead of scanning state itself, so a manual
-    lock is never overridden by autonomous selection.
+    This is the candidate enumeration behind select_plugin and the capability resolver, so
+    both share one ordering contract: locked first, then priority, then plugin id. Disabled
+    entries are returned with enabled=false so a resolver can report why they were skipped.
+    Capability ids are compared through the catalog identity aliases, so a declared historical
+    id (for example asr.faster_whisper) is the same capability as its canonical id.
     """
+    from production import capability_catalog  # local import keeps the registry data-only
+
+    canonical = capability_catalog.canonical_id(str(capability_id))
     state = _load_state(data_dir)
-    candidates = []
+    candidates: list[dict[str, Any]] = []
     for plugin_id, record in state["plugins"].items():
-        if not record.get("enabled"):
-            continue
         manifest = record.get("manifest") or {}
-        if capability_id not in (manifest.get("capabilities") or []):
+        declared = {capability_catalog.canonical_id(str(item))
+                    for item in manifest.get("capabilities") or []}
+        if canonical not in declared:
             continue
         candidates.append({
             "id": plugin_id,
             "version": record.get("current"),
+            "enabled": bool(record.get("enabled")),
             "priority": int(record.get("priority", 0)),
             "locked": bool(record.get("locked", False)),
             "mode": record.get("mode") or "auto",
         })
-    if not candidates:
-        return None
     candidates.sort(key=lambda row: (row["locked"], row["priority"], row["id"]), reverse=True)
-    return candidates[0]
+    return candidates
+
+
+def select_plugin(data_dir: Path, capability_id: str) -> dict[str, Any] | None:
+    """Pick the enabled plugin offering a capability: locked entries win, then priority.
+
+    The scheduler must use this helper instead of scanning state itself, so a manual
+    lock is never overridden by autonomous selection. A retired or incompatible capability
+    (or a retired plugin id still present from an old install) is never selected; the
+    capability case raises PluginError with the concrete catalog reason so callers can
+    record it instead of silently guessing.
+    """
+    from production import capability_catalog  # local import keeps the registry data-only
+    refusal = capability_catalog.retirement_reason(capability_id)
+    if refusal is not None:
+        raise PluginError(refusal)
+    for row in select_candidates(data_dir, capability_id):
+        if not row["enabled"]:
+            continue
+        if capability_catalog.plugin_retirement_reason(row["id"]) is not None:
+            continue
+        return {key: row[key] for key in ("id", "version", "priority", "locked", "mode")}
+    return None
+
+
+def discover(data_dir: Path, *, stage: str | None = None,
+             capability_ids: list[str] | None = None,
+             role: str | None = None) -> dict[str, Any]:
+    """Read-only deterministic discovery of ordered plugin candidates for one stage/role.
+
+    The selection logic (stage table, capability identity, aliases, retirement gate and every
+    per-candidate hard gate) lives in production/capability_catalog.py; this registry entry
+    point exists so a caller that already owns a data dir does not need a second read path.
+    Nothing is installed, enabled, configured or written here, and a user lock always wins over
+    configured priority in the returned fallback chain. See capability_catalog.discover for
+    the ls5-capability-discovery-v1 shape (considered/skipped/selected/fallback_chain/reasons).
+    """
+    from production import capability_catalog  # local import keeps the registry data-only
+    return capability_catalog.discover(data_dir, stage=stage,
+                                       capability_ids=capability_ids, role=role)
+
+
+# ---------------------------------------------------------------------------
+# L0/L1 declarative content packs (read-only data; plugin code never runs)
+# ---------------------------------------------------------------------------
+
+def content_digest(value: Any) -> str:
+    """Stable digest of a resolved content payload (same canonical form as receipts)."""
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
+                                     separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def _content_data_view(manifest: dict[str, Any]) -> dict[str, Any]:
+    data = manifest.get("data")
+    return data if isinstance(data, dict) else {"assets": []}
+
+
+def _content_kind_problem(manifest: dict[str, Any]) -> str | None:
+    """Why this plugin is not a data-only content pack, else None."""
+    kind = manifest.get("kind")
+    if kind not in DATA_KINDS:
+        return f"plugin kind {kind!r} is not a data-only content pack"
+    permissions = manifest.get("permissions") or {}
+    if permissions.get("exec"):
+        return "data pack declares permissions.exec=true; content loading never runs code"
+    if manifest.get("entry"):
+        return "data pack declares an executable entry"
+    return None
+
+
+def _content_version_dir(data_dir: Path, plugin_id: str, version: Any) -> Path:
+    if not isinstance(plugin_id, str) or not PLUGIN_ID.match(plugin_id):
+        raise ContentPackError(f"invalid content pack id: {plugin_id!r}")
+    if not isinstance(version, str) or not VERSION.match(version):
+        raise ContentPackError(
+            f"content pack {plugin_id} has an invalid installed version: {version!r}")
+    root = plugins_root(Path(data_dir)).resolve()
+    target = (root / plugin_id / "versions" / version).resolve()
+    try:
+        target.relative_to(root)
+    except ValueError:
+        raise ContentPackError(
+            f"content pack {plugin_id} version path escapes the plugin root") from None
+    return target
+
+
+def _content_installed_manifest(data_dir: Path, plugin_id: str,
+                                record: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """Read the installed version manifest and prove it matches the registry state.
+
+    A version directory that is missing, a manifest that cannot be re-validated, or a
+    manifest whose identity/licence/capabilities/data block differs from state.json is a
+    fail-closed content pack error: the registry state is the installed identity, and a
+    tampered file must never be read as content.
+    """
+    manifest = record.get("manifest") or {}
+    version = record.get("current")
+    version_dir = _content_version_dir(data_dir, plugin_id, version)
+    if not version_dir.is_dir():
+        raise ContentPackError(f"installed version directory is missing: {plugin_id}@{version}")
+    path = version_dir / "manifest.json"
+    if not path.is_file():
+        raise ContentPackError(f"installed manifest file is missing: {plugin_id}@{version}")
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ContentPackError(
+            f"installed manifest unreadable: {plugin_id}@{version}: {type(exc).__name__}") from exc
+    try:
+        disk = validate_manifest(raw)
+    except PluginError as exc:
+        raise ContentPackError(
+            f"installed manifest invalid: {plugin_id}@{version}: {exc}") from exc
+    for key in ("id", "version", "kind", "license"):
+        if disk.get(key) != manifest.get(key):
+            raise ContentPackError(
+                f"installed manifest {key} differs from registry state: {plugin_id}@{version}")
+    if sorted(disk.get("capabilities") or []) != sorted(manifest.get("capabilities") or []):
+        raise ContentPackError(
+            f"installed manifest capabilities differ from registry state: {plugin_id}@{version}")
+    if _content_data_view(disk) != _content_data_view(manifest):
+        raise ContentPackError(
+            f"installed manifest data block differs from registry state: {plugin_id}@{version}")
+    return disk, file_digest(path)
+
+
+def _content_settings(record: dict[str, Any]) -> dict[str, Any]:
+    return _settings_view(record)["effective"]
+
+
+def _content_asset_choice(version_dir: Path, manifest: dict[str, Any],
+                          settings: dict[str, Any], role: str,
+                          selector: str | None) -> tuple[str, str | None, dict[str, Any] | None] | None:
+    """Choose the asset path for one role: declared data block first, shipped layout second.
+
+    A declared block may offer several assets of the same role; the selector (explicit
+    argument, or a string setting named by CONTENT_ROLE_SETTINGS) disambiguates. An
+    ambiguous declared set fails closed instead of choosing silently. A pack with no
+    declared block for the role falls back to the shipped content.ls5-core layout.
+    """
+    declared_assets = [asset for asset in _content_data_view(manifest).get("assets") or []
+                       if asset.get("role") == role]
+    setting_values = {value for value in settings.values() if isinstance(value, str)}
+    if declared_assets:
+        if selector is not None:
+            exact = [asset for asset in declared_assets if asset.get("selector") == selector]
+            if not exact:
+                return None  # a declared block is authoritative: it does not provide this id
+            chosen = exact[0]
+            return chosen["path"], selector, chosen
+        else:
+            matched = [asset for asset in declared_assets
+                       if asset.get("selector") in setting_values]
+            if len(matched) == 1:
+                chosen = matched[0]
+                return chosen["path"], chosen.get("selector"), chosen
+            if len(declared_assets) == 1:
+                chosen = declared_assets[0]
+                return chosen["path"], chosen.get("selector"), chosen
+            labels = sorted(str(asset.get("selector")) for asset in declared_assets)
+            raise ContentPackError(
+                f"content pack offers several {role} assets {labels}; select one through "
+                "its settings or an explicit selector")
+    wanted = selector
+    if wanted is None:
+        setting = CONTENT_ROLE_SETTINGS.get(role)
+        value = settings.get(setting) if setting else None
+        wanted = value if isinstance(value, str) and value else None
+    if wanted is None:
+        return None
+    for template in CONTENT_ROLE_PATHS.get(role, ()):
+        relative = template.format(selector=wanted)
+        if (version_dir / relative).is_file():
+            return relative, wanted, None
+    return None
+
+
+def _content_role_payload(role: str, plugin_id: str, loaded: dict[str, Any],
+                          expected_schema: str | None) -> dict[str, Any]:
+    """Validate one loaded asset against the role's existing schema and normalise it."""
+    payload = loaded["data"]
+    if role == "style_profile":
+        from production import director_bridge  # existing DirectorPlan style schema
+        try:
+            style = director_bridge.StyleProfile.model_validate(payload)
+        except ValueError as exc:
+            raise ContentPackError(
+                f"content asset does not match {expected_schema or 'style_profile'}: "
+                f"{plugin_id}@{loaded['version']}/{loaded['asset']}: {exc}") from exc
+        return style.model_dump(mode="json")
+    return payload
+
+
+def data_assets(data_dir: Path, capability_id: str | None = None) -> list[dict[str, Any]]:
+    """Read-only inventory of installed data-only packs and their declared assets.
+
+    This is the discovery surface for content packs; it installs, enables and writes
+    nothing. Rows keep the existing registry identity (id/version/kind/licence/enabled/
+    priority/locked), add the declared assets with an exists flag, the role assets the pack
+    would actually resolve (declared block or shipped layout), its effective settings and
+    the ordinary compatibility verdict, so a caller sees why a pack would not be usable.
+    """
+    from production import capability_catalog  # lazy: registry stays importable without it
+
+    data = Path(data_dir)
+    state = _load_state(data)
+    versions = installed_versions(data)
+    wanted = capability_catalog.canonical_id(capability_id) if capability_id else None
+    rows: list[dict[str, Any]] = []
+    for plugin_id, record in sorted(state["plugins"].items()):
+        manifest = record.get("manifest") or {}
+        kind = manifest.get("kind")
+        if kind not in DATA_KINDS:
+            continue
+        capabilities = sorted({capability_catalog.canonical_id(str(item))
+                               for item in manifest.get("capabilities") or []})
+        if wanted is not None and wanted not in capabilities:
+            continue
+        version_dir: Path | None = None
+        try:
+            version_dir = _content_version_dir(data, plugin_id, record.get("current"))
+        except ContentPackError:
+            version_dir = None
+        assets = []
+        for asset in _content_data_view(manifest).get("assets") or []:
+            row = dict(asset)
+            row["exists"] = bool(version_dir and (version_dir / asset["path"]).is_file())
+            assets.append(row)
+        settings = _content_settings(record)
+        available = []
+        if version_dir is not None and version_dir.is_dir():
+            for role in CONTENT_ROLE_PATHS:
+                try:
+                    choice = _content_asset_choice(version_dir, manifest, settings, role, None)
+                except ContentPackError:
+                    continue
+                if choice:
+                    available.append({"role": role, "path": choice[0],
+                                      "selector": choice[1],
+                                      "source": "declared" if choice[2] else "convention"})
+        try:
+            compatibility = check_compatibility(manifest, installed=versions)
+        except Exception as exc:  # noqa: BLE001 - a validation failure is a verdict, not a crash
+            compatibility = {"ok": False, "reasons": [f"{type(exc).__name__}: {exc}"]}
+        rows.append({
+            "id": plugin_id, "version": record.get("current"), "kind": kind,
+            "license": manifest.get("license"), "enabled": bool(record.get("enabled")),
+            "capabilities": capabilities, "assets": assets,
+            "available": available, "settings": settings,
+            "priority": int(record.get("priority", 0)),
+            "locked": bool(record.get("locked", False)),
+            "version_dir_present": bool(version_dir and version_dir.is_dir()),
+            "compatible": bool(compatibility.get("ok")),
+            "compatibility": compatibility,
+        })
+    return rows
+
+
+def load_pack(data_dir: Path, plugin_id: str, relative_path: str, *,
+              version: str | None = None) -> dict[str, Any]:
+    """Read one JSON asset from an installed data pack; no plugin code is imported or run.
+
+    Gates (in order): installed plugin, data-only kind/permissions/entry, licence in the
+    distribution allowlist, installed version (and its manifest identity) consistency,
+    path confinement, existence, size bound and JSON object parse. Every refusal is a
+    ContentPackError; the caller owns role interpretation and must still validate schema.
+    """
+    data = Path(data_dir)
+    record = _load_state(data)["plugins"].get(plugin_id)
+    if not record:
+        raise PluginError(f"plugin not installed: {plugin_id}")
+    manifest = record.get("manifest") or {}
+    problem = _content_kind_problem(manifest)
+    if problem:
+        raise ContentPackError(f"plugin {plugin_id} is not loadable content: {problem}")
+    if manifest.get("license") not in LICENSE_ALLOWLIST:
+        raise ContentPackError(
+            f"content pack {plugin_id} licence is not allowed: {manifest.get('license')!r}")
+    current = record.get("current")
+    if version is not None and str(version) != str(current):
+        raise ContentPackError(
+            f"content pack {plugin_id} installed version is {current!r}, not {version!r}")
+    _disk, manifest_sha256 = _content_installed_manifest(data, plugin_id, record)
+    version_dir = _content_version_dir(data, plugin_id, current)
+    relative = Path(str(relative_path))
+    if relative.is_absolute() or ".." in relative.parts or not relative.parts:
+        raise ContentPackError(f"content asset path must stay inside the pack: {relative_path!r}")
+    target = (version_dir / relative).resolve()
+    try:
+        target.relative_to(version_dir)
+    except ValueError:
+        raise ContentPackError(f"content asset escapes the pack: {relative_path!r}") from None
+    if not target.is_file():
+        raise ContentPackError(
+            f"content asset is missing: {plugin_id}@{current}/{relative.as_posix()}")
+    size = target.stat().st_size
+    if size > MAX_CONTENT_ASSET_BYTES:
+        raise ContentPackError(
+            f"content asset exceeds {MAX_CONTENT_ASSET_BYTES} bytes: "
+            f"{plugin_id}@{current}/{relative.as_posix()}")
+    try:
+        payload = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ContentPackError(
+            f"content asset is not valid JSON: {plugin_id}@{current}/"
+            f"{relative.as_posix()}: {type(exc).__name__}") from exc
+    if not isinstance(payload, dict):
+        raise ContentPackError(
+            f"content asset must be a JSON object: {plugin_id}@{current}/"
+            f"{relative.as_posix()}")
+    return {"schema": CONTENT_SCHEMA, "plugin": plugin_id, "version": current,
+            "kind": manifest.get("kind"), "license": manifest.get("license"),
+            "asset": relative.as_posix(), "media_type": "application/json",
+            "bytes": size, "sha256": file_digest(target),
+            "manifest_sha256": manifest_sha256, "data": payload}
+
+
+def resolve_content(data_dir: Path, capability_id: str, role: str, *,
+                    selector: str | None = None) -> dict[str, Any]:
+    """Resolve a content role to one verified JSON asset of an enabled data pack (read-only).
+
+    Selection reuses the registry contract (user lock, then priority, then plugin id) and
+    filters disabled/retired/incompatible/executable candidates with concrete reasons. A
+    pack that declares the capability but has no asset for the role is skipped (absence is
+    a no-op for the consumer); an eligible pack whose licence, installed version, manifest
+    identity, file digest or role schema does not hold fails closed with ContentPackError.
+
+    The result is ls5-content-pack/1: status resolved|none, the identity and provenance
+    (plugin/version/kind/licence/asset/sha256/manifest_sha256), the stable canonical
+    content digest, the effective settings/selector, considered/skipped rows, and the
+    validated structured payload under `data`. A raw document is never returned.
+    """
+    from production import capability_catalog  # lazy: registry stays importable without it
+
+    data = Path(data_dir)
+    canonical = capability_catalog.canonical_id(str(capability_id))
+    role = str(role)
+    if not CONTENT_ROLE_ID.match(role):
+        raise PluginError(f"content role must match [a-z][a-z0-9_]{{0,63}}: {role!r}")
+    if selector is not None and (not isinstance(selector, str)
+                                 or not CONTENT_SELECTOR.match(selector)):
+        raise PluginError(f"content selector is invalid: {selector!r}")
+    result: dict[str, Any] = {
+        "schema": CONTENT_SCHEMA, "status": "none", "source": "none",
+        "capability": canonical, "role": role, "selector": selector,
+        "plugin": None, "version": None, "kind": None, "license": None,
+        "asset": None, "asset_schema": None, "media_type": None,
+        "sha256": None, "digest": None, "bytes": None, "manifest_sha256": None,
+        "settings": None, "data": None,
+        "considered": [], "skipped": [], "reasons": [],
+    }
+    refusal = capability_catalog.retirement_reason(canonical)
+    if refusal is not None:
+        result["reasons"].append(refusal)
+        return result
+    try:
+        state = _load_state(data)
+        versions = installed_versions(data)
+        candidates = select_candidates(data, canonical)
+    except (PluginError, OSError) as exc:
+        result["reasons"].append(
+            f"plugin registry unavailable: {type(exc).__name__}: {exc}")
+        return result
+    role_spec = CONTENT_ROLES.get(role) or {}
+    expected_capability = role_spec.get("capability")
+    if expected_capability and expected_capability != canonical:
+        raise PluginError(
+            f"content role {role!r} is supplied by capability {expected_capability!r}, "
+            f"not {canonical!r}")
+    expected_schema = role_spec.get("schema")
+    for candidate in candidates:
+        plugin_id = candidate["id"]
+        record = state["plugins"].get(plugin_id) or {}
+        manifest = record.get("manifest") or {}
+        row: dict[str, Any] = {"plugin": plugin_id, "version": candidate.get("version"),
+                               "kind": manifest.get("kind"),
+                               "enabled": bool(candidate.get("enabled")),
+                               "eligible": False, "reasons": []}
+        result["considered"].append(row)
+        problems: list[str] = row["reasons"]
+        if not candidate.get("enabled"):
+            problems.append("plugin is disabled")
+        retirement = capability_catalog.plugin_retirement_reason(plugin_id)
+        if retirement:
+            problems.append(retirement)
+        kind_problem = _content_kind_problem(manifest)
+        if kind_problem:
+            problems.append(kind_problem)
+        try:
+            compatibility = check_compatibility(manifest, installed=versions)
+        except Exception as exc:  # noqa: BLE001 - a validation failure is ineligibility
+            compatibility = {"ok": False, "reasons": [f"{type(exc).__name__}: {exc}"]}
+        if not compatibility.get("ok"):
+            problems.extend(compatibility.get("reasons") or ["incompatible"])
+        if problems:
+            result["skipped"].append({"plugin": plugin_id, "version": row["version"],
+                                      "reasons": list(problems)})
+            continue
+        row["eligible"] = True
+        if manifest.get("license") not in LICENSE_ALLOWLIST:
+            raise ContentPackError(
+                f"content pack {plugin_id} licence is not allowed: {manifest.get('license')!r}")
+        _disk, manifest_sha256 = _content_installed_manifest(data, plugin_id, record)
+        version_dir = _content_version_dir(data, plugin_id, record.get("current"))
+        settings = _content_settings(record)
+        choice = _content_asset_choice(version_dir, manifest, settings, role, selector)
+        if choice is None:
+            row["eligible"] = False
+            row["reasons"].append(f"pack has no applicable {role} asset")
+            result["skipped"].append({"plugin": plugin_id, "version": row["version"],
+                                      "reasons": [f"pack has no applicable {role} asset"]})
+            continue
+        relative, effective_selector, declared = choice
+        loaded = load_pack(data, plugin_id, relative)
+        if declared and declared.get("sha256") and loaded["sha256"] != declared["sha256"]:
+            raise ContentPackError(
+                f"content asset digest mismatch for {plugin_id}@{loaded['version']}/"
+                f"{loaded['asset']}: declared {declared['sha256']}, computed {loaded['sha256']}")
+        declared_schema = (declared or {}).get("schema")
+        if expected_schema and declared_schema and declared_schema != expected_schema:
+            raise ContentPackError(
+                f"content asset schema {declared_schema!r} is not {expected_schema!r} for role "
+                f"{role}: {plugin_id}@{loaded['version']}/{loaded['asset']}")
+        payload = _content_role_payload(role, plugin_id, loaded, expected_schema)
+        result.update({
+            "status": "resolved", "source": "plugin",
+            "plugin": plugin_id, "version": loaded["version"],
+            "kind": loaded["kind"], "license": loaded["license"],
+            "asset": loaded["asset"], "asset_schema": expected_schema or declared_schema,
+            "media_type": "application/json", "sha256": loaded["sha256"],
+            "digest": content_digest(payload), "bytes": loaded["bytes"],
+            "manifest_sha256": manifest_sha256, "selector": effective_selector,
+            "settings": settings, "data": payload,
+        })
+        return result
+    if not result["reasons"]:
+        result["reasons"].append(
+            f"no enabled data pack provides a {role} asset for capability {canonical}")
+    return result
 
 
 @_locked_mutation
@@ -1172,6 +1729,41 @@ def configure(data_dir: Path, plugin_id: str, values: dict[str, Any], *,
     return {"plugin": plugin_id, "settings": clean}
 
 
+def compatibility_view(manifest: dict[str, Any], plugin_id: str,
+                       installed: dict[str, str] | None = None) -> dict[str, Any]:
+    """Read-only compatibility verdict for one installed plugin record.
+
+    The catalog retirement policy (P1) is reported first with its own concrete reason, so a
+    retired plugin id or retired declared capability is clearly marked even when the rest of
+    the manifest would pass. The remaining reasons come from the shared check_compatibility
+    gate that install/update/deploy use, so the plugin centre cannot disagree with them.
+    This reads state and the catalog only; nothing is written and no plugin code runs.
+    """
+    from production import capability_catalog  # local import keeps the registry data-only
+
+    retirement: list[str] = []
+    reason = capability_catalog.plugin_retirement_reason(plugin_id)
+    if reason:
+        retirement.append(reason)
+    for capability in manifest.get("capabilities") or []:
+        reason = capability_catalog.retirement_reason(capability)
+        if reason and reason not in retirement:
+            retirement.append(reason)
+    try:
+        verdict = check_compatibility(manifest, installed=installed)
+        checks = list(verdict.get("reasons") or [])
+    except Exception as exc:  # noqa: BLE001 - a malformed legacy record is an incompatibility
+        checks = [f"{type(exc).__name__}: {exc}"]
+    if retirement:
+        state = "retired"
+    elif checks:
+        state = "incompatible"
+    else:
+        state = "compatible"
+    return {"verdict": state,
+            "reasons": retirement + [reason for reason in checks if reason not in retirement]}
+
+
 def list_plugins(data_dir: Path) -> list[dict[str, Any]]:
     """List installed plugins with control state and stored plus effective settings.
 
@@ -1179,9 +1771,13 @@ def list_plugins(data_dir: Path) -> list[dict[str, Any]]:
     compatibility). settings_effective additionally layers the manifest schema defaults
     under those overrides so a caller can read what the plugin should actually use, and
     locked_settings is the sorted per-key lock list. Locked/priority/mode keep their
-    historical meaning.
+    historical meaning. The additive compatibility key is the current retirement/manifest
+    verdict with its concrete reason for the plugin centre; the historical keys are unchanged.
     """
     state = _load_state(data_dir)
+    installed = {plugin_id: record.get("current")
+                 for plugin_id, record in state["plugins"].items()
+                 if isinstance(record.get("current"), str) and record.get("current")}
     rows = []
     for plugin_id, record in sorted(state["plugins"].items()):
         manifest = record.get("manifest") or {}
@@ -1206,6 +1802,11 @@ def list_plugins(data_dir: Path) -> list[dict[str, Any]]:
             "mode": record.get("mode") or "auto",
             "sha256": record.get("sha256"),
             "installed_at": record.get("installed_at"),
+            # Additive (P3): the last completed dispatch outcome, when one was recorded.
+            # A read-only view for the plugin centre; the receipt ledger owns effect claims.
+            "last_outcome": record.get("last_outcome"),
+            # Additive (P5): retirement/core/contract/platform verdict with concrete reasons.
+            "compatibility": compatibility_view(manifest, plugin_id, installed),
         })
     return rows
 
@@ -1282,17 +1883,27 @@ def plugin_entries(data_dir: Path) -> list[dict[str, Any]]:
             continue
         manifest = record.get("manifest") or {}
         i18n = manifest.get("i18n") or {}
+        # A retired plugin that is still enabled in an old state stays visible (old receipts
+        # readable) but is catalogued as retired with the concrete reason, never as optional.
+        from production import capability_catalog  # local import keeps the registry data-only
+        retirement = capability_catalog.plugin_retirement_reason(plugin_id)
+        limitations = sorted({reason for reason in
+                              (capability_catalog.retirement_reason(capability)
+                               for capability in manifest.get("capabilities") or [])
+                              if reason})
+        if retirement:
+            limitations.insert(0, retirement)
         entries.append({
             "id": f"plugin.{plugin_id}",
             "name": manifest.get("name") or plugin_id,
-            "status": "optional",
+            "status": "retired" if (retirement or limitations) else "optional",
             "category": "plugin",
             "purpose": i18n.get("purpose") or "使用者安裝的插件能力。",
             "scenarios": [manifest.get("kind", "plugin")],
             "hardware": {"ram_gib": 0, "vram_gib": 0, "disk_gib": 0, "backends": ["cpu"]},
             "license": manifest.get("license") or "unknown",
             "deps": [],
-            "limits": "插件；未在本機執行任何插件程式碼。",
+            "limits": "；".join(limitations) or "插件；未在本機執行任何插件程式碼。",
             "source": f"plugin:{plugin_id}@{record.get('current')}",
             "version": record.get("current") or "0.0.0",
             "roles": list(manifest.get("capabilities") or []),
@@ -1497,7 +2108,13 @@ def validate_for_distribution(plugin_dir: Path) -> dict[str, Any]:
     public release keeps its licence and private-IP boundary.
     """
     plugin_dir = Path(plugin_dir)
-    manifest = validate_manifest(_read_manifest(plugin_dir))
+    try:
+        manifest = validate_manifest(_read_manifest(plugin_dir))
+    except PluginError as exc:
+        # A retired/incompatible package is reported as a distribution problem with its
+        # concrete refusal reason instead of pretending the package passed.
+        return {"ok": False, "id": None, "version": None, "license": None,
+                "problems": [str(exc)]}
     problems: list[str] = []
     if manifest["license"] not in LICENSE_ALLOWLIST:
         problems.append(f"licence not allowed for distribution: {manifest['license']}")

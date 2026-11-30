@@ -58,25 +58,13 @@ QUALITY_STAGES = {
     "standard": ("pipeline", "image", "video", "voice", "llm"),
     "high": ("pipeline", "image", "video", "voice", "llm", "vision"),
 }
-LOCAL_STAGE_CAPABILITY = {
-    "pipeline": "core.deterministic_pipeline",
-    "image": "gen.comfy_flux3_image",
-    "video": "gen.comfy_fasth3_video",
-    "voice": "voice.voxcpm2_local",
-    "llm": "cloud.gemini_media",
-    "vision": "vision.gemma4_e4b_local",
-    "asr": "asr.faster_whisper_local",
-}
-CLOUD_STAGE_CAPABILITY = {
-    "pipeline": "core.deterministic_pipeline",
-    "image": "cloud.comfy_cloud",
-    "video": "cloud.comfy_cloud",
-    "voice": "cloud.voai_tts",
-    "llm": "cloud.gemini_media",
-    "vision": "cloud.gemini_media",
-    "asr": "asr.faster_whisper_local",
-}
-CLOUD_PROVIDER_FOR = {"image": "comfy", "video": "comfy", "voice": "voai", "llm": "gemini", "vision": "gemini"}
+# Adaptive stage capabilities come from the single capability catalog (P1). A stage value is
+# None when no non-retired capability remains for the mode; the planner reports that stage as
+# unsupported instead of putting a retired ComfyUI/VOAI id back into a plan.
+LOCAL_STAGE_CAPABILITY = capability_catalog.adaptive_capability_map("local")
+CLOUD_STAGE_CAPABILITY = capability_catalog.adaptive_capability_map("cloud")
+CLOUD_PROVIDER_FOR = {"image": "gemini", "video": "gemini", "voice": "voai",
+                      "llm": "gemini", "vision": "gemini"}
 DISK_SAFETY_MARGIN_GIB = 5.0
 #: Hardware floors come from the shared capability catalog in whole GiB, while the probe
 #: reports *usable* capacity (nvidia-smi / Windows memory) slightly below the nominal part.
@@ -350,9 +338,50 @@ def _download_entry(stage: str, capability: dict[str, Any], *, reason: str) -> d
     return entry
 
 
+def _stage_capability(mode: str, stage: str) -> dict[str, Any] | None:
+    """Catalog entry for one adaptive stage, or None when no active capability remains."""
+    capability_id = (LOCAL_STAGE_CAPABILITY if mode == "local" else CLOUD_STAGE_CAPABILITY).get(stage)
+    if not capability_id:
+        return None
+    try:
+        return capability_catalog.get_capability(capability_id)
+    except KeyError:
+        return None
+
+
+def _unsupported_stage(mode: str, stage: str) -> dict[str, Any]:
+    """Setup record explaining a stage whose only capabilities are retired (never re-planned)."""
+    replaced = (capability_catalog.adaptive_stage_replaced(mode, stage)
+                or capability_catalog.adaptive_stage_replaced("local", stage)
+                or capability_catalog.adaptive_stage_replaced("cloud", stage))
+    retired = [capability_catalog.retirement_reason(capability) or capability
+               for capability in replaced]
+    message = f"{stage} 階段目前沒有未退役的可用能力；retired 元件不會被放回推薦。"
+    if retired:
+        message += " 原能力：" + "；".join(retired)
+    return {"stage": stage, "provider": None, "capability_id": None,
+            "action": "capability_unavailable", "replaced": list(replaced), "message": message}
+
+
+def _cloud_choice(stage: str, capability: dict[str, Any], cloud: dict[str, Any] | None,
+                  provider: str | None, reason: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Cloud assignment plus the provider-authorisation step when the provider is not configured."""
+    assignment = {"stage": stage, "capability_id": capability["id"], "provider": "cloud",
+                  "provider_id": provider, "reason": reason, "reuse": False}
+    if provider is None or _cloud_configured(cloud, provider):
+        return assignment, []
+    return assignment, [{
+        "stage": stage, "provider": provider, "capability_id": capability["id"],
+        "action": "enable_and_authorize",
+        "message": f"在既有 provider 設定啟用 {provider} 並完成金鑰／額度授權；不需下載本機模型。",
+    }]
+
+
 def _local_assignment(stage: str, capability: dict[str, Any], hardware: dict[str, Any] | None,
-                      installed: dict[str, Any] | None) -> tuple[dict[str, Any] | None, dict[str, Any] | None, dict[str, Any] | None]:
-    """Return (assignment, download, unmet) for one local stage."""
+                      installed: dict[str, Any] | None
+                      ) -> tuple[dict[str, Any] | None, dict[str, Any] | None,
+                                 dict[str, Any] | None, dict[str, Any] | None]:
+    """Return (assignment, download, unmet, setup) for one local stage."""
     fits, fit_reason = _fit(capability, hardware)
     if fits is False:
         return None, None, {
@@ -360,7 +389,7 @@ def _local_assignment(stage: str, capability: dict[str, Any], hardware: dict[str
             "capability_id": capability["id"],
             "reason": fit_reason,
             "message": _fit_message(capability, fit_reason),
-        }
+        }, None
     installed_state = _installed_state(installed, capability["id"])
     assignment = {
         "stage": stage,
@@ -370,12 +399,24 @@ def _local_assignment(stage: str, capability: dict[str, Any], hardware: dict[str
         "reuse": installed_state is True,
     }
     download = None
+    setup = None
     if installed_state is not True:
-        reason = "安裝狀態未知，需先確認" if installed_state is None else "尚未安裝"
-        download = _download_entry(stage, capability, reason=reason)
+        plugin_id = capability.get("plugin")
+        if plugin_id:
+            # A plugin-provided capability is installed through the existing plugin centre, not
+            # through the model download manager; never pretend a model download is required.
+            setup = {
+                "stage": stage, "provider": "plugin", "plugin": plugin_id,
+                "capability_id": capability["id"], "action": "install_plugin",
+                "message": (f"{capability['name']} 由插件 {plugin_id} 提供；請在既有插件中心"
+                            "安裝／啟用，不需下載模型。"),
+            }
+        else:
+            reason = "安裝狀態未知，需先確認" if installed_state is None else "尚未安裝"
+            download = _download_entry(stage, capability, reason=reason)
     if fit_reason == "hardware_unknown":
         assignment["hardware_warning"] = "hardware_unknown"
-    return assignment, download, None
+    return assignment, download, None, setup
 
 
 def _fit_message(capability: dict[str, Any], fit_reason: str) -> str:
@@ -395,7 +436,7 @@ def _fit_message(capability: dict[str, Any], fit_reason: str) -> str:
 
 def _hybrid_assignments(quality_need: str, hardware: dict[str, Any] | None,
                         installed: dict[str, Any] | None, cloud: dict[str, Any] | None) -> dict[str, Any]:
-    paths = capability_catalog.resolve_paths()
+    """Hybrid plan: reuse installed local capabilities, cloud only where an active one exists."""
     stages = QUALITY_STAGES[quality_need]
     assignments: list[dict[str, Any]] = []
     downloads: list[dict[str, Any]] = []
@@ -403,101 +444,144 @@ def _hybrid_assignments(quality_need: str, hardware: dict[str, Any] | None,
     reuse: list[dict[str, Any]] = []
     unmet: list[dict[str, Any]] = []
 
-    pipeline = capability_catalog.get_capability(LOCAL_STAGE_CAPABILITY["pipeline"])
-    assignments.append({"stage": "pipeline", "capability_id": pipeline["id"], "provider": "local",
-                        "reason": "確定性剪輯與收據在本機執行", "reuse": True})
+    pipeline = _stage_capability("local", "pipeline")
+    if pipeline is None:
+        setup_steps.append(_unsupported_stage("local", "pipeline"))
+    else:
+        assignments.append({"stage": "pipeline", "capability_id": pipeline["id"],
+                            "provider": "local",
+                            "reason": "確定性剪輯與收據在本機執行", "reuse": True})
 
-    def local(stage: str) -> tuple[dict[str, Any], dict[str, Any] | None]:
-        capability = capability_catalog.get_capability(LOCAL_STAGE_CAPABILITY[stage])
-        assignment, download, problem = _local_assignment(stage, capability, hardware, installed)
-        return assignment, download, problem
-
-    def cloud_choice(stage: str, reason: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-        capability = capability_catalog.get_capability(CLOUD_STAGE_CAPABILITY[stage])
-        provider = CLOUD_PROVIDER_FOR[stage]
-        assignment = {"stage": stage, "capability_id": capability["id"], "provider": "cloud",
-                      "provider_id": provider, "reason": reason, "reuse": False}
-        steps = [] if _cloud_configured(cloud, provider) else [{
-            "stage": stage, "provider": provider, "capability_id": capability["id"],
-            "action": "enable_and_authorize",
-            "message": f"在既有 provider 設定啟用 {provider} 並完成金鑰／額度授權；不需下載本機模型。",
-        }]
-        return assignment, steps
+    def add(assignment: dict[str, Any] | None, download: dict[str, Any] | None,
+            setup: dict[str, Any] | None) -> None:
+        if assignment is not None:
+            assignments.append(assignment)
+            if assignment.get("reuse"):
+                reuse.append({"capability_id": assignment["capability_id"],
+                              "stage": assignment["stage"], "evidence": "既有安裝成果"})
+        if download is not None:
+            downloads.append(download)
+        if setup is not None:
+            setup_steps.append(setup)
 
     for stage in stages:
         if stage == "pipeline":
             continue
-        assignment = download = None
+        local_capability = _stage_capability("local", stage)
+        cloud_capability = (_stage_capability("cloud", stage)
+                            if stage in CLOUD_PROVIDER_FOR else None)
+        provider = CLOUD_PROVIDER_FOR.get(stage)
+        if local_capability is None and cloud_capability is None:
+            setup_steps.append(_unsupported_stage("hybrid", stage))
+            continue
         if stage == "video":
-            # Heavy stage: cloud first to keep the device free; local only when already installed.
-            provider = CLOUD_PROVIDER_FOR["video"]
-            local_capability = capability_catalog.get_capability(LOCAL_STAGE_CAPABILITY["video"])
-            fits, _ = _fit(local_capability, hardware)
-            installed_state = _installed_state(installed, local_capability["id"])
-            if _cloud_configured(cloud, provider):
-                assignment, steps = cloud_choice(stage, "生影最耗資源，交給雲端；本機保留剪輯與既有成果")
-                setup_steps.extend(steps)
-            elif fits and installed_state is True:
-                assignment = {"stage": stage, "capability_id": local_capability["id"], "provider": "local",
-                              "reason": "雲端未設定；沿用已安裝的本機生影", "reuse": True}
-            elif fits is not False:
-                assignment, download, problem = local(stage)
-                if problem is not None:
-                    unmet.append(problem)
-            else:
+            # The old hybrid path handed video to retired Comfy Cloud. The Blender plugin is the
+            # only active video capability, so hybrid reuses/runs it locally instead.
+            if local_capability is None:
+                setup_steps.append(_unsupported_stage("hybrid", stage))
+                continue
+            fits, fit_reason = _fit(local_capability, hardware)
+            if fits is False:
                 unmet.append({"stage": stage, "capability_id": local_capability["id"],
-                              "reason": "cloud_unconfigured_and_local_insufficient",
-                              "message": "雲端未設定，且本機硬體不足以生影；請先設定雲端或改用較低品質需求。"})
-        elif stage == "image":
-            local_capability = capability_catalog.get_capability(LOCAL_STAGE_CAPABILITY["image"])
+                              "reason": "cloud_retired_and_local_insufficient",
+                              "message": _fit_message(local_capability, fit_reason)})
+                continue
+            assignment, download, problem, setup = _local_assignment(
+                stage, local_capability, hardware, installed)
+            if problem is not None:
+                unmet.append(problem)
+                continue
+            add(assignment, download, setup)
+            continue
+        if stage == "image":
+            if local_capability is None:
+                if cloud_capability is not None:
+                    assignment, steps = _cloud_choice(
+                        stage, cloud_capability, cloud, provider,
+                        "本機生圖能力已退役，改用已設定的雲端生圖；不下載本機模型")
+                    setup_steps.extend(steps)
+                    add(assignment, None, None)
+                else:
+                    setup_steps.append(_unsupported_stage("hybrid", stage))
+                continue
             fits, _ = _fit(local_capability, hardware)
             installed_state = _installed_state(installed, local_capability["id"])
             if fits and installed_state is True:
-                assignment = {"stage": stage, "capability_id": local_capability["id"], "provider": "local",
-                              "reason": "沿用已安裝的本機生圖", "reuse": True}
-            elif _cloud_configured(cloud, "comfy"):
-                assignment, steps = cloud_choice(stage, "本機生圖尚未就緒，先用已設定的雲端生圖；不下載本機模型")
+                add({"stage": stage, "capability_id": local_capability["id"],
+                     "provider": "local", "reason": "沿用已安裝的本機生圖",
+                     "reuse": True}, None, None)
+            elif cloud_capability is not None and _cloud_configured(cloud, provider):
+                assignment, steps = _cloud_choice(
+                    stage, cloud_capability, cloud, provider,
+                    "本機生圖尚未就緒，先用已設定的雲端生圖；不下載本機模型")
                 setup_steps.extend(steps)
+                add(assignment, None, None)
             elif fits is not False:
-                assignment, download, problem = local(stage)
+                assignment, download, problem, setup = _local_assignment(
+                    stage, local_capability, hardware, installed)
                 if problem is not None:
                     unmet.append(problem)
+                else:
+                    add(assignment, download, setup)
             else:
                 unmet.append({"stage": stage, "capability_id": local_capability["id"],
                               "reason": "cloud_unconfigured_and_local_insufficient",
                               "message": "雲端未設定，且本機硬體不足以生圖；請先設定雲端或改用較低品質需求。"})
-        elif stage == "voice":
-            assignment, download, problem = local(stage)
+            continue
+        if stage == "voice":
+            if local_capability is None:
+                setup_steps.append(_unsupported_stage("hybrid", stage))
+                continue
+            assignment, download, problem, setup = _local_assignment(
+                stage, local_capability, hardware, installed)
             if problem is not None:
-                provider = CLOUD_PROVIDER_FOR["voice"]
-                if _cloud_configured(cloud, provider):
-                    assignment, steps = cloud_choice(stage, "本機配音不足以成立，改用已設定的雲端配音；不下載本機模型")
+                if cloud_capability is not None and _cloud_configured(cloud, provider):
+                    assignment, steps = _cloud_choice(
+                        stage, cloud_capability, cloud, provider,
+                        "本機配音不足以成立，改用已設定的雲端配音；不下載本機模型")
                     setup_steps.extend(steps)
+                    add(assignment, None, None)
                 else:
                     unmet.append(problem)
-        elif stage in {"llm", "vision"}:
-            assignment, download, problem = local(stage)
-            provider = CLOUD_PROVIDER_FOR[stage]
-            if problem is not None:
-                if _cloud_configured(cloud, provider):
-                    assignment, steps = cloud_choice(stage, "本機能力不足，改用已設定的雲端；不下載本機模型")
-                    setup_steps.extend(steps)
-                else:
-                    unmet.append(problem)
-            elif download is not None and _cloud_configured(cloud, provider):
-                # Existing cloud coverage means no local download is forced.
-                assignment, steps = cloud_choice(stage, "雲端已具備此階段能力，不強制下載本機模型")
+                continue
+            add(assignment, download, setup)
+            continue
+        # llm / vision / asr / any remaining stage: local first, then an active cloud capability.
+        if local_capability is None:
+            if cloud_capability is not None:
+                assignment, steps = _cloud_choice(
+                    stage, cloud_capability, cloud, provider,
+                    "本機能力不存在或已退役，改用已設定的雲端能力；不下載本機模型")
                 setup_steps.extend(steps)
-                download = None
-        if assignment is not None:
-            assignments.append(assignment)
-            if assignment.get("reuse"):
-                reuse.append({"capability_id": assignment["capability_id"], "stage": stage,
-                              "evidence": "既有安裝成果"})
-        if download is not None:
-            downloads.append(download)
+                add(assignment, None, None)
+            else:
+                setup_steps.append(_unsupported_stage("hybrid", stage))
+            continue
+        assignment, download, problem, setup = _local_assignment(
+            stage, local_capability, hardware, installed)
+        if problem is not None:
+            if cloud_capability is not None and _cloud_configured(cloud, provider):
+                assignment, steps = _cloud_choice(
+                    stage, cloud_capability, cloud, provider,
+                    "本機能力不足，改用已設定的雲端；不下載本機模型")
+                setup_steps.extend(steps)
+                add(assignment, None, None)
+            else:
+                unmet.append(problem)
+            continue
+        if download is not None and cloud_capability is not None and _cloud_configured(cloud, provider):
+            # Existing cloud coverage means no local download is forced.
+            assignment, steps = _cloud_choice(
+                stage, cloud_capability, cloud, provider,
+                "雲端已具備此階段能力，不強制下載本機模型")
+            setup_steps.extend(steps)
+            add(assignment, None, None)
+            continue
+        add(assignment, download, setup)
     return {"assignments": assignments, "downloads": downloads, "setup_steps": setup_steps,
             "reuse": reuse, "unmet": unmet}
+
+
 
 
 def _public_hardware(hardware: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -534,23 +618,32 @@ def _recommend(
         unmet = hybrid["unmet"]
         reasons.append("混合模式只把最耗資源或本機不足的階段交給雲端，其餘沿用既有本機能力。")
     else:
-        stage_capability = LOCAL_STAGE_CAPABILITY if mode == "local" else CLOUD_STAGE_CAPABILITY
         for stage in stages:
-            capability = capability_catalog.get_capability(stage_capability[stage])
+            capability = _stage_capability(mode, stage)
+            if capability is None:
+                # The stage's only capabilities are retired: report a setup record, never a
+                # retired ComfyUI/VOAI id, and do not invent a download for it.
+                setup_steps.append(_unsupported_stage(mode, stage))
+                continue
             if mode == "local":
-                assignment, download, problem = _local_assignment(stage, capability, hardware, installed)
+                assignment, download, problem, setup = _local_assignment(
+                    stage, capability, hardware, installed)
                 if problem is not None:
                     unmet.append(problem)
                     continue
                 assignments.append(assignment)
                 if download is not None:
                     downloads.append(download)
+                if setup is not None:
+                    setup_steps.append(setup)
                 if assignment.get("reuse"):
-                    reuse.append({"capability_id": capability["id"], "stage": stage, "evidence": "既有安裝成果"})
+                    reuse.append({"capability_id": capability["id"], "stage": stage,
+                                  "evidence": "既有安裝成果"})
             else:
                 provider = CLOUD_PROVIDER_FOR.get(stage)
-                assignment = {"stage": stage, "capability_id": capability["id"], "provider": "cloud",
-                              "provider_id": provider, "reason": "雲端已具備此階段能力", "reuse": False}
+                assignment = {"stage": stage, "capability_id": capability["id"],
+                              "provider": "cloud", "provider_id": provider,
+                              "reason": "雲端已具備此階段能力", "reuse": False}
                 if stage == "pipeline":
                     assignment["provider"] = "local"
                     assignment["reason"] = "確定性剪輯與收據在本機執行"
@@ -567,18 +660,21 @@ def _recommend(
             reasons.append("雲端方案不下載任何本機模型；只需在既有 provider 設定完成訂閱或 API 授權。")
     if unmet:
         warnings.append("目前硬體或設定無法成立所選模式與品質需求；未建立下載需求。")
+    if any(step.get("action") == "capability_unavailable" for step in setup_steps):
+        reasons.append("已退役或沒有替代的能力不會放回推薦；缺能力的階段列在 setup_steps。")
 
     # Optional QC stage: only reported when it is already installed, never forced as a download.
-    asr_capability = capability_catalog.get_capability(LOCAL_STAGE_CAPABILITY["asr"])
-    asr_installed = _installed_state(installed, asr_capability["id"])
     optional_stages = []
-    if asr_capability["id"] not in {item["capability_id"] for item in assignments}:
-        optional_stages.append({
-            "stage": "asr",
-            "capability_id": asr_capability["id"],
-            "installed": asr_installed,
-            "message": "語音回讀 QC 屬輔助；已安裝才使用，不列入必要下載。",
-        })
+    asr_capability = _stage_capability("local", "asr")
+    if asr_capability is not None:
+        asr_installed = _installed_state(installed, asr_capability["id"])
+        if asr_capability["id"] not in {item["capability_id"] for item in assignments}:
+            optional_stages.append({
+                "stage": "asr",
+                "capability_id": asr_capability["id"],
+                "installed": asr_installed,
+                "message": "語音回讀 QC 屬輔助；已安裝才使用，不列入必要下載。",
+            })
 
     total_download_gib = round(sum(float(item["size_gib"] or 0) for item in downloads), 2)
     disk_blocked = False
@@ -598,6 +694,8 @@ def _recommend(
         blocked_by.append("disk")
     if setup_steps:
         blocked_by.append("cloud_setup")
+    if any(step.get("action") == "capability_unavailable" for step in setup_steps):
+        blocked_by.append("capability")
     if downloads:
         blocked_by.append("consent_download")
 
@@ -628,7 +726,7 @@ def _recommend(
         reasons.append("雲端已具完整能力，最小有效配置不含任何本機大模型。")
 
     # Single decision record: status, blocking codes and the user-readable reasons all
-    # come from the snapshot above.  A blocked status always carries at least one reason,
+    # come from the snapshot above. A blocked status always carries at least one reason,
     # so the UI can never show "hardware insufficient" without explaining why.
     blocking_reasons = [str(item.get("message") or item.get("reason") or "") for item in unmet]
     if mode != "cloud" and not hardware_known(hardware):
@@ -677,6 +775,8 @@ def _recommend(
         "alternative": None,
     }
     return recommendation
+
+
 
 
 def _alternative_summary(mode: str, quality_need: str, hardware: dict[str, Any] | None,

@@ -1582,6 +1582,260 @@
       "source": "production/comfy_workflow_studio.py check_compatibility",
       "status": "incompatible",
       "version": "2.0.2"
+    },
+    {
+      "category": "generation",
+      "core_min": "2.0.0",
+      "deps": [
+        "production/auto_producer.py",
+        "production/plugin_registry.py"
+      ],
+      "direction": "produce",
+      "hardware": {
+        "backends": [
+          "cpu"
+        ],
+        "disk_gib": 0,
+        "ram_gib": 0,
+        "vram_gib": 0
+      },
+      "hardware_source": "plugin",
+      "id": "gen.npr_illustration",
+      "inputs": [
+        "director-card",
+        "timeline"
+      ],
+      "install": null,
+      "license": "GPL-3.0-only",
+      "limits": "由插件提供，核心不內建渲染器；是否可執行由插件 manifest／宿主驗證。",
+      "manifest": null,
+      "name": "NPR 插畫插件生成（npr.illustration）",
+      "outputs": [
+        "keyframe-image"
+      ],
+      "plugin": "npr.illustration",
+      "purpose": "以已安裝的 npr.illustration 插件產生逐鏡關鍵影格。",
+      "roles": [
+        "image"
+      ],
+      "scenarios": [
+        "KEYFRAMES 插件生成",
+        "角色一致性參考圖",
+        "分鏡首幀"
+      ],
+      "source": "plugin:npr.illustration（KEYFRAMES 正式路由）",
+      "status": "optional",
+      "version": "1.2.0"
+    },
+    {
+      "category": "3d_animation",
+      "core_min": "2.0.0",
+      "deps": [
+        "production/auto_producer.py",
+        "production/plugin_registry.py"
+      ],
+      "direction": "produce",
+      "hardware": {
+        "backends": [
+          "cpu"
+        ],
+        "disk_gib": 2,
+        "ram_gib": 8,
+        "vram_gib": 0
+      },
+      "hardware_source": "plugin",
+      "id": "gen.blender_animation",
+      "inputs": [
+        "director-card",
+        "timeline",
+        "keyframe-image"
+      ],
+      "install": null,
+      "license": "GPL-3.0-only",
+      "limits": "由插件提供；Blender 與模型版本由插件 manifest 宣告，核心不改其設定。",
+      "manifest": null,
+      "name": "Blender NPR 場景動畫插件（blender.npr-scene）",
+      "outputs": [
+        "shot-video"
+      ],
+      "plugin": "blender.npr-scene",
+      "purpose": "以已安裝的 blender.npr-scene 插件產生逐鏡影片。",
+      "roles": [
+        "video",
+        "animation"
+      ],
+      "scenarios": [
+        "CLIPS 插件生成",
+        "Blender 場景建構",
+        "NPR 動畫"
+      ],
+      "source": "plugin:blender.npr-scene（CLIPS 正式路由）",
+      "status": "optional",
+      "version": "0.4.0"
+    },
+    {
+      "category": "content",
+      "core_min": "2.0.0",
+      "deps": [
+        "production/plugin_registry.py"
+      ],
+      "direction": "consume",
+      "hardware": {
+        "backends": [
+          "cpu"
+        ],
+        "disk_gib": 0,
+        "ram_gib": 0,
+        "vram_gib": 0
+      },
+      "hardware_source": "plugin",
+      "id": "content.style-profiles",
+      "inputs": [
+        "director-card"
+      ],
+      "install": null,
+      "license": "GPL-3.0-only",
+      "limits": "純資料；未接入消費端前不影響成片（後續 L0/L1 切片）。",
+      "manifest": null,
+      "name": "共用風格檔資料插件（content.ls5-core）",
+      "outputs": [
+        "style-profile"
+      ],
+      "plugin": "content.ls5-core",
+      "purpose": "提供跨鏡一致的風格檔資料（純資料插件，不執行插件碼）。",
+      "roles": [
+        "content"
+      ],
+      "scenarios": [
+        "角色一致性風格",
+        "專案共用風格檔"
+      ],
+      "source": "plugin:content.ls5-core（skill-pack 資料插件）",
+      "status": "optional",
+      "version": "1.0.0"
+    },
+    {
+      "category": "agent",
+      "core_min": "2.0.0",
+      "deps": [
+        "production/plugin_registry.py"
+      ],
+      "direction": "control",
+      "hardware": {
+        "backends": [
+          "cpu"
+        ],
+        "disk_gib": 0,
+        "ram_gib": 0,
+        "vram_gib": 0
+      },
+      "hardware_source": "plugin",
+      "id": "agent.external_cli",
+      "inputs": [
+        "text"
+      ],
+      "install": null,
+      "license": "GPL-3.0-only",
+      "limits": "僅開發期；正式產線以 provider writing-assistance 為準。",
+      "manifest": null,
+      "name": "外部 CLI 開發代理插件（agent.external-cli）",
+      "outputs": [
+        "text"
+      ],
+      "plugin": "agent.external-cli",
+      "purpose": "開發期故事草稿的 CLI 代理轉接；不進正式製片與 QC 路徑。",
+      "roles": [
+        "agent"
+      ],
+      "scenarios": [
+        "開發期故事生成",
+        "低風險文字代理"
+      ],
+      "source": "plugin:agent.external-cli（dev-time only）",
+      "status": "optional",
+      "version": "0.1.0"
+    },
+    {
+      "category": "engine",
+      "deps": [
+        "ComfyUI 0.45/0.46",
+        "NVIDIA GPU + CUDA"
+      ],
+      "direction": "produce",
+      "hardware": {
+        "backends": [
+          "cuda",
+          "comfyui"
+        ],
+        "disk_gib": 30,
+        "ram_gib": 32,
+        "vram_gib": 12
+      },
+      "hardware_source": "installed_estimate",
+      "id": "engine.comfyui",
+      "inputs": [
+        "workflow"
+      ],
+      "install": null,
+      "license": "GPL-3.0-only",
+      "limits": "已退役（ComfyUI）；不可重新安裝、選用或推薦。本機生成改由 npr.illustration／blender.npr-scene 插件負責。",
+      "manifest": null,
+      "name": "ComfyUI 引擎插件（已退役）",
+      "outputs": [
+        "image",
+        "video"
+      ],
+      "plugin": "engine.comfyui",
+      "purpose": "以本機 ComfyUI 引擎執行已核准工作流。",
+      "roles": [
+        "engine"
+      ],
+      "scenarios": [
+        "舊工作流執行",
+        "舊母帶重現"
+      ],
+      "source": "plugin:engine.comfyui（舊 receipt 仍保留此 id）",
+      "status": "retired",
+      "version": "0.1.0"
+    },
+    {
+      "category": "assistant",
+      "deps": [
+        "llama-server",
+        "GGUF 模型"
+      ],
+      "direction": "produce",
+      "hardware": {
+        "backends": [
+          "cpu"
+        ],
+        "disk_gib": 7,
+        "ram_gib": 16,
+        "vram_gib": 0
+      },
+      "hardware_source": "installed_estimate",
+      "id": "assistant.local_llm",
+      "install": null,
+      "license": "GPL-3.0-only",
+      "limits": "已退役（llama.cpp）；不可重新安裝、選用或推薦。正式文字生成走 provider 路徑。",
+      "manifest": null,
+      "name": "llama.cpp 本機助理插件（已退役）",
+      "outputs": [
+        "text"
+      ],
+      "plugin": "assistant.llama-cpp",
+      "purpose": "以本機 llama.cpp 提供助理對話與文字整理。",
+      "roles": [
+        "llm",
+        "assistant"
+      ],
+      "scenarios": [
+        "本機助理",
+        "離線文字整理"
+      ],
+      "source": "plugin:assistant.llama-cpp（舊 receipt 仍保留此 id）",
+      "status": "retired",
+      "version": "0.1.0"
     }
   ],
   "counts": {
@@ -1589,8 +1843,8 @@
     "formal": 12,
     "incompatible": 2,
     "not_integrated": 12,
-    "optional": 8,
-    "retired": 8
+    "optional": 12,
+    "retired": 10
   },
   "generated_from": "production/capability_catalog.py",
   "repo_version": "2.0.2",

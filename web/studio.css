@@ -316,6 +316,18 @@ thead { background: var(--field); }
 .about-panel dt, input::placeholder { color: var(--muted); }
 
 /* Plugin centre: installed list first, settings collapsed per card. */
+/* P5 evidence: compatibility badge, verified uses and effect line stay compact by default. */
+#plugin-centre .plugin-badge { padding: 0 6px; border-radius: 6px; border: 1px solid var(--border); font-size: .78rem; }
+#plugin-centre .plugin-badge[data-verdict="compatible"] { color: var(--success); }
+#plugin-centre .plugin-badge[data-verdict="retired"], #plugin-centre .plugin-badge[data-verdict="incompatible"] { color: var(--warning); border-color: currentColor; }
+#plugin-centre .plugin-card[data-compat] { border-left: 2px solid transparent; padding-left: 8px; }
+#plugin-centre .plugin-card[data-compat="retired"], #plugin-centre .plugin-card[data-compat="incompatible"] { border-left-color: var(--warning); }
+#plugin-centre .plugin-uses { margin-top: 4px; }
+#plugin-centre .plugin-use-list, #plugin-centre .plugin-recommend-list { list-style: none; margin: 4px 0 0 14px; padding: 0; }
+#plugin-centre .plugin-recommend-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 3px 0; border-bottom: 1px solid var(--border); }
+#plugin-centre .plugin-evidence { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: end; margin: 6px 0; }
+#plugin-centre .plugin-evidence label { margin: 0; }
+#plugin-centre .plugin-evidence input { min-width: 18em; }
 #plugin-centre .plugin-list, #plugin-centre .plugin-index, #plugin-centre .resource-list { list-style: none; margin: 0 0 12px; padding: 0; }
 #plugin-centre .plugin-card { padding: 8px 0; border-bottom: 1px solid var(--border); }
 #plugin-centre .plugin-card header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }

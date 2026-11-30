@@ -153,6 +153,7 @@ function controlRow(plugin) {
   const priority = el('input', { id: 'plugin-priority-' + plugin.id, type: 'number', min: '0', max: '1000', step: '10', value: plugin.priority || 0 });
   const mode = el('select', { id: 'plugin-mode-' + plugin.id },
     el('option', { value: 'auto', selected: (plugin.mode || 'auto') === 'auto' }, '自主模式'),
+    hybridModeOption(plugin),
     el('option', { value: 'manual', selected: plugin.mode === 'manual' }, '手動模式'));
   const apply = async () => {
     try {
@@ -176,6 +177,7 @@ function pluginCard(plugin) {
   const actions = el('div', { class: 'plugin-actions' },
     el('button', { type: 'button', class: 'quiet', 'data-action': plugin.enabled ? 'disable' : 'enable' },
       plugin.enabled ? '停用' : '啟用'),
+    updateAction(plugin),
     plugin.previous ? el('button', { type: 'button', class: 'quiet', 'data-action': 'rollback' }, '回滾') : null,
     el('button', { type: 'button', class: 'quiet', 'data-action': 'remove' }, '移除'),
   );
@@ -189,13 +191,19 @@ function pluginCard(plugin) {
       report(button, '操作未完成：' + error.message);
     }
   });
-  return el('li', { class: 'plugin-card', 'data-plugin': plugin.id },
+  return el('li', { class: 'plugin-card', 'data-plugin': plugin.id,
+    'data-compat': (plugin.compatibility || {}).verdict || null },
     el('header', {},
       el('h4', {}, plugin.name || plugin.id),
       el('span', { class: 'plugin-version' }, 'v' + plugin.version),
-      el('span', { class: 'plugin-state' }, plugin.enabled ? '已啟用' : '已停用')),
+      el('span', { class: 'plugin-state' }, plugin.enabled ? '已啟用' : '已停用'),
+      compatibilityBadge(plugin),
+      dataOnlyBadge(plugin)),
     el('p', { class: 'hint' }, (plugin.kind || 'plugin') + ' · ' + (plugin.license || 'unknown') + ' · ' + (plugin.author || 'unknown')),
     plugin.capabilities && plugin.capabilities.length ? el('p', { class: 'hint' }, plugin.capabilities.join('、')) : null,
+    compatibilityReason(plugin),
+    usesDetails(plugin),
+    effectLine(plugin),
     controlRow(plugin),
     settingsForm(plugin),
     actions,
@@ -207,6 +215,11 @@ let list = null;
 let indexList = null;
 let resourcesList = null;
 let resourcesPanel = null;
+let evidencePanel = null;
+let recommendationPanel = null;
+let recommendationLoaded = false;
+let runDir = '';
+let indexById = new Map();
 
 function ensureDialog() {
   if (dialog) return dialog;
@@ -259,6 +272,9 @@ function ensureDialog() {
     }
   });
   resourcesList = el('ul', { class: 'resource-list', 'aria-live': 'polite' });
+  evidencePanel = el('div', { class: 'plugin-evidence-source', 'aria-live': 'polite' });
+  recommendationPanel = el('div', { class: 'plugin-recommend', 'aria-live': 'polite' },
+    el('p', { class: 'hint' }, recommendationHint()));
   dialog = el('dialog', { id: 'plugin-centre', 'aria-labelledby': 'plugin-centre-title' },
     el('header', { class: 'pane-title' },
       el('h2', { id: 'plugin-centre-title' }, '插件中心'),
@@ -274,13 +290,21 @@ function ensureDialog() {
         el('summary', {}, '安裝插件'),
         el('h4', {}, '可信索引'),
         indexList,
-        installAll),
+        installAll,
+        el('h4', {}, recommendationTitle()),
+        recommendationPanel,
+        el('h4', {}, evidenceHeading()),
+        evidenceForm(),
+        evidencePanel),
       resourcesPanel = el('details', { class: 'plugin-resources' },
         el('summary', {}, '共用資源'),
         resourcesList)));
   // <summary> must be the first child; it is built after the hint so catalog keys keep their order.
   const advanced = dialog.querySelector('.plugin-advanced');
   advanced.prepend(advanced.querySelector(':scope > summary'));
+  advanced.addEventListener('toggle', () => {
+    if (advanced.open && !recommendationLoaded) void refreshRecommendation();
+  });
   resourcesPanel.addEventListener('toggle', () => {
     if (resourcesPanel.open && !resources.loaded) void refreshResources();
   });
@@ -309,6 +333,7 @@ async function refreshIndex() {
   try {
     const payload = await request(PLUGINS_API + '/index');
     const entries = payload.entries || [];
+    indexById = new Map(entries.map((entry) => [entry.id, entry]));
     dialog.querySelector('.plugin-index-all').hidden = !entries.length;
     if (!entries.length) {
       indexList.replaceChildren(el('li', { class: 'hint' }, '索引為空或未設定。'));
@@ -316,6 +341,7 @@ async function refreshIndex() {
     }
     indexList.replaceChildren(...entries.map(indexRow));
   } catch (error) {
+    indexById = new Map();
     dialog.querySelector('.plugin-index-all').hidden = true;
     indexList.replaceChildren(el('li', { class: 'hint' }, '無法讀取索引：' + error.message));
   }
@@ -389,7 +415,9 @@ async function refresh() {
   // Shared resources load only while their panel is open (lazy; 20 per page).
   if (resourcesPanel.open) await refreshResources();
   else resources.loaded = false;
-  const payload = await request(PLUGINS_API);
+  const pluginPath = runDir ? PLUGINS_API + '?run_dir=' + encodeURIComponent(runDir) : PLUGINS_API;
+  const payload = await request(pluginPath);
+  renderEvidenceSource(payload);
   const plugins = payload.plugins || [];
   if (!plugins.length) {
     list.replaceChildren(el('li', { class: 'hint' }, '尚未安裝插件。'));
@@ -406,6 +434,14 @@ async function refresh() {
 
 async function openCentre() {
   ensureDialog();
+  if (!runDir) {
+    const fromPage = new URLSearchParams(window.location.search).get('run_dir');
+    if (fromPage) {
+      runDir = fromPage.trim();
+      const input = document.getElementById('plugin-run-dir');
+      if (input) input.value = runDir;
+    }
+  }
   await initI18n().catch(() => null);
   try {
     await refresh();
@@ -437,4 +473,166 @@ function installedHeading() {
 
 function settingsSummary(count) {
   return `設定（${count} 項）`;
+}
+
+// P5 evidence helpers. All user-visible text lives below in source order so the catalog
+// keys for the pre-existing strings keep their committed numbering (js.plugins.001-040).
+
+const COMPAT_LABELS = Object.freeze({
+  compatible: '相容',
+  retired: '已退役',
+  incompatible: '不相容',
+});
+
+// P3: additive effect/last-outcome hint from the payload's existing run evidence.
+// Effects render as separate nodes so each catalogued phrase can be translated.
+const EFFECT_LABELS = Object.freeze({
+  'creative-ab': '創作卡 A/B 實測',
+  'fallback-free-success': '無回退的實際調用',
+});
+
+function compatibilityBadge(plugin) {
+  const verdict = (plugin.compatibility || {}).verdict;
+  const label = COMPAT_LABELS[verdict];
+  if (!label) return null;
+  return el('span', { class: 'plugin-badge', 'data-verdict': verdict }, label);
+}
+
+function compatibilityReason(plugin) {
+  const compatibility = plugin.compatibility || {};
+  if (compatibility.verdict === 'compatible') return null;
+  const reasons = compatibility.reasons || [];
+  if (!reasons.length) return null;
+  return el('p', { class: 'hint plugin-compat-reason' }, reasons.join('；'));
+}
+
+function dataOnlyBadge(plugin) {
+  const permissions = plugin.permissions || {};
+  if (plugin.kind === 'capability-adapter' || permissions.exec !== false) return null;
+  return el('span', { class: 'plugin-badge plugin-data-only' }, '資料型插件（免程式碼）');
+}
+
+function hybridModeOption(plugin) {
+  return el('option', { value: 'hybrid', selected: plugin.mode === 'hybrid' }, '混合模式');
+}
+
+function updateAction(plugin) {
+  const entry = indexById.get(plugin.id);
+  if (!entry || !entry.version || entry.version === plugin.version) return null;
+  return el('button', { type: 'button', class: 'quiet', 'data-action': 'update' }, '更新');
+}
+
+function usesDetails(plugin) {
+  const uses = plugin.uses || {};
+  const capabilities = uses.capabilities || [];
+  if (!capabilities.length) return null;
+  const rows = capabilities.map((capability) => {
+    const parts = [capability.capability];
+    if (capability.status) parts.push(capability.status);
+    if ((capability.roles || []).length) parts.push(capability.roles.join('、'));
+    if ((capability.stages || []).length) parts.push(capability.stages.join('、'));
+    return el('li', { class: 'plugin-use' },
+      el('span', {}, parts.join(' · ')),
+      capability.retired && capability.reason ? el('span', { class: 'hint' }, capability.reason) : null);
+  });
+  return el('details', { class: 'plugin-uses' },
+    el('summary', {}, '已驗證用途'),
+    el('ul', { class: 'plugin-use-list' }, rows));
+}
+
+function effectLine(plugin) {
+  const effect = plugin.effect || {};
+  if (effect.state === 'effective') {
+    const basis = EFFECT_LABELS[effect.basis];
+    return el('p', { class: 'hint plugin-effect' },
+      el('span', {}, '執行效果：有效'),
+      basis ? el('span', {}, '（') : null,
+      basis ? el('span', {}, basis) : null,
+      basis ? el('span', {}, '）') : null);
+  }
+  if (effect.state === 'ineffective') {
+    return el('p', { class: 'hint plugin-effect' }, el('span', {}, '執行效果：A/B 未偵測到輸出改變'));
+  }
+  const outcome = plugin.last_outcome;
+  if (outcome && typeof outcome === 'object' && 'ok' in outcome) {
+    return el('p', { class: 'hint plugin-outcome' },
+      el('span', {}, '最近執行：'),
+      el('span', {}, outcome.ok === true ? '成功' : '失敗'),
+      outcome.capability ? el('span', {}, ' · ' + outcome.capability) : null);
+  }
+  return el('p', { class: 'hint plugin-effect' }, el('span', {}, '執行效果：未知（尚無執行證據）'));
+}
+
+function evidenceHeading() {
+  return '執行證據（選填）';
+}
+
+function evidenceForm() {
+  const input = el('input', { id: 'plugin-run-dir', type: 'text', value: runDir, autocomplete: 'off' });
+  const form = el('form', { class: 'plugin-evidence' },
+    el('label', { for: 'plugin-run-dir' }, '執行證據目錄（選填）'), input,
+    el('button', { type: 'submit', class: 'quiet' }, '載入'));
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    runDir = input.value.trim();
+    try {
+      await refresh();
+    } catch (error) {
+      report(form, '無法讀取插件清單：' + error.message);
+    }
+  });
+  return form;
+}
+
+function renderEvidenceSource(payload) {
+  if (!evidencePanel) return;
+  if (!runDir) {
+    evidencePanel.replaceChildren();
+    return;
+  }
+  const source = (payload.effects || {}).source || {};
+  const detail = source.evidence
+    ? source.evidence + (source.sha256 ? ' · ' + String(source.sha256).slice(0, 12) : '')
+    : (source.reason || '');
+  evidencePanel.replaceChildren(el('p', { class: 'hint' },
+    el('span', {}, '證據：'), el('span', {}, detail)));
+}
+
+function recommendationTitle() {
+  return '推薦插件';
+}
+
+function recommendationHint() {
+  return '僅提供建議，不會自動安裝。';
+}
+
+async function refreshRecommendation() {
+  if (!recommendationPanel) return;
+  recommendationLoaded = true;
+  try {
+    const payload = await request(PLUGINS_API + '/recommend');
+    renderRecommendation(payload);
+  } catch (error) {
+    recommendationPanel.replaceChildren(el('p', { class: 'hint' },
+      el('span', {}, '無法讀取推薦：'), el('span', {}, error.message)));
+  }
+}
+
+function renderRecommendation(payload) {
+  const items = payload.items || [];
+  const rows = items.map((item) => {
+    const reasons = [...(item.reasons || []), ...(item.warnings || [])].slice(0, 3);
+    return el('li', { class: 'plugin-recommend-row', 'data-plugin': item.plugin },
+      el('strong', {}, item.plugin),
+      item.version ? el('span', { class: 'plugin-version' }, 'v' + item.version) : null,
+      el('span', { class: 'hint' }, item.status),
+      reasons.length ? el('span', { class: 'hint' }, reasons.join('；')) : null);
+  });
+  const children = [el('p', { class: 'hint' }, recommendationHint())];
+  if (!rows.length) {
+    children.push(el('p', { class: 'hint' }, '目前沒有需要新增的插件。'));
+  } else {
+    children.push(el('ul', { class: 'plugin-recommend-list' }, rows));
+  }
+  recommendationPanel.replaceChildren(...children);
 }
