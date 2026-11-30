@@ -2,7 +2,7 @@
 
 拍板（Clapperboard）是 Windows 上的本機短劇製作工作室，以 SQLite 保存製作任務、原操作 ID 與交付收據，讓同一項製作可由工作室介面、CLI 或 MCP 接續查詢。後端只綁定 loopback，預設不連外。
 
-本 repository 是 **Clapperboard 2.2.0 的公開原始碼**（公開原始碼 commit 860cb21；目前發行二進位為 2.2.0-release-20261201q，建置來源 860cb21），採 GNU GPL-3.0-only，著作權人為林宏達。可直接安裝的自含可攜發行包（內附 CPython、固定版本 wheels、FFmpeg 子集，以及 npr.illustration 1.2.0、blender.npr-scene 0.4.0、voice.voxcpm2 1.1.1（source-only，外部模型/runtime）能力插件）在 GitHub Releases 提供，不包含在此 git tree 中。
+本 repository 是 **Clapperboard 2.2.1 的公開原始碼**（公開原始碼 commit 860cb21；目前發行二進位為 2.2.1-release-20261201r，建置來源 860cb21），採 GNU GPL-3.0-only，著作權人為林宏達。可直接安裝的自含可攜發行包（內附 CPython、固定版本 wheels、FFmpeg 子集，以及 npr.illustration 1.2.0、blender.npr-scene 0.4.0、voice.voxcpm2 1.1.1（source-only，外部模型/runtime）能力插件）在 GitHub Releases 提供，不包含在此 git tree 中。
 
 ## 這是什麼
 
@@ -24,10 +24,10 @@
 
 需求：Windows 10/11 x64、本機瀏覽器。安裝不需要系統管理員權限、不需要預先安裝 Python，安裝時也不需要網路。
 
-1. 從 [GitHub Releases](https://github.com/ntsuna10-blip/clapperboard/releases) 下載對應版本的 clapperboard-2.2.0-<build-id>.zip 與 .sha256。
+1. 從 [GitHub Releases](https://github.com/ntsuna10-blip/clapperboard/releases) 下載對應版本的 clapperboard-2.2.1-<build-id>.zip 與 .sha256。
 2. 在同一個 PowerShell 視窗核對 SHA-256（Windows 內建）：
-    Get-FileHash .\clapperboard-2.2.0-<build-id>.zip -Algorithm SHA256
-    Get-Content .\clapperboard-2.2.0-<build-id>.zip.sha256
+    Get-FileHash .\clapperboard-2.2.1-<build-id>.zip -Algorithm SHA256
+    Get-Content .\clapperboard-2.2.1-<build-id>.zip.sha256
 3. 解壓縮到任意目錄，執行 Install.cmd。預設安裝根為 %LOCALAPPDATA%\Clapperboard；可傳入其他路徑。
 4. 從安裝根執行 Start.cmd，瀏覽器會開啟 loopback 位址；關閉該次後端即可停止。
 5. 移除程式使用 Uninstall.cmd；資料預設保留，--purge 才刪除資料。
@@ -51,6 +51,7 @@
 
 ## 驗證狀態（截至 2026-11-30，誠實列出）
 
+- **2.2.1 model-selection release**（來源 commit 860cb21；binary 2.2.1-release-20261201r，ZIP SHA-256 ddd0587248a3df6b05b392ffd4c69a21833c2b10ae7210f4a8ba2a4de7f39f81、114,448,223 bytes）：正式 local provider 調整為 Bonsai 2.5 27B PTQ1_0 MTP 主用、Qwen3.5-4B 備援；本輪因 GPU 可用餘量不足 Bonsai（free < 8500 MiB），由 host admission 自動回退 Qwen，正式排程作業 nw-20261130-083613-f0989e 完成，master f097bfec...（11.25s/270f/1080x1920，verdict 9/9 PASS、voice pass）。時間軸依語音由 39/43/39 擴至 90/90/90 frames，未加速、未截斷。Build gates 全 PASS、privacy 0。
 - **2.2.0 local creation & voice timeline release**（來源 commit 860cb21；binary 2.2.0-release-20261201q，ZIP SHA-256 4949cf52e89d2401095515ef371df59ae0aa90b399f7955971705a13d3094809、114,448,223 bytes、2111 members）：新增 local-llama-cpp provider（llama.cpp + Qwen3.5-4B / Ternary Bonsai 2.5 27B，按需載入、loopback、host admission）、voice/shot timeline 自適應（依實測對話窗口擴張鏡頭 frames；不加速、不截斷）、公開 capability catalog 恢復 llama.cpp 可選能力、voice.voxcpm2 1.1.1 source-only plugin bundled。Build gates：i18n/docs/client/extract/placeholder、runtime imports、ffmpeg/ffprobe、bundled plugin install、capability catalog、privacy marker 0 hits、ZIP integrity 全數通過。正式排程 local 母帶：nw-20261130-081123-8dd327（master 81fbdd9058d3f78841479f48c413f29b1fe1fb06284f4736217e2d9137a23d67，7.5s/180f/1080x1920，verdict 9/9 PASS、voice pass）。乾淨 Windows 另行驗收、不阻擋本版。證據見 RELEASE-NOTES-2.2.0.md 與 development/ACCEPTANCE-2.2.0.md。
 
 

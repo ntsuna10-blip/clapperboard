@@ -1,5 +1,24 @@
 # Changelog / 變更紀錄
 
+## 2.2.1 — 2026-12-01（Bonsai primary, Qwen fallback；來源 commit 860cb21）
+
+Patch release. Build 2.2.1-release-20261201r; ZIP SHA-256 ddd0587248a3df6b05b392ffd4c69a21833c2b10ae7210f4a8ba2a4de7f39f81, 114,448,223 bytes, 2111 members.
+
+### Changed
+
+- Local creative provider profile order: Ternary Bonsai 2.5 27B PTQ1_0 MTP is the primary local model; Qwen3.5-4B remains the compatible fallback. Selection still goes through host admission and on-demand load/unload.
+- Qwen fallback VRAM admission declaration calibrated to 3400 MiB (measured peak about 3.6 GiB on this host); Bonsai remains declared at 8500 MiB and is skipped when the GPU cannot satisfy it.
+
+### Verification
+
+- Formal scheduled entry: tools/scheduled_production.py --new-work-provider local-llama-cpp --shots 3.
+- Model call operation 95df62c0-1381-4c23-a50d-61ecaee99531; model qwen3.5-4b-q4-k-m (Bonsai primary attempted, fallback selected because free VRAM < Bonsai admission); usage 441/445 tokens; response chatcmpl-M17et3Y9pX77M52KhJXR8pDyeqrZaNZQ.
+- Job nw-20261130-083613-f0989e COMPLETED; master f097bfec64db0c748c8c32a929faa53679e50761e6992f779439c0503347c077; 11.25s/270f/1080x1920 h264 bt709 aac48k mono; delivery verdict 9/9 PASS; voice_sanity pass.
+- Timeline: planned 39/43/39 frames -> 90/90/90 frames (dialogue-window); no voice speed-up or truncation.
+- Build gates unchanged and PASS: i18n/docs/client/extract/placeholder, runtime imports, ffmpeg/ffprobe, bundled plugin install, capability catalog, privacy 0, MANIFEST/ZIP.
+- Preserved previously accepted 2.2.0 release and 《深夜咖啡殘音》 9/9 master 9b64841a...; no re-acceptance of proven capabilities.
+
+
 ## 2.2.0 — 2026-12-01（local creation & voice timeline；來源 commit 860cb21）
 
 Minor feature release. Build 2.2.0-release-20261201q; ZIP SHA-256 4949cf52e89d2401095515ef371df59ae0aa90b399f7955971705a13d3094809, 114,448,223 bytes, 2111 members.

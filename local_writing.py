@@ -38,7 +38,7 @@ PROFILES = (
         "binary": ROOT / ".runtime/prism-b12232/cuda-13.3/llama-server.exe",
         "binary_sha256": "98b87f2b4ff40da3087a4e942aa70ed8eae8086edad834a15941920fae3c0557",
         "dll_sha256": "ea8ab5e96d260a5a9456530ae847b152e2f73b21801575398ed66194f6c64d93",
-        "mib": 4000, "context": 8192, "extra": [],
+        "mib": 3400, "context": 8192, "extra": [],
     },
 )
 
