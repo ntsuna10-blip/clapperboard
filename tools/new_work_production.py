@@ -169,7 +169,7 @@ SERIES_CHECK_RELATIVE = "inputs/series_check.json"
 # Shot rhythm: a planning estimate for spoken Mandarin dialogue (5-6 chars/s) plus
 # one holdable moment per physical action beat. The estimate is a creative target;
 # the measured voice window is always the floor.
-SPEECH_MS_PER_CHAR = output_sanity.DEFAULT_SPEECH_MS_PER_CHAR
+SPEECH_MS_PER_CHAR = 320  # conservative director-planning estimate; voice gate keeps its own calibrated 180 ms/char
 ACTION_BEAT_MS = 350
 # Voice stage speech-extent measurement lives in production.output_sanity so the
 # dialogue window and the output-sanity gate measure the same samples identically.
@@ -1627,7 +1627,7 @@ def voice_audio_prep_executor(recorder: StageRecorder, *, device: str = "cuda",
             voice_manifest=voice_manifest,
             transcriber=asr_transcriber,
             language=output_sanity.ASR_LANGUAGE,
-            ms_per_char=SPEECH_MS_PER_CHAR,
+            ms_per_char=output_sanity.DEFAULT_SPEECH_MS_PER_CHAR,
             asr_skip_reason=asr_skip_reason,
         )
         recognized = {row["index"]: row

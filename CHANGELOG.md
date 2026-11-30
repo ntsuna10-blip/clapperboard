@@ -1,5 +1,24 @@
 # Changelog / 變更紀錄
 
+## 2.4.1 — 2026-12-01（director-locked timeline；來源 commit 860cb21）
+
+Patch release. Build 2.4.1-release-20261201v; ZIP SHA-256 f5d1b31b685c42031903d8937d1a820a43a6a240d212c7497496e0f5d054937f; 114,586,312 bytes.
+
+### Fixed
+
+- Retired the max(plan, dialogue-window) shot extension. The director plan is the hard timeline; the deterministic core fails closed with AUDIO_WINDOW_OVER_PLAN instead of extending a shot to follow the measured WAV.
+- Director planning estimate is separated from the calibrated voice gate rate so planning can reserve enough time without failing voice duration sanity.
+- Formal deepseek-flash take: director-locked 109/95/102 frames, dialogue 90/90/90 frames; no shot was extended.
+- Master 4420ed1425fe28f271c7765fc974081624c7b8ff3f4d81c1fd5d0302f108ed4c; 9/9 delivery PASS; voice pass.
+- P0 timeline test run: job nw-20261130-110324-38a421; operation bd2d6357-abfe-47a7-aa38-ab1c48e9fb50; usage 411/352.
+
+### Still open
+
+- Studio services UI does not yet expose the DeepSeek row/assist option.
+- VoxCPM2 mainline llama.cpp native TTS acceptance not yet performed.
+- Plugin migration work order has not yet been fully audited; no architecture claim is made in this patch.
+
+
 ## 2.4.0 — 2026-12-01（DeepSeek provider formal integration；來源 commit 860cb21）
 
 Minor release. Build 2.4.0-release-20261201u; ZIP SHA-256 19695045f96490101f10e4fac1213f2122f702b20437e201a5877fea8c6311e2; 114,586,092 bytes.

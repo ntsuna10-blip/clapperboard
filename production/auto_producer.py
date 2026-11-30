@@ -77,6 +77,8 @@ Completed artifacts, receipts and adopted files are never deleted by control.
 
 from __future__ import annotations
 
+import math
+
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -2410,8 +2412,16 @@ def _default_audio_prep(job: dict[str, Any], data_dir: Path) -> dict[str, Any]:
     # still a hard floor, so a longer plan never truncates a WAV and a longer
     # performance never gets cut by a shorter plan.
     planned_frames = _planned_shot_frames(ws, num_shots, fps)
-    shot_frames = compute_retimed_shot_frames(wav_ms_by_shot, num_shots=num_shots,
-                                              base_frames_by_shot=planned_frames, pad_ms=0)
+    # Director-locked timeline: the plan is authoritative.  Voice must fit the
+    # planned window; never extend the shot to follow the measured WAV.
+    shot_frames: dict[str, int] = {}
+    for _n in range(1, num_shots + 1):
+        _planned = int(planned_frames.get(_n, 0) or 0) or 90
+        _voice_needed = math.ceil(((int(wav_ms_by_shot.get(_n, 0) or 0)) / 1000.0) * fps) if wav_ms_by_shot.get(_n) else 0
+        if _voice_needed > _planned:
+            raise AutoStageError("AUDIO_WINDOW_OVER_PLAN",
+                                 f"shot {_n} voice needs {_voice_needed} frames but director locked {_planned}")
+        shot_frames[str(_n)] = _planned
     shot_starts_ms: dict[int, int] = {}
     shot_ends_ms: dict[int, int] = {}
     cur = 0
@@ -2453,7 +2463,7 @@ def _default_audio_prep(job: dict[str, Any], data_dir: Path) -> dict[str, Any]:
             "planned_frames": planned or None,
             "dialogue_frames": voice,
             "frames": int(shot_frames[str(n)]),
-            "basis": "planned" if planned and planned >= voice else "dialogue-window",
+            "basis": "director-locked",
         }
     tl = {
         "shot_frames": shot_frames,

@@ -2,7 +2,7 @@
 
 拍板（Clapperboard）是 Windows 上的本機短劇製作工作室，以 SQLite 保存製作任務、原操作 ID 與交付收據，讓同一項製作可由工作室介面、CLI 或 MCP 接續查詢。後端只綁定 loopback，預設不連外。
 
-本 repository 是 **Clapperboard 2.4.0 的公開原始碼**（公開原始碼 commit 860cb21；目前發行二進位為 2.4.0-release-20261201u，建置來源 860cb21），採 GNU GPL-3.0-only，著作權人為林宏達。可直接安裝的自含可攜發行包（內附 CPython、固定版本 wheels、FFmpeg 子集，以及 npr.illustration 1.2.0、blender.npr-scene 0.4.0、voice.voxcpm2 1.1.1（source-only，外部模型/runtime）能力插件）在 GitHub Releases 提供，不包含在此 git tree 中。
+本 repository 是 **Clapperboard 2.4.1 的公開原始碼**（公開原始碼 commit 860cb21；目前發行二進位為 2.4.1-release-20261201v，建置來源 860cb21），採 GNU GPL-3.0-only，著作權人為林宏達。可直接安裝的自含可攜發行包（內附 CPython、固定版本 wheels、FFmpeg 子集，以及 npr.illustration 1.2.0、blender.npr-scene 0.4.0、voice.voxcpm2 1.1.1（source-only，外部模型/runtime）能力插件）在 GitHub Releases 提供，不包含在此 git tree 中。
 
 ## 這是什麼
 
@@ -24,10 +24,10 @@
 
 需求：Windows 10/11 x64、本機瀏覽器。安裝不需要系統管理員權限、不需要預先安裝 Python，安裝時也不需要網路。
 
-1. 從 [GitHub Releases](https://github.com/ntsuna10-blip/clapperboard/releases) 下載對應版本的 clapperboard-2.4.0-<build-id>.zip 與 .sha256。
+1. 從 [GitHub Releases](https://github.com/ntsuna10-blip/clapperboard/releases) 下載對應版本的 clapperboard-2.4.1-<build-id>.zip 與 .sha256。
 2. 在同一個 PowerShell 視窗核對 SHA-256（Windows 內建）：
-    Get-FileHash .\clapperboard-2.4.0-<build-id>.zip -Algorithm SHA256
-    Get-Content .\clapperboard-2.4.0-<build-id>.zip.sha256
+    Get-FileHash .\clapperboard-2.4.1-<build-id>.zip -Algorithm SHA256
+    Get-Content .\clapperboard-2.4.1-<build-id>.zip.sha256
 3. 解壓縮到任意目錄，執行 Install.cmd。預設安裝根為 %LOCALAPPDATA%\Clapperboard；可傳入其他路徑。
 4. 從安裝根執行 Start.cmd，瀏覽器會開啟 loopback 位址；關閉該次後端即可停止。
 5. 移除程式使用 Uninstall.cmd；資料預設保留，--purge 才刪除資料。
@@ -51,6 +51,7 @@
 
 ## 驗證狀態（截至 2026-11-30，誠實列出）
 
+- **2.4.1 director-locked timeline release**（binary 2.4.1-release-20261201v，ZIP SHA-256 f5d1b31b685c42031903d8937d1a820a43a6a240d212c7497496e0f5d054937f、114,586,312 bytes）：退役 max(plan, dialogue-window)；導演計畫為硬時間軸，語音超窗即 fail closed，不再延長鏡頭。正式排程作業 nw-20261130-110324-38a421 以 deepseek-flash 完成，operation bd2d6357-abfe-47a7-aa38-ab1c48e9fb50、usage 411/352、master 4420ed14...；導演鎖定 109/95/102 frames，dialogue 90/90/90 frames，verdict 9/9 PASS、voice pass。
 - **2.4.0 DeepSeek formal-provider release**（來源 commit 860cb21；binary 2.4.0-release-20261201u，ZIP SHA-256 19695045f96490101f10e4fac1213f2122f702b20437e201a5877fea8c6311e2、114,586,092 bytes）：Windows Credential Manager 保存 DeepSeek API Key，shot_assist／new_work／Windows 正式排程共用 deepseek provider；正式排程作業 nw-20261130-104752-425e4b 以 deepseek-flash 完成，operation c4705232-e56d-4fb4-a7cf-6165174b5ba9、usage 411/392、master a397b20b...（11.25s/270f/1080x1920，verdict 9/9 PASS、voice pass）。Bonsai 27B 本地能力保留；已知時間軸限制：本輪仍為 planned 56/69→90 frames，導演鎖定語音適配待下一 P0。
 - **2.3.0 packaged formal-entry release**（來源 commit 860cb21；binary 2.3.0-release-20261201t，ZIP SHA-256 3bf68e2831233e7e1bc8ed85f0e485e6af38357ba45a70ac7c49b67e24952f25、114,584,481 bytes）：正式打包入口 tools/Scheduled-Production.cmd 改用內附 runtime 與 install-root data，scheduled_production 的 local-llama-cpp 路由會正確解析 data/plugins；並補齊 daily/new_work/series_state、director 模組與 local_writing。正式排程作業 nw-20261130-090228-7274c6 以 Bonsai 27B CPU profile 完成，model operation 3d324080-fe17-41b6-9aec-adec24c3a993，master 9c899ebe...（11.25s/270f/1080x1920，verdict 9/9 PASS、voice pass）；時間軸 56/56/56→90/90/90 frames。Build gates 全 PASS、privacy 0。
 - **2.2.2 Bonsai CPU fallback release**（來源 commit 860cb21；binary 2.2.2-release-20261201s，ZIP SHA-256 111635fdc84837b6911a7ecc004a36c2fbf8ecedcd39174431bc7c600a209fcd、114,452,681 bytes）：Bonsai 2.5 27B PTQ1_0 MTP 成為正式主用模型；GPU admission 不足時新增同模型 CPU inference profile，Qwen3.5-4B 仍為備援。正式排程作業 nw-20261130-084439-6b02b3 以 Bonsai CPU 完成，model operation 6fe62f85-8273-46ff-9eed-2a05b1dac1f3，master b59c65cd...（11.25s/270f/1080x1920，verdict 9/9 PASS、voice pass）；時間軸 69/56/39→90/90/90 frames。Build gates 全 PASS、privacy 0。
