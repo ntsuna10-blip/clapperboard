@@ -1,42 +1,24 @@
-# Clapperboard 拍板 2.2.2 — Bonsai 27B Formal Local Production
+# 拍板 2.2.2：同模型 CPU 路徑
 
-Release date: 2026-12-01（Asia/Taipei）
+歷史發行記錄日期：2026-12-01。以下為當時記錄的版本差異；不是本次重新安裝、製片或藝術驗收。
 
-## Download
+## 歷史包識別
 
 - clapperboard-2.2.2-release-20261201s.zip（114,452,681 bytes）
 - SHA-256: 111635fdc84837b6911a7ecc004a36c2fbf8ecedcd39174431bc7c600a209fcd
 
-## What changed
+上述數字沿用原發行記錄，本次未重新下載此舊版包。完整原文可查 [固定版本來源](https://github.com/ntsuna10-blip/clapperboard/blob/8ebd732b128f07b3b804e2ef8eb66c73199ebc8d/RELEASE-NOTES-2.2.2.md)；目前包與實際查核見 [發行證據](RELEASE-EVIDENCE.md)。
 
-- Bonsai 2.5 27B PTQ1_0 MTP is now the formal primary local model.
-- When GPU admission cannot satisfy Bonsai's 8500 MiB requirement, the provider runs the same verified Bonsai GGUF on CPU instead of switching models silently; Qwen3.5-4B remains the fallback if Bonsai cannot run at all.
-- CPU profile uses the same model hash, runtime hash, security scan, loopback transport and on-demand unload. No weights or llama.cpp runtime are bundled.
-- Voice-aware shot timing remains active.
+## 變更
 
-## Formal scheduled receipt
+- Bonsai 的 GPU 准入不足時可改走同模型 CPU 設定，模型不可執行時仍有回退。
+- 沿用本地傳輸、按需載入與外部模型／runtime；當時聲音驅動鏡長策略仍有效。
 
-- Entry: tools/scheduled_production.py --new-work-provider local-llama-cpp --shots 3.
-- Operation: 6fe62f85-8273-46ff-9eed-2a05b1dac1f3.
-- Model: bonsai-2.5-27b-ptq1_0-mtp-cpu (Bonsai 27B same weights; GPU admission skipped, CPU profile used).
-- Usage: 441 input / 441 output tokens; response chatcmpl-8GPmL8MnpK4VmnzXzpGyQB7w44FhOSHq.
-- Job nw-20261130-084439-6b02b3 COMPLETED; master b59c65cd6ce6d0c6c26d6cacc58340f5c5f33b0330eefba38c04f1c66723110f.
-- 11.25s / 270 frames / 1080x1920 h264 bt709 / aac 48kHz mono; delivery verdict 9/9 PASS; voice_sanity pass.
-- Timeline: planned 69/56/39 frames -> 90/90/90 frames (dialogue-window); no speed-up or truncation.
+## 限制與後續決策
 
-## Verification
+- CPU 路徑存在不表示目前機器速度或記憶體足夠。
+- 延長鏡長策略已在 2.4.1 被取代；歷史技術驗收不等於現版本藝術驗收。
 
-- Build gates: extract/check/client/docs, placeholder parity, runtime imports, ffmpeg/ffprobe, bundled plugin install, capability catalog, privacy scan 0, MANIFEST/ZIP integrity — PASS.
-- Bundled plugins: npr.illustration 1.2.0, blender.npr-scene 0.4.0, voice.voxcpm2 1.1.1 (source-only, external runtime/model).
+## 相關
 
-## Preserved
-
-- 2.2.0 and 2.2.1 releases remain published.
-- 《深夜咖啡殘音》 master 9b64841a012fa821b9ec2b381adbc2b6447ac5551492e691d4da8e90e20a4d91 and 9/9 receipt remain valid; no re-acceptance.
-
-## Known limitations
-
-- Bonsai ran on CPU in this take because GPU free VRAM was below its 8500 MiB admission; this is recorded in the model alias and receipt.
-- Voice TTS used the verified VoxCPM2 1.1.1 CPU path because GPU headroom was insufficient.
-- Clean Windows install remains a non-blocking acceptance item.
-- ComfyUI optional deployment is not bundled; Blender stays optional and user-supplied.
+[變更紀錄](CHANGELOG.md) · [目前安裝指引](README.md) · [研究與工程決策](docs/development-archive/README.md)

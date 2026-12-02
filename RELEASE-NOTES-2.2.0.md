@@ -1,36 +1,25 @@
-# Clapperboard 拍板 2.2.0 — Local Creation & Voice Timeline
+# 拍板 2.2.0：本機創作與聲音時間窗
 
-Release date: 2026-12-01（Asia/Taipei）
+歷史發行記錄日期：2026-12-01。以下為當時記錄的版本差異；不是本次重新安裝、製片或藝術驗收。
 
-## Download
+## 歷史包識別
 
 - clapperboard-2.2.0-release-20261201q.zip（114,448,223 bytes）
 - SHA-256: 4949cf52e89d2401095515ef371df59ae0aa90b399f7955971705a13d3094809
 
-## What is new
+上述數字沿用原發行記錄，本次未重新下載此舊版包。完整原文可查 [固定版本來源](https://github.com/ntsuna10-blip/clapperboard/blob/8ebd732b128f07b3b804e2ef8eb66c73199ebc8d/RELEASE-NOTES-2.2.0.md)；目前包與實際查核見 [發行證據](RELEASE-EVIDENCE.md)。
 
-- Optional local creation engine: llama.cpp local inference for Studio writing assistance and scheduled new-work.
-- Model profiles for Qwen3.5-4B-Q4_K_M and Ternary Bonsai 2.5 27B PTQ1_0 MTP; weights/runtime are separate downloads and never bundled.
-- Voice-aware shot timing: shot length follows the measured dialogue window; voice is not sped up or truncated.
-- Optional voice.voxcpm2 1.1.1 source-only plugin bundled; VoxCPM2 model/runtime remain external.
-- Capability catalog restored for optional llama.cpp local models/assistant; ComfyUI/voai remain retired.
-- Ten-language catalog fixes for the new assist-provider UI.
+## 變更
 
-## Requirements / model setup
+- 加入選配的 `local-llama-cpp` 創作路徑與本機模型設定檔，使用資源准入及按需載入／卸載。
+- 加入聲音長度影響鏡長的歷史策略；此策略後來由 2.4.1 的導演鎖定時間軸取代。
+- 包含 `voice.voxcpm2` 1.1.1 插件來源及相關語系調整，模型與引擎仍需另備。
 
-- The app itself is self-contained; local creation needs a compatible llama.cpp runtime and GGUF model supplied by the user.
-- VoxCPM2 TTS needs the VoxCPM2 model and a Python environment with the voxcpm package; set LS5_VOX_PYTHON and LS5_VOX_MODEL.
-- Blender remains optional; the bundled blender.npr-scene adapter fails closed without Blender.
+## 限制與後續決策
 
-## Verification
+- 本機模型順序及容量只代表當時設定，不能作為目前選型保證。
+- 原記錄的整類引擎退役說明不是現行通用政策；目前依使用者選配與實際路由核對。
 
-- Build gates passed: extract/check/client/docs, placeholder parity, runtime imports, ffmpeg/ffprobe, bundled plugin install, capability catalog, privacy scan 0 hits, ZIP integrity.
-- Formal scheduled local master: job nw-20261130-081123-8dd327, master 81fbdd9058d3f78841479f48c413f29b1fe1fb06284f4736217e2d9137a23d67, 7.5s / 180 frames / 1080x1920, delivery verdict 9/9 PASS, voice sanity pass.
-- Shot plan was extended from 48/43 to 90/90 frames from the measured dialogue window.
-- Clean Windows install remains a separate non-blocking acceptance item for this release.
+## 相關
 
-## Known limitations
-
-- No model weights, LoRA, voice assets, private characters, channel data or API keys are included.
-- ComfyUI optional deployment is not bundled in this release; Blender is optional and user-supplied.
-- The installed package does not include the development-only new_work CLI; Studio writing assistance and scheduled production are the shipped entry points.
+[變更紀錄](CHANGELOG.md) · [目前安裝指引](README.md) · [研究與工程決策](docs/development-archive/README.md)

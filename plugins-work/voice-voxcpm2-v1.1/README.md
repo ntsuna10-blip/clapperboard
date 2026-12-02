@@ -1,9 +1,12 @@
 # voice.voxcpm2 1.1.0 (staging)
 
-Deterministic-seed upgrade of the installed 1.0.0 plugin. The installed registry
-(`<data-dir>/plugins`) is not modified by this directory; 1.0.0 stays available for
-rollback as `<internal-docs>\plugins\voice-voxcpm2` and as the committed
-copy in `plugins-work/voice-voxcpm2-v1.0`.
+Historical deterministic-seed upgrade of the 1.0.0 plugin. Keeping this source
+directory does not modify an installed registry. The earlier source remains in
+[voice-voxcpm2-v1.0](../voice-voxcpm2-v1.0/).
+
+The later [1.1.1 adapter](../voice-voxcpm2-v1.1.1/README.md) fixes the sample-rate
+labeling error in this version. Retaining the old source is not a recommendation
+to generate or accept new audio with the old rate behavior.
 
 ## What changed
 
@@ -27,21 +30,15 @@ The pinned runtime runs the model through `torch.compile(mode="reduce-overhead")
 (CUDA graphs + Triton kernels); `torch.use_deterministic_algorithms(True)` has no
 deterministic implementation for every op used there and would abort generation. Seeding
 removes the dominant stochastic term; residual kernel-level variance is measured with
-`tools/voice_determinism_probe.py` and reported in `RESULT-voice-determinism.md`, not
-claimed away.
+[tools/voice_determinism_probe.py](../../tools/voice_determinism_probe.py).
+Repeatability depends on the recorded model, backend and environment; this
+documentation change did not rerun the probe.
 
 ## Probe
 
-```
-python tools/voice_determinism_probe.py run --spec <staged story_spec.json> --label pass1 ^
-    --out <evidence>/pass1.json --source <internal-docs>\plugins\voice-voxcpm2-v1.1
-python tools/voice_determinism_probe.py run --spec <staged story_spec.json> --label pass2 ^
-    --out <evidence>/pass2.json --source <internal-docs>\plugins\voice-voxcpm2-v1.1
-python tools/voice_determinism_probe.py compare --first <evidence>/pass1.json ^
-    --second <evidence>/pass2.json --out <evidence>/comparison.json
-```
-
-The probe installs this staging plugin into a throwaway registry under the evidence
-directory and dispatches every line through `production.plugin_dispatch` -> isolated
-plugin host -> adapter -> worker; it never calls voxcpm directly and never writes
-`<data-dir>`.
+For controlled historical comparison, the existing probe accepts an explicit
+`--source plugins-work/voice-voxcpm2-v1.1`, a valid `--spec`, and an isolated
+`--out` directory. It installs the selected staging source into a registry under
+that output directory and invokes the plugin host. It requires a compatible
+model and runtime and produces real files; this is not a dependency-free test.
+Use the current sample-rate contract when assessing any output.

@@ -1,27 +1,17 @@
-# LS4 分鏡編輯器
+# 分鏡編輯器整合
 
-這是 `joshua1688/ComfyUI-StoryboardEditor` 的 LS4 修正版，以上游 `fbec86406b56eb88f1db47648927bd452fc951c3` 為基底，採 MIT 授權。節點類型沿用 `StoryboardEditor`。專用審片環境只載入這份修正版。
+這是以 [joshua1688/ComfyUI-StoryboardEditor](https://github.com/joshua1688/ComfyUI-StoryboardEditor) 的 `fbec86406b56eb88f1db47648927bd452fc951c3` 為基底的整合版本，採 [MIT 授權](LICENSE)，節點型別保留 `StoryboardEditor`。本頁不代表 ComfyUI 已安裝或整合已在目前環境驗收。
 
-## 使用
+## 已有介面
 
-1. 在 LS4 的「首集分鏡」展開「匯入首集素材」與「查詢並採用 Comfy 候選圖」。進入「本機圖片驗收與分鏡審片」，勾選逐鏡首圖，每鏡一張，再下載 ComfyUI 分鏡審片包。較早的首圖可填原操作 ID。
-2. 在本機 ComfyUI 新增「分鏡編輯器」節點，使用「匯入 LS4 審片包」。匯入後即可換圖、插圖、刪除單格或下載分鏡 PNG。使用「開啟本機審片」可複製或輸入審片 ID。
-3. ComfyUI 工作流也可將 `IMAGE` 或影像清單直接接到 `StoryboardEditor`。節點每次執行各自建立一份審片。
+節點可接收 ComfyUI 的 `IMAGE` 或影像清單，建立審片副本；前端提供匯入分鏡包、換圖、插圖、刪格及下載分鏡圖片。分鏡包沿用 `ls4-storyboard-v1` 格式，包含原圖、鏡號、來源修訂與摘要。使用副本進行審閱不等於已採納回正式作品。
 
-ZIP 保留 LS4 核對過的原 PNG、鏡號、版本雜湊與原操作 ID。ComfyUI 匯入後使用審片副本，預覽長邊上限為 2048 像素。修正版的「下載分鏡圖」會將 PNG 交給瀏覽器的下載功能。
+主要實作為 [節點](storyboard_editor.py)、[資料包解析](review_bundle.py)與[審片儲存](review_store.py)。影像與來源資訊需通過實際匯入路徑檢查；本次文件整理沒有執行這些路徑。
 
-## 本機執行
+## 公開來源的限制
 
-從 `repository root` 使用已安裝的 ComfyUI 0.45.0 執行環境啟動獨立審片服務。
+舊文件的專用本機啟動 wrapper 不在目前公開樹，不能當成可直接執行的公開命令。[storyboard_handoff.py](../../storyboard_handoff.py) 保留資料包函式，但其命令列入口依賴未公開的專案輸入；不應以該歷史入口宣稱任意新安裝都能直接匯出。
 
-```powershell
-.\.venv\Scripts\python.exe -X utf8 -B -m development.storyboard_editor_local
-```
+目前環境需要相容的 ComfyUI、此節點及有效且有使用權的圖像。私人故事、角色圖片、鎖定鏡頭與審片資料庫不隨本整合提供。由使用者決定是否安裝第三方引擎，不能為了讀取這份文件而自動部署。
 
-在 ComfyUI 完成啟動後開啟 `http://127.0.0.1:18717`。審片資料庫位於 `data/comfy-storyboard-review-18717/user/__ls4_storyboard/reviews.sqlite3`。在節點選「清空這份分鏡」可移除該審片的副本。流程僅使用本機 CPU，載入的工作流若含生成節點，審片包可直接匯入而不必排程執行整張圖。
-
-此範例專案使用原本鎖定的 18 鏡 MOSS 首圖收據。可由下列指令另存一份審片包。
-
-```powershell
-.\.venv\Scripts\python.exe -X utf8 -B -m storyboard_handoff --output .\data\this-time-my-turn-storyboard.zip
-```
+另見[素材保存與再利用](../../docs/development-archive/entries/05-generative-assets.md)及[導演採納](../../docs/development-archive/entries/04-director-intelligence.md)。

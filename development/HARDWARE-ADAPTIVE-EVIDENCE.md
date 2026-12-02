@@ -1,80 +1,63 @@
-# 硬體自適應證據（工作單 07／13：本機引擎負載、失敗與回收）
+# 硬體資源契約與歷史量測
 
-日期：2026-11-30（Asia/Taipei）
-基準：worktree <integrated-worktree>、HEAD 7ba9bef（工作時另有他人未提交變更，本輪未觸碰）。
-範圍：既有已安裝引擎的實測；無雲端、無 ComfyUI／llama.cpp／voai 呼叫、無安裝、無下載。
-本機 fact（adaptive_deploy.probe_hardware，results/install.json 內同值）：Ryzen 7 7700（16 邏輯核）、RAM 63.2 GiB、RTX 5070 11.9 GiB（driver 621.40，閒置整卡 556 MiB）、D: 剩 999.83 GiB、Windows 11。
-證據根：<local-workspace>\probes\hw-adaptive-20261130\results\。
+本文件保留 `production/plugin_resources.py` 的 `EVIDENCE` 來源路徑與 section 1 量測對應。公開原始碼基準：`8ebd732b128f07b3b804e2ef8eb66c73199ebc8d`（2026-11-30）；文件整理：2026-12-02。
 
-## 結論（P0 硬體自適應）
+**證據層級：2026-11-30 的歷史量測＋目前公開碼的靜態核對。** 本次沒有重跑引擎、量測 GPU、注入 OOM 或完成新的成片驗收。完整原始紀錄已另行保存；本頁省略私人工作路徑、工作識別碼與私人產物位置。
 
-已具備：五個本機引擎都能在 12 GiB VRAM／63.2 GiB RAM 內完成現行工作負載；插件逾時會砍整棵子程序樹；結束後 GPU 回到閒置基線（≤ +5 MiB）；未見殘留 adapter／worker／Blender／vox 程序。
-需校正（非完成）：voice 宣告 vram_gib=4 與實測增量 5.88 GiB 有落差；npr／blender／asr 無資源宣告；冷啟成本高（voice 每行重載約 27–28 s）；量測口徑與 OOM 注入仍有缺口。判定 **P0 硬體自適應＝部分通過（可運作、需校正宣告與冷啟策略）**。
+## 1. 歷史量測：資源契約的來源
 
-## 1. 本輪實測（contained probe，命令見第 6 節）
+原量測環境為 Windows 11、Ryzen 7 7700、63.2 GiB RAM、RTX 5070 約 12 GiB VRAM，閒置整卡使用量為 556 MiB。以下保留原紀錄數字，不推定其他機器或其他工作負載會有相同結果。
 
-| 引擎／版本 | 動作 | 載入時間 | 推論／渲染 | 總時間 | 峰值 VRAM（整卡／增量） | 峰值程序工作集 | 結束後 VRAM | 證據 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| voice.voxcpm2 1.1.1 | 1 句 TTS、cuda、timesteps=10 | load_s 28.296 | generate_s 2.016（48 kHz、84,480 samples） | 34.432 s | 6,439 MiB／+5,883 MiB | 10,643 MiB | 556 MiB | results/voice.json |
-| npr.illustration 1.2.0 | 1 鏡 48 幀、無 creative | 含於總時間 | 0.312 s | 0.326 s | 556 MiB／±0（CPU-only） | 50 MiB | 556 MiB | results/npr.json |
-| blender.npr-scene 0.4.0 | 96 幀單鏡（0.3.0 相容快路徑） | 含於總時間 | render_s 5.43 | 5.958 s | 794 MiB／+238 MiB | 590 MiB（單體 Blender 529） | 558 MiB | results/blender.json |
-| asr.faster-whisper 1.0.0 | 1.76 s 語音、CPU int8 small | 含於總時間 | 2.287 s | 2.294 s | 556 MiB／±0（CPU-only） | 529 MiB | 556 MiB | results/asr-take2.json |
-| ACE-Step 1.5 | 8 步、2×10 s、48 kHz 立體聲 | 冷啟含於 wall 37.073 s | 7.45 s（DiT 1.699、VAE 0.696） | 37.073 s | 8,288 MiB／+7,732 MiB | 4,897 MiB | 558 MiB | results/acestep.json、acestep-run.log |
+| 引擎／版本 | 歷史工作負載 | 整卡峰值 VRAM | 峰值增量 VRAM | 峰值程序工作集 | 歷史總時間 |
+|---|---|---:|---:|---:|---:|
+| voice.voxcpm2 1.1.1 | 單句 TTS、CUDA、timesteps=10；48 kHz、84,480 samples | 6,439 MiB | 5,883 MiB | 10,643 MiB | 34.432 s |
+| npr.illustration 1.2.0 | 48 幀單鏡，未附 creative | 556 MiB | 0 MiB，CPU-only | 50 MiB | 0.326 s |
+| blender.npr-scene 0.4.0 | 96 幀單鏡，相容快路徑 | 794 MiB | 238 MiB | 590 MiB | 5.958 s |
+| asr.faster-whisper 1.0.0 | 1.76 s 語音、CPU int8 small | 556 MiB | 0 MiB，CPU-only | 529 MiB | 2.294 s |
+| ACE-Step 1.5 | 8 步、兩段 10 s、48 kHz 立體聲 | 8,288 MiB | 7,732 MiB | 4,897 MiB | 37.073 s |
 
-註：VRAM 為 nvidia-smi 整卡 used（含桌面基線 556 MiB），取樣 0.3–0.4 s；RAM 為 tasklist 工作集總和（含權重 mmap 頁與 torch.compile 快取），非 private commit。
+前四列由 [production/plugin_resources.py](../production/plugin_resources.py) 的 `MEASURED` 引用。ACE-Step 列是歷史對照，不在這份公開基準的 `MEASURED` 預設表內，不能把它當作已有相同準入接線的證明。
 
-## 2. 既有正式收據（未重跑，僅引用）
+原量測以整卡 used VRAM 取樣，間隔約 0.3–0.4 秒；工作集包含映射頁與快取，不等於程序的 private commit。短暫峰值可能漏取，沒有量測功耗、溫度、PCIe 或 swap。
 
-| 收據／run | 內容 | 實測 |
-| --- | --- | --- |
-| <voice-workdir>-music-final\take2（job nw-20261130-022520-2104b3） | 4 句、2 鏡、music bed；delivery verdict PASS | job 150.055 s；AUDIO_PREP 134.218 s（v1.1.1）；KEYFRAMES 1.218 s（npr 1.2.0、254 幀）；CLIPS 12.105 s（blender 0.4.0、254 幀）；ASSEMBLE 1.906 s |
-| 同上 per-line | VoxCPM2 每次呼叫 | load_s 27.234–27.562、generate_s 1.657–3.594、每行 32.514–34.300 s |
-| <acceptance-workdir>\quality-freeze-20261130-0424（job nw-20261129-202402-5bf5f7） | 4 句、2 鏡、41.5 s 母帶；verdict PASS 9/9 | job 209.46 s；AUDIO_PREP 158.02 s（v1.0.0）；KEYFRAMES 4.305 s（996 幀）；CLIPS 40.724 s（672 幀） |
-| RESULT-blender-freeze.md（A/B） | 0.4.0 全長渲染 | 672 幀 render_s 26.22、96 幀路徑 render_s 8.91；兩次重跑 byte-identical；cloned_frames=0；freeze_ratio 0.7916→0.0357 |
-| <local-workspace>\series-assets\shop-theme（ACE-Step 1.5） | 44 s 長度請求實驗（DiT-only）；正式素材為 5Hz LM warm 版本 | 生成 elapsed_s 19.77（DiT 2.786、VAE 1.806）；5Hz LM 規劃批次 33.2–42.0 s；LM tokenizer 載入 14.17 s、LLM→cuda 0.79 s、model→cuda 2.01 s、offload LLM 1.21 s |
-| development/LOCAL_LLM_ENGINES_20261119.md（已退役 runtime） | llama.cpp b12532＋Gemma-4-E4B Q4_K_M（sha 0ffb122c…） | CUDA 12 題批次 2.850 s、整卡峰值增量 3,342 MiB；該 runtime 現已禁用，僅作歷史對照 |
+## 2. 目前公開碼如何消費這些數字
 
-## 3. 失敗、逾時與回收
+[production/plugin_resources.py](../production/plugin_resources.py) 的 `requirement()` 對宣告值與已知量測下限取較大者，並保留 `declared`、`measured`、`under_declared` 與來源說明。含餘裕的目前程式下限為：
 
-| 情境 | 實測 | 證據 |
-| --- | --- | --- |
-| 插件逾時（3 s，VoxCPM2 adapter 啟動期） | failure=timeout、總 3.043 s；無殘留子程序；GPU 556 MiB | results/timeout-cleanup.json |
-| 插件逾時（20 s，VoxCPM2 模型載入中） | failure=timeout、總 20.059 s；1／3／6／10 s 快照皆無 adapter／worker cmdline；GPU 556–561 MiB（基線 556） | results/timeout-midload.json |
-| 失敗分類 | test_plugin_host 8 passed、test_gpu_guard 4 passed（timeout、nonzero_exit、protocol_error、oversized_response、env 隔離、VRAM_LIMIT／GPU_BUSY／QUIET_HOURS admission） | results/pytest-reliability.log（12 passed in 2.76 s） |
-| 取消／控制 | test_auto_producer_safe_control＋test_plugin_control_modes 19 passed | results/pytest-cancel-control.log（19 passed in 2.10 s） |
-| 全程結束後掃描 | nvidia-smi compute apps 只有桌面程序；無 adapter.py／worker.py／blender／voxcpm cmdline；無 llama／comfy／voai 程序 | 第 6 節命令 |
-| OOM | 本輪未注入 OOM；ACE-Step 自身在 offload_to_cpu=True 時跳過 VRAM pre-flight（日誌實證：「VRAM pre-flight: skipping check (offload_to_cpu=True, models loaded one-at-a-time)」） | acestep-run.log／既有 experiment3.log |
+| 插件 ID | `vram_gib` | `max_mem_mb` |
+|---|---:|---:|
+| voice.voxcpm2 | 8.0 | 12,288 |
+| npr.illustration | 0.0 | 512 |
+| blender.npr-scene | 1.0 | 1,024 |
+| asr.faster-whisper | 0.0 | 1,024 |
 
-## 4. 缺口（明確阻擋）
+這些是程式採用的保守下限，與 section 1 的原始峰值不同。舊 voice manifest 曾宣告 4 GiB；目前 `requirement()` 會把這種低報宣告提高到已知下限，因此不能繼續把舊紀錄的「完全沒有防護」當成目前碼的結論。這是原始碼可見的機制，不代表本次已重新跑過引擎驗收。
 
-1. voice.voxcpm2 manifest 宣告 requires.vram_gib=4，但實測增量 5,883 MiB（+47%）；以 4 GiB 做 admission 會低估。需改宣告或加實測 headroom。
-2. npr.illustration／blender.npr-scene／asr.faster-whisper 無 requires 資源宣告；插件層無 VRAM 前置檢查（npr／asr 為 CPU-only、blender 只用約 0.24 GiB，尚無事故，但無防護）。
-3. 冷啟成本：voice 每次呼叫重載模型 27–28 s（take2 四行 134.2 s，佔 job 150.1 s 的 89%）；ACE-Step 冷啟約 30 s（wall 37.1 s 減生成 7.45 s）。排程與軟體租約需計入。
-4. 量測口徑：VRAM 為整卡 used 且 0.3–0.4 s 取樣；RAM 為工作集非 commit；未量功耗、溫度、PCIe、swap。峰值可能低估。
-5. 無 OOM 注入與 27B／61.8 GiB 大模型卸載實測；B 案候選的 VRAM 可行性只有檔案大小與舊證推算，非本輪量測。
+`preflight()` 依可用 VRAM／RAM 決定是否允許執行，預留 `RESERVE_MIB=1024`。需要 GPU 而讀不到 VRAM 時預設拒絕；CPU 或 offload 路徑需要的 RAM 讀值也不能自行假設。開啟 `offload_to_cpu` 不會免除核心準入檢查。
 
-## 5. 判定
+[production/plugin_registry.py](../production/plugin_registry.py) 使用資源契約作為執行前檢查與 deploy／update 容量判定；[tools/new_work_production.py](../tools/new_work_production.py) 的必要插件檢查對沒有宣告、也沒有已知量測預設的插件拒絕執行。部分舊相容路徑可把缺少宣告記為 advisory，因此不能說所有入口一律採相同嚴格策略。
 
-- 既有製片路徑（voice／npr／blender／asr／music）在 RTX 5070 12 GiB＋64 GiB RAM 上可運作，失敗可分類、逾時可回收、GPU 可回基線 → P0 硬體自適應「可運作」。
-- 宣告與實測落差、冷啟成本、量測口徑未收斂 → 不得宣稱「已完成硬體自適應」；需先修 4 GiB→實測值落差與 cold-start 策略，再談自適應調度閉環。
+## 3. 歷史失敗、回收與仍未驗證的範圍
 
-## 6. 重現命令
+原紀錄報告過兩個 VoxCPM2 逾時情境：3 秒啟動逾時的總耗時為 3.043 秒；20 秒載入中逾時的總耗時為 20.059 秒。原收據記錄程序回收與 VRAM 回到接近基線。這些都是 **2026-11-30 的歷史結果**，本次未重做，也不能保證所有引擎與平台都有相同回收結果。
 
-    python <local-workspace>\probes\hw-adaptive-20261130\probe_engines.py
-    python <local-workspace>\probes\hw-adaptive-20261130\probe_asr_take2.py
-    python <local-workspace>\probes\hw-adaptive-20261130\probe_timeout_midload.py
-    python <local-workspace>\probes\hw-adaptive-20261130\run_acestep_probe.py
-    python -m pytest tests/test_plugin_host.py tests/test_gpu_guard.py -q
-    python -m pytest tests/test_auto_producer_safe_control.py tests/test_plugin_control_modes.py -q
-    nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv,noheader
+仍需依目標環境補充的證據：
 
-## 7. 證據
+- 冷啟成本：歷史 voice 每次載入約 27–28 秒；ACE-Step 的冷啟明顯高於純生成時間。是否已改善需新的相同口徑量測。
+- OOM 注入、大型模型卸載、多引擎競爭與長時間運行，沒有由本頁證據證明。
+- 資源 gate 能證明當下準入條件，不等於整體排程效率、成片品質或硬體自適應閉環已完成。
+- 過去某次沒有呼叫某引擎，只描述當次範圍；本頁不新增任何 ComfyUI／llama.cpp 全域禁令。
 
-- results/summary.json、voice.json、npr.json、blender.json、asr.json、asr-take2.json、acestep.json、acestep-run.log
-- results/timeout-cleanup.json、timeout-midload.json
-- results/pytest-reliability.log、pytest-cancel-control.log
-- results/install.json（本機 fact、plugin 檔案 sha256）
-- <voice-workdir>-music-final\take2\receipt.json
-- <acceptance-workdir>\quality-freeze-20261130-0424\evidence\stages.json
-- <local-workspace>\series-assets\shop-theme\manifest.json、work\generation-result.json、work\experiment3.log
-- development/RESULT-blender-freeze.md（repo 內既有 A/B 收據）
+## 4. 可用的程式契約檢查
+
+現有測試涵蓋宣告驗證、量測下限、缺少讀值、CPU／offload、容量判定與啟動前拒絕：
+
+```powershell
+python -m pytest tests/test_plugin_resources.py tests/test_plugin_host.py tests/test_gpu_guard.py -q
+```
+
+執行需要 pytest 與相符的平台相依。此處列的是可執行的既有測試入口，沒有附上本次未取得的通過數；測試結果與真實引擎量測要分別記錄。
+
+- [插件契約與執行環境](../docs/development-archive/entries/03-plugin-and-runtime.md)
+- [品質、局部修復與可靠性證據](../docs/development-archive/entries/07-quality-and-reliability.md)
+- [已取代決策與歷史證據](../docs/development-archive/entries/09-superseded-decisions.md)

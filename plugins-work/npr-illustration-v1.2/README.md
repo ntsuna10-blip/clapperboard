@@ -1,6 +1,6 @@
 # npr.illustration 1.2.0 (staged, creative binding)
 
-Staging copy of the formal `<data-dir>/plugins\npr.illustration` 1.1.0 renderer.
+Staging source derived from the 1.1.0 renderer.
 Version 1.2.0 only adds an optional consumer for `params.creative`
 (schema `ls5-creative-binding/1`, produced by `production/creative_binding.py`).
 
@@ -20,9 +20,11 @@ add the `creative` reply key, so clips are byte-identical to 1.1.0. Malformed
 creative rows are skipped (never fatal) and the reply's
 `creative.applied_shots` records what was actually applied.
 
-Rollback: keep `<data-dir>/plugins\npr.illustration\versions\1.1.0` as the
-installed current version (or clear `state.json` current to 1.1.0) and stop
-sending `params.creative`; the adapter ignores keys it does not know.
+Use the existing registry rollback operation for an installed plugin; do not
+edit registry state by hand. See the [plugin SDK](../../development/PLUGIN_SDK.md).
 
-Evidence: `<local-workspace>\creative-ab\ab-report.json` and
-`<local-workspace>\creative-ab\CREATIVE-AB-EVIDENCE.md`.
+Historical A/B evidence is scoped to its source version and host. Request
+mapping or changed output bytes does not establish artistic improvement.
+See [director intent and acceptance](../../docs/development-archive/entries/04-director-intelligence.md)
+for the retained findings and limits. This directory is source, not evidence of
+installation or a new production acceptance run.

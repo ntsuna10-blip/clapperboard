@@ -1,29 +1,49 @@
-# 執行政策（發行版）/ Execution policy (release build)
+# 製作與發布執行政策
 
-公開發行版不含維護者本機的內部工作單登錄與退役作登錄。為了不讓「沒有政策」被誤解成「允許」，production/execution_phase.py 在發行版採預設阻擋：
+公開版由 [production/execution_phase.py](../production/execution_phase.py) 讀取資料目錄的 `execution-policy.json`。私人工作單不隨公開版分發；缺少政策時正式製作與發布維持阻擋。這是准入契約，不是完成驗收的替代品。
 
-- 沒有資料目錄下的 execution-policy.json → 正式製作與發布一律 BLOCKED（EXECUTION_POLICY_UNAVAILABLE）。
-- 依賴 receipts.sqlite3 的 durable pause 仍會生效（MANUALLY_PAUSED）。
-- 要放行，操作者必須自備政策檔並明示 allow_production=true。
+## 實際判斷順序
 
-政策檔位置：安裝後的資料目錄，例如 C:\Clapperboard\data\execution-policy.json。最小可用範例：
+| 條件 | 結果 |
+| --- | --- |
+| 政策不存在、不可解析或不是物件 | `EXECUTION_POLICY_UNAVAILABLE` |
+| 作品或批次命中退役清單 | `WORK_PERMANENTLY_RETIRED` |
+| 既有資料庫保存人工暫停 | `MANUALLY_PAUSED` |
+| 暫停狀態無法可靠讀取 | `EXECUTION_POLICY_UNAVAILABLE` |
+| 工作優先權或對應 scope 設為開發暫停 | `PAUSED_DURING_DEVELOPMENT` |
+| 必要驗收門檻缺少有效格式的紀錄 | `FORMAL_ACCEPTANCE_UNVERIFIED`，並列缺項 |
+| 缺少明確 `allow_production=true` | `FORMAL_ACCEPTANCE_UNVERIFIED` |
+| publishing scope 缺少 `allow_publishing=true` | `FORMAL_ACCEPTANCE_UNVERIFIED` |
+| 以上條件皆滿足 | 函式回傳 `None`；命令列顯示 `ALLOWED` |
 
-    {
-      "schema": "clapperboard-execution-policy/1",
-      "retired": {"batch_id": null, "work_ids": []},
-      "priority": "LOCAL_OPERATOR",
-      "production": "ENABLED",
-      "publishing": "DISABLED",
-      "allow_production": true
-    }
+製作需要 `integration`、`defects`、`technical`；發布另外需要 `publishing`。每筆 gate 必須是物件，具有 `status: "PASSED"` 與非空 `evidence` 字串。單純 `"integration": "PASSED"` 不符合現役解析方式。
 
-| 政策內容 | 結果 |
-|---|---|
-| 檔案不存在／不是物件 | BLOCKED / EXECUTION_POLICY_UNAVAILABLE |
-| work_id 命中 retired.work_ids，或 batch_id 等於 retired.batch_id | BLOCKED / WORK_PERMANENTLY_RETIRED |
-| 資料庫有 durable pause | BLOCKED / MANUALLY_PAUSED |
-| priority=SOFTWARE_DEVELOPMENT_ONLY 或 production／publishing 為 PAUSED_DURING_DEVELOPMENT | BLOCKED / PAUSED_DURING_DEVELOPMENT |
-| 沒有 allow_production=true | BLOCKED / FORMAL_ACCEPTANCE_UNVERIFIED |
-| 以上皆非且已明示放行 | ALLOWED / POLICY_ALLOWED |
+## 未驗收時的範例
 
-這是發行版專用的替代實作；未包含內部工作單登錄。是否把「本機政策檔」正式採入產品由維護者裁決。
+下列只示範結構，保持未授權、未通過，不可直接作為放行證據：
+
+```json
+{
+  "schema": "clapperboard-execution-policy/1",
+  "retired": {"batch_id": null, "work_ids": []},
+  "allow_production": false,
+  "allow_publishing": false,
+  "gates": {
+    "integration": {"status": "UNKNOWN", "evidence": ""},
+    "defects": {"status": "UNKNOWN", "evidence": ""},
+    "technical": {"status": "UNKNOWN", "evidence": ""},
+    "publishing": {"status": "UNKNOWN", "evidence": ""}
+  }
+}
+```
+
+實際驗收完成後，依操作者授權更新對應紀錄。不能填入範例 PASS、刪除暫停或退役紀錄來繞過缺少的證據。現行 parser 檢查 gate 格式及非空證據字串，沒有獨立驗證該證據內容；藝術品質、產物身分及發布授權仍由相關正式流程核對。
+
+## 唯讀查詢
+
+```text
+python -m production.execution_phase --data-dir <DATA_DIR> --scope production
+python -m production.execution_phase --data-dir <DATA_DIR> --scope publishing
+```
+
+`DATA_DIR` 應為目前安裝實際使用的資料目錄。查詢結果只對指定 scope 與當時狀態有效，不會啟動工作或取得新的授權。

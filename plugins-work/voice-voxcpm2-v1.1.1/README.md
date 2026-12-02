@@ -1,9 +1,9 @@
 # voice.voxcpm2 1.1.1 (staging)
 
-Sample-rate fix on top of 1.1.0. The installed registry is not modified by this
-directory; 1.0.0 and 1.1.0 stay available for rollback as
-`<internal-root>\\<internal-tools>\\plugins\\voice-voxcpm2-{v1.0,v1.1}` and as the committed
-copies in `plugins-work/voice-voxcpm2-v1.0` / `voice-voxcpm2-v1.1`.
+Sample-rate fix on top of 1.1.0. This source directory does not modify an installed
+registry. Earlier versions remain in [v1.0](../voice-voxcpm2-v1.0/) and
+[v1.1](../voice-voxcpm2-v1.1/) for historical comparison; their old rate behavior
+is not valid evidence for newly accepted output.
 
 ## What changed
 
@@ -25,8 +25,8 @@ copies in `plugins-work/voice-voxcpm2-v1.0` / `voice-voxcpm2-v1.1`.
 - **Manifest.** 1.1.1, adds the optional integer `sample_rate` setting (no default, so a
   1.0.0/1.1.0 request gets exactly the previous effective settings) and documents the
   48 kHz output in `i18n.purpose`.
-- Seeding is unchanged from 1.1.0 (stable per-line seed; deterministic algorithms still not
-  forced — see `RESULT-voice-determinism.md`).
+- Seeding is unchanged from 1.1.0 (stable per-line seed; deterministic algorithms are
+  still not forced). See the [probe](../../tools/voice_determinism_probe.py).
 
 ## Wire compatibility
 
@@ -36,18 +36,15 @@ optional `sample_rate` override.
 
 ## Probe
 
-```
-python tools/voice_determinism_probe.py run --spec <staged story_spec.json> --lines 0,1,2,3 \\
-    --label pass1 --out <evidence>/pass1.json \\
-    --source <internal-root>\\<internal-tools>\\plugins\\voice-voxcpm2-v1.1.1
-python tools/voice_determinism_probe.py run --spec <staged story_spec.json> --lines 0,1,2,3 \\
-    --label pass2 --out <evidence>/pass2.json \\
-    --source <internal-root>\\<internal-tools>\\plugins\\voice-voxcpm2-v1.1.1
-python tools/voice_determinism_probe.py compare --first <evidence>/pass1.json \\
-    --second <evidence>/pass2.json --out <evidence>/comparison.json
+```text
+python tools/voice_determinism_probe.py run --spec ./story-spec.json --label pass1 --out ./probe-output/pass1.json --source plugins-work/voice-voxcpm2-v1.1.1
+python tools/voice_determinism_probe.py run --spec ./story-spec.json --label pass2 --out ./probe-output/pass2.json --source plugins-work/voice-voxcpm2-v1.1.1
+python tools/voice_determinism_probe.py compare --first ./probe-output/pass1.json --second ./probe-output/pass2.json --out ./probe-output/comparison.json
 ```
 
 The probe installs this staging plugin into a throwaway registry under the evidence
-directory and dispatches every line through `production.plugin_dispatch` -> isolated
-plugin host -> adapter -> worker; it never calls voxcpm directly and never writes
-`<internal-root>\\data`.
+directory and dispatches selected lines through `production.plugin_dispatch`,
+the plugin host, adapter and worker. Supply a valid story spec, compatible model
+and runtime; use a disposable output directory. This documentation change did
+not execute these commands. Rate correctness, repeatability and accepted vocal
+performance require separate evidence.

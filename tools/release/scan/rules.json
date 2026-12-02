@@ -1,5 +1,5 @@
 {
-  "schema": "clapperboard-release-scan/1",
+  "schema": "ls5-release-scan/1",
   "generated_for": "Clapperboard 2.1.0 public source repository",
   "note": "Public subset of the release exclusion rules. Build-specific identifier lists are withheld; this file documents the shape-based rules and the package membership contract.",
   "policy": {

@@ -1,6 +1,10 @@
-﻿# Studio frontend–API contract (base b29cd27)
+# Studio 前端與 API 契約對照
 
-Scope: `web/*.js` callers, Studio HTTP dispatch and local static assets. Line numbers refer to the base commit. `OK` means the inspected path/method is present, not that every runtime integration was exercised. `UNUSED UI` means a backend route has no matching caller in this inventory; `DEAD UI` means no handler. No dead literal `fetch('/api/...')` was found. Dynamic `request`/`fetch` helpers were also inventoried; a table row may cover related paths.
+原對照基準為 `b29cd27`，本次在公開 `8ebd732` 整理保留。表內行號與 `OK`／`DRIFT`／`UNUSED UI` 是原檢查時的接線判讀，不代表目前所有畫面已實際驗收；核心沒有因本次文件工作改動。更新時應以現役 `studio.py`、呼叫端與對應測試重新核對。
+
+重要限制：HTTP 202 只代表操作受理，不能顯示為已停止；已保存、已執行與已採納是不同狀態。根據本次可定位程式，正式變更仍需沿用同一操作與目前修訂，無法確認的路徑不得由文件補成成功。
+
+以下保留完整 endpoint／回應欄位對照，作為相容性維護參考。
 
 | Endpoint | UI caller file:line | Backend handler file:line | Method / status / shape | Status | Minimal fix |
 |---|---|---|---|---|---|
@@ -44,3 +48,5 @@ Scope: `web/*.js` callers, Studio HTTP dispatch and local static assets. Line nu
 | `/tutorial/tutorials.{locale}.json`, `/tutorial/strings.{locale}.json`, `/tutorial/tutorials.json` | `web/onboarding.js:5,410,644` | `studio.py:847`; `onboarding.py:40` | GET static JSON; UI has fallback | OK | Keep localized files and fallback path aligned. |
 
 Error bodies are not globally uniform: many handlers use `{message}`, some add `status` and `code`; media/static routes can return non-JSON. Route checks are static and selected handlers are exercised with stubs; they do not verify production data or external providers. Auto-production action tests cover all six backend verbs and all five artifact actions without starting a runner.
+
+另見 [產品工程](development-archive/entries/08-product-engineering.md)與[公開測試範圍](../tests/README.md)。

@@ -1,30 +1,24 @@
-# Clapperboard 拍板 2.4.0 — DeepSeek Formal Provider
+# 拍板 2.4.0：DeepSeek 供應商路由
 
-Release date: 2026-12-01（Asia/Taipei）
+歷史發行記錄日期：2026-12-01。以下為當時記錄的版本差異；不是本次重新安裝、製片或藝術驗收。
 
-## Download
+## 歷史包識別
 
 - clapperboard-2.4.0-release-20261201u.zip（114,586,092 bytes）
 - SHA-256: 19695045f96490101f10e4fac1213f2122f702b20437e201a5877fea8c6311e2
 
-## Added
+上述數字沿用原發行記錄，本次未重新下載此舊版包。完整原文可查 [固定版本來源](https://github.com/ntsuna10-blip/clapperboard/blob/8ebd732b128f07b3b804e2ef8eb66c73199ebc8d/RELEASE-NOTES-2.4.0.md)；目前包與實際查核見 [發行證據](RELEASE-EVIDENCE.md)。
 
-- DeepSeek OpenAI-compatible provider: shot_assist, new-work production and Windows scheduled entry share the same provider route.
-- API key is stored only in Windows Credential Manager target Clapperboard/DeepSeek/APIKey; it never enters source, prompts, logs or GitHub.
-- AI-director provider routing can use deepseek-flash; Bonsai 2.5 27B PTQ1_0 MTP and Qwen3.5-4B remain available.
+## 變更
 
-## Verified formal call
+- 寫作協助、新作及 Windows 排程入口加入 DeepSeek 相容介面。
+- 使用 Windows Credential Manager 讀取 API key，既有本機模型路徑保留。
 
-- Minimal non-thinking call: model deepseek-flash, reasoning_effort none, usage 9 input / 1 output, response 43b92286-be35-4326-9a70-2be80968efb6.
-- Formal packaged schedule: tools/Scheduled-Production.cmd --new-work-provider deepseek --shots 3.
-- Job nw-20261130-104752-425e4b; operation c4705232-e56d-4fb4-a7cf-6165174b5ba9; usage 411/392; response 57f416b3-4a76-411e-a51c-144ec39a930a.
-- Master a397b20b6fc38d551017de9e20e4fcd0dcbaccde6dff424516b47181baa53074; 11.25s / 270 frames / 1080x1920 / AAC 48kHz mono; delivery verdict 9/9 PASS; voice pass.
+## 限制與後續決策
 
-## Known limitation
+- 服務憑證、授權、費用上限與實際模型支援須在現役環境核對。
+- 歷史成功呼叫只支持原版本與請求，不保證後續服務或正式成片品質。
 
-- The formal sample still used the previous max(plan, dialogue-window) timeline: planned 56/69/69 frames, delivered 90/90/90. The new director-locked, voice-adapts-to-picture rule is not yet enforced; this remains a P0 defect.
-- Studio services dialog does not yet expose a DeepSeek row; the secure credential window plus provider/CLI/scheduled route are operational.
+## 相關
 
-## Preserved
-
-- Historical releases/tags 2.2.0–2.3.0 and prior masters remain; no private assets, weights, keys or channel data are published.
+[變更紀錄](CHANGELOG.md) · [目前安裝指引](README.md) · [研究與工程決策](docs/development-archive/README.md)
