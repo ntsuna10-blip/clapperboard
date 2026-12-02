@@ -1,40 +1,24 @@
-# Clapperboard 拍板 2.3.0 — Packaged Formal Local Entry
+# 拍板 2.3.0：安裝後的本機排程入口
 
-Release date: 2026-12-01（Asia/Taipei）
+歷史發行記錄日期：2026-12-01。以下為當時記錄的版本差異；不是本次重新安裝、製片或藝術驗收。
 
-## Download
+## 歷史包識別
 
 - clapperboard-2.3.0-release-20261201t.zip（114,584,481 bytes）
 - SHA-256: 3bf68e2831233e7e1bc8ed85f0e485e6af38357ba45a70ac7c49b67e24952f25
 
-## What changed
+上述數字沿用原發行記錄，本次未重新下載此舊版包。完整原文可查 [固定版本來源](https://github.com/ntsuna10-blip/clapperboard/blob/8ebd732b128f07b3b804e2ef8eb66c73199ebc8d/RELEASE-NOTES-2.3.0.md)；目前包與實際查核見 [發行證據](RELEASE-EVIDENCE.md)。
 
-- The packaged formal scheduled entry now works from the installed tree: tools/Scheduled-Production.cmd resolves the bundled runtime and install-root data.
-- scheduled_production resolves data/plugins for local-llama-cpp, and the package now includes scheduled/daily/new-work/series_state plus the director-bridge dependencies.
-- The local provider chain is: formal scheduled cmd -> scheduled_production -> daily/new-work -> shot_assist local provider -> local_writing -> llama.cpp.
-- Bonsai 2.5 27B PTQ1_0 MTP is the primary local model; same-model CPU inference is used when GPU admission cannot satisfy its 8500 MiB requirement. Qwen3.5-4B remains fallback.
+## 變更
 
-## Formal scheduled receipt
+- 修正當時可攜包 `tools/Scheduled-Production.cmd` 尋找 runtime、資料與插件的方式。
+- 納入 scheduled、daily、new-work、series state 及導演橋接所需來源。
 
-- Entry: packaged tools/Scheduled-Production.cmd --new-work-provider local-llama-cpp --shots 3.
-- Operation: 3d324080-fe17-41b6-9aec-adec24c3a993.
-- Model: bonsai-2.5-27b-ptq1_0-mtp-cpu; usage 438 input / 499 output; response chatcmpl-Iy5hW6ZIem3u4GdBrjazhD8inybjVXNM.
-- Job nw-20261130-090228-7274c6 COMPLETED; master 9c899ebe7e8dd3ef05b630a107074263af9ae562c4478e2d0f589d4ad930a256.
-- 11.25s / 270 frames / 1080x1920 h264 bt709 / aac 48kHz mono; delivery verdict 9/9 PASS; voice_sanity pass.
-- Timeline: planned 56/56/56 frames -> 90/90/90 frames (dialogue-window); no speed-up or truncation.
+## 限制與後續決策
 
-## Verification
+- 此說明適用當時內附 runtime 的包型，不直接適用 2.4.4 核心包。
+- 排程入口存在不表示已建立、啟用排程或取得自主製作授權。
 
-- Build gates passed: extract/check/client/docs, placeholder parity, runtime imports, ffmpeg/ffprobe, bundled plugin install, capability catalog, privacy scan 0, MANIFEST/ZIP integrity.
-- Bundled plugins: npr.illustration 1.2.0, blender.npr-scene 0.4.0, voice.voxcpm2 1.1.1 (source-only, external runtime/model).
+## 相關
 
-## Preserved
-
-- 2.2.0, 2.2.1 and 2.2.2 releases remain published; tags/packages are not overwritten.
-- 《深夜咖啡殘音》 master 9b64841a012fa821b9ec2b381adbc2b6447ac5551492e691d4da8e90e20a4d91 and its 9/9 receipt remain valid; no re-acceptance.
-
-## Known limitations
-
-- Bonsai ran on CPU in this verification because free GPU VRAM was below its 8500 MiB admission; the model alias and receipt record this. Qwen fallback remains available.
-- Clean Windows install remains a non-blocking acceptance item.
-- ComfyUI optional deployment is not bundled; Blender remains optional and user-supplied.
+[變更紀錄](CHANGELOG.md) · [目前安裝指引](README.md) · [研究與工程決策](docs/development-archive/README.md)
