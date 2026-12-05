@@ -12,6 +12,11 @@ Studio 支援逐鏡審閱、採納、組接、音軌與字幕。導演與執行�
 
 正式版 `3.0.1`。已在 Windows 11、RTX 5070、Blender 5.3 實測乾淨安裝、試拍、渲染、組片與交付。使用者已驗收《最後一台販賣機》與《紅燈籠》v2。變更、已知限制與舊版接收者聲明見 [CHANGELOG](CHANGELOG.md)。
 
+## 下載
+
+- Windows x64 安裝包：[Clapperboard-3.0.1-Setup.exe](https://github.com/ntsuna10-blip/clapperboard/releases/download/v3.0.1/Clapperboard-3.0.1-Setup.exe)（含 Python 執行環境；安裝時可選擇下載 FFmpeg；另需 Blender 5.3 與 Git）
+- Python 套件與原始碼：[v3.0.1 Release](https://github.com/ntsuna10-blip/clapperboard/releases/tag/v3.0.1)・[SHA256SUMS.txt](https://github.com/ntsuna10-blip/clapperboard/releases/download/v3.0.1/SHA256SUMS.txt)
+
 ## 在 Windows 安裝
 
 準備 Git、Python 3.11 以上、Blender（建議 5.3）與一套含 `ffmpeg.exe`、`ffprobe.exe` 的 FFmpeg。在 Git 取得的專案根目錄開啟 PowerShell，執行下列指令。範例使用 Python 3.14，請依已安裝版本調整。拍板基本套件無額外 Python 執行期依賴。
