@@ -1,0 +1,13 @@
+include CHANGELOG.md
+include docs/PHILOSOPHY.md
+prune clapperboard/studio_art
+prune runtime
+prune models
+prune runs
+prune works
+prune .refs
+exclude config/tools.local.json
+exclude CLAPPERBOARD_AUDIENCE_RESEARCH_60_ROUNDS.md
+exclude CLAPPERBOARD_QUALITY_STYLE_DELTA_2026-12-05.json
+exclude CLAPPERBOARD_QUALITY_STYLE_DISTILLATION_2026-12-05.md
+prune knowledge

@@ -1,0 +1,8 @@
+cff-version: "1.2.0"
+message: "如需引用拍板軟體，請使用此檔案的中繼資料。"
+type: software
+title: "拍板"
+abstract: "Windows 本機短劇製作工作室，保存製作任務、原操作 ID 與交付收據。"
+authors:
+  - family-names: "林"
+    given-names: "宏達"

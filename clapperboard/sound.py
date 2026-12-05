@@ -1,0 +1,216 @@
+"""Generate a local instrumental score from the work's frame-aligned audio cues."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+from clapperboard import audio_check, gpu_process, headless, plugins, scene_plan, work
+from clapperboard.gpu import GPUQueueTimeout
+from clapperboard.produce import FFMPEG, FFPROBE, ProduceError, _lock_guard, sha256, write_json
+
+SCHEMA = "clapperboard-sound/1"
+PROVIDER = "ace-step"
+RATE = 48000
+# Keep this under the verified 12 GB, no-LM profile. A longer film can use authored shorter cues
+# or a pre-existing WAV in assemble.
+MAX_SECONDS = 120
+CUE_KINDS = {"music", "music_hit", "ambience", "soundscape"}
+RUN_ID = re.compile(r"[a-zA-Z0-9_-]{1,64}")
+
+
+def score_prompt(cues, frames, fps):
+    scene_plan.audio_intent(cues, frames)
+    if not any(cue["kind"] in CUE_KINDS for cue in cues):
+        raise ValueError("The scene plan has no music or ambience cues")
+    notes = "\n".join(f'{cue["frame"] / fps:.3f}s ({cue["kind"]}): {cue["note"]}'
+                      for cue in cues if cue["kind"] != "dialogue")
+    return ("Instrumental film score and ambience, without speech or singing. "
+            "Respect the following sonic progression and rests. Times are cue targets.\n" + notes)
+
+
+def directory(work_id, run_id=None):
+    work.manifest_path(work_id)
+    if run_id is not None and not RUN_ID.fullmatch(run_id):
+        raise ValueError("Invalid sound run ID")
+    root = work.ROOT.resolve()
+    return work.external_path(root, f"runs/works/{work_id}/sound" + (f"/{run_id}" if run_id else ""))
+
+
+def read_receipt(work_id, run_id):
+    run = directory(work_id, run_id)
+    source = work.external_path(run, "receipt.json")
+    raw = source.read_bytes()
+    record = json.loads(raw)
+    if (record["schema"], record["work"], record["run"]) != (SCHEMA, work_id, run_id):
+        raise ValueError("Sound receipt belongs to a different work or run")
+    return source, hashlib.sha256(raw).hexdigest(), record
+
+
+def receipt(work_id, run_id):
+    return read_receipt(work_id, run_id)[2]
+
+
+def pinned_track(work_id, run_id, frames, fps, expected_cues=None):
+    source, checksum, record = read_receipt(work_id, run_id)
+    if record["status"] != "OUTPUT_PRODUCED" or (record["frames"], record["fps"]) != (frames, fps):
+        raise ValueError("Sound run is incomplete or has a different frame lock")
+    if expected_cues is not None and record["cues"] != expected_cues:
+        raise ValueError("Sound cues do not match the take's recorded audio intent")
+    run = directory(work_id, run_id)
+    path = work.external_path(run, "score.wav")
+    from clapperboard.integrity import verify_file
+    check = verify_file(path, record["output"]["sha256"])
+    if check["reason"]:
+        raise ValueError(f"Generated score changed after generation: {check['reason']}")
+    return path, source, checksum, record
+
+
+def list_runs(work_id):
+    root = directory(work_id)
+    if not root.is_dir():
+        return []
+    rows = []
+    for item in sorted(root.iterdir(), reverse=True):
+        if item.is_dir() and not item.is_symlink() and RUN_ID.fullmatch(item.name):
+            try:
+                record = receipt(work_id, item.name)
+                if record["status"] in {"QUEUED", "RUNNING", "FAILED", "OUTPUT_PRODUCED"}:
+                    rows.append(record)
+            except (OSError, ValueError, TypeError, KeyError, ProduceError):
+                continue
+    return rows
+
+
+def queued_gpu(seconds, **options):
+    from clapperboard.visual import RUNTIME
+
+    if not RUNTIME.is_dir():
+        raise FileNotFoundError(f"Missing GPU runtime directory: {RUNTIME}")
+    return gpu_process.guarded_process(engine="ace-step", timeout=seconds, **options)
+
+
+def format_score(run, raw, frames, fps):
+    samples, remainder = divmod(frames * RATE, fps)
+    if remainder:
+        raise ValueError("The timeline does not fall on a 48 kHz audio sample")
+    probe = audio_check.tools([FFPROBE, "-v", "error", "-select_streams", "a:0",
+                               "-show_entries", "stream=duration", "-of", "csv=p=0", raw])
+    if float(probe.stdout.strip()) + 0.1 < samples / RATE:
+        raise ValueError("Generated audio is shorter than the requested duration")
+    path = run / "score.wav"
+    produce_cmd = [FFMPEG, "-v", "error", "-nostdin", "-xerror", "-n", "-i", raw,
+                   "-map", "0:a:0", "-ac", "2", "-ar", str(RATE),
+                   "-af", f"aresample={RATE},apad,atrim=end_sample={samples}", "-c:a", "pcm_s24le", path]
+    audio_check.tools(produce_cmd)
+    return {"path": path.name, "sha256": sha256(path), "samples": samples, "sample_rate": RATE,
+            "channels": 2, "duration_seconds": frames / fps, "loudness": audio_check.measure(path)}
+
+
+def run_score(work_id, run_id, seed, wait_seconds):
+    spec = work.manifest(work_id)
+    frames, fps = (spec["locked"][key] for key in ("frames", "fps"))
+    if not 0 < frames / fps <= MAX_SECONDS or frames * RATE % fps:
+        raise ValueError(f"Sound generation requires sample-aligned timing of up to {MAX_SECONDS} seconds")
+    if not 0 <= seed < 2**31 or not 0 <= wait_seconds <= 86400:
+        raise ValueError("Invalid seed or GPU queue timeout")
+    source = work.external_path(work.manifest_path(work_id).parent, spec["production"]["scene_plan"])
+    data = source.read_bytes()
+    document = json.loads(data)
+    if document["total_frames"] != frames or document["fps"] != fps:
+        raise ValueError("Scene plan timing differs from the locked work")
+    cues = document.get("audio_cues", [])
+    prompt = score_prompt(cues, frames, fps)
+
+    from clapperboard import ace_step
+
+    version = plugins.builtin_identity(Path(ace_step.__file__), PROVIDER, "clapperboard.ace_step:plan")
+    version["group"] = plugins.AUDIO_GROUP
+    run = directory(work_id, run_id)
+    run.mkdir(parents=True, exist_ok=True)
+    record_path = work.external_path(run, "receipt.json")
+    with work.external_path(run, ".guard").open("a+b") as guard:
+        _lock_guard(guard)
+        request = {"schema": SCHEMA, "work": work_id, "run": run_id, "frames": frames, "fps": fps,
+                   "source": {"path": str(source), "sha256": hashlib.sha256(data).hexdigest()}, "cues": cues,
+                   "prompt": prompt, "seed": seed, "plugin": version}
+        if record_path.exists():
+            previous = receipt(work_id, run_id)
+            if previous["status"] != "QUEUED" or any(previous[key] != val for key, val in request.items()):
+                raise ValueError("Sound run already exists; use status or choose a fresh run ID")
+        record = request | {"status": "QUEUED", "director_review": "PENDING", "user_acceptance": "PENDING"}
+        write_json(record_path, record)
+        resources = record["resources"] = {}
+        def queued(reason):
+            record.update(reason=reason["detail"], resources=resources | reason)
+            write_json(record_path, record)
+
+        lease = None
+        try:
+            with queued_gpu(wait_seconds, metrics=resources, on_wait=queued) as lease:
+                record.pop("reason", None)
+                record["resources"] = lease.metrics
+                render_score(run, spec, record, record_path, ace_step, lease=lease)
+        except (OSError, ValueError, ProduceError, subprocess.SubprocessError, KeyboardInterrupt) as exc:
+            if not isinstance(exc, GPUQueueTimeout) or exc.reason == "probe":
+                record["status"] = "FAILED"
+            record["reason"] = str(exc) or type(exc).__name__
+            raise
+        finally:
+            record["resources"] = resources
+            if lease is not None and "metrics" in record:
+                record["metrics"]["peak_gpu_used_mib"] = lease.metrics.get("peak_vram_mib")
+            write_json(record_path, record)
+    return record
+
+
+def render_score(run, spec, record, record_path, backend, *, lease):
+    record["status"] = "RUNNING"
+    write_json(record_path, record)
+    record["models"] = backend.verify()
+    plan = plugins.plan(backend.plan, spec, run, "generate",
+                        {"prompt": record["prompt"], "seed": record["seed"],
+                         "duration": max(10, math.ceil(record["frames"] / record["fps"]))})
+    start = time.monotonic()
+    try:
+        with (run / "generate.log").open("wb") as log:
+            command = headless.command(plan.cmd)
+            child = lease.popen(command, cwd=plan.cwd, env=plan.env, stdin=subprocess.DEVNULL,
+                                stdout=log, stderr=subprocess.STDOUT, **headless.options())
+            status = child.wait(timeout=1800)
+            if status:
+                raise subprocess.CalledProcessError(status, command)
+    finally:
+        record["metrics"] = {"elapsed_seconds": round(time.monotonic() - start, 2)}
+    wavs = list((run / "output").glob("*.wav"))
+    if len(wavs) != 1:
+        raise ValueError("ACE-Step did not produce exactly one WAV; see generate.log")
+    record["output"] = format_score(run, wavs[0], record["frames"], record["fps"])
+    record["status"] = "OUTPUT_PRODUCED"
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="clapperboard sound")
+    actions = parser.add_subparsers(dest="action", required=True)
+    for name in ("generate", "status"):
+        command = actions.add_parser(name)
+        command.add_argument("work")
+        command.add_argument("run_id")
+        if name == "generate":
+            command.add_argument("--seed", type=int, default=1701)
+            command.add_argument("--wait-gpu", type=int, default=900, metavar="SECONDS")
+    args = parser.parse_args(argv)
+    try:
+        result = (run_score(args.work, args.run_id, args.seed, args.wait_gpu) if args.action == "generate"
+                  else receipt(args.work, args.run_id))
+    except (OSError, ValueError, KeyError, ProduceError, subprocess.SubprocessError) as exc:
+        print(f"FAILED: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0

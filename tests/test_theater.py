@@ -1,0 +1,382 @@
+import copy
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from clapperboard import (context_compile, context_refs, delivery, director_providers, director_receipts,
+                         object_continuity, plugins, scene_builder, scene_plan, storyboard_renderer, story_events,
+                         theater, theater_semantics, visual, work)
+from clapperboard.produce import ProduceError, sha256, write_json
+from test_scene_plan import sample_plan
+
+
+class TheaterOperationsTests(unittest.TestCase):
+    name = "stage"
+    blender = {"path": "fixture", "version": "fixture"}
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.enterContext(patch.object(work, "ROOT", Path(directory.name)))
+        self.enterContext(patch.object(storyboard_renderer, "version", return_value=self.blender))
+        work.new(self.name, "A quiet scene", "1", "320x180", 24, local=True)
+        self.path = work.manifest_path(self.name)
+        self.plan = sample_plan()
+        self.plan["object_continuity"] = {
+            "objects": [{"id": "hero", "shots": ["shot_1", "shot_2"]}], "changes": [],
+        }
+        self.original = self.bundle("original", self.plan)
+        spec = work.manifest(self.name)
+        write_json(self.path, spec | {"production": spec["production"] | self.original})
+
+    def bundle(self, name, plan):
+        folder = self.path.parent / "scene-builds" / name
+        folder.mkdir(parents=True)
+        work_root = self.path.parent
+        write_json(folder / scene_builder.PLAN, plan)
+        write_json(folder / scene_builder.STORYBOARD, scene_plan.storyboard(plan))
+        (folder / scene_builder.SCENE).write_bytes(b"fixture blend")
+        write_json(folder / scene_builder.BUILD, {
+            "schema": "clapperboard-scene-build/1", "plan_sha256": scene_plan.checksum(plan),
+            "files": {name: sha256(folder / name)
+                      for name in (scene_builder.PLAN, scene_builder.STORYBOARD, scene_builder.SCENE)},
+            "blender": self.blender, "builder_sha256": "a" * 64,
+        })
+        write_json(folder / "work.json", work.manifest(self.name))
+        return theater._publication_path(work_root, f"scene-builds/{name}")
+
+    def take(self, take, production, plan, *, accepted=True):
+        run = work.run_dir(self.name, take)
+        run.mkdir(parents=True)
+        root = self.path.parent
+        files = {key: {"path": str(root / production[key]), "sha256": sha256(root / production[key])}
+                 for key in ("scene", "storyboard", "scene_plan")}
+        build = Path(files["scene_plan"]["path"]).with_name(scene_builder.BUILD)
+        files["scene_build"] = {"path": str(build), "sha256": sha256(build)}
+        config = {"plugins": {"renderer": {
+            "name": plugins.STORYBOARD, "plan_sha256": scene_plan.checksum(plan), "blender": self.blender, **files,
+            "shared_sha256": scene_plan.shared_checksum(plan),
+            "shots": [{"id": shot["id"], "start_frame": shot["start"], "end_frame": shot["end"] - 1,
+                       "plan_sha256": scene_plan.checksum(shot), "cache_key": shot["id"],
+                       "object_continuity": object_continuity.for_shot(plan, shot["id"]),
+                       "object_continuity_implementation_sha256": sha256(Path(object_continuity.__file__))}
+                      for shot in plan["shots"]],
+        }}}
+        write_json(run / "render_config.json", config)
+        job = run / "delivery.job.json"
+        approval = {"reviewer": "director", "status_by_level": {"film": "PASS"}}
+        write_json(job, {"approval": approval, **config})
+        folder = run.parent / "delivery"
+        folder.mkdir()
+        results = {}
+        for kind, filename in (("video", "cut.mp4"), ("cover", "cover.jpg")):
+            path = folder / filename
+            path.write_bytes(kind.encode())
+            results[kind] = {"path": str(path), "sha256": sha256(path)}
+        receipt = folder / "receipt.json"
+        write_json(receipt, {
+            "schema": "clapperboard-receipt/1", "work": self.name,
+            "operation_id": work.manifest(self.name)["operation_id"],
+            "job_id": f"{self.name}-{take}-delivery", "job_sha256": sha256(job),
+            "created_at": "2026-12-06T00:00:00Z",
+            **config, "approval": approval, "technical_qc": {"pass": True}, "outputs": results,
+            "user_acceptance": {"status": "ACCEPTED",
+                                **{f"{key}_sha256": value["sha256"] for key, value in results.items()}}
+            if accepted else "PENDING",
+        })
+        return receipt
+
+    def revised(self):
+        plan = copy.deepcopy(self.plan)
+        plan["revision"] = 2
+        plan["shots"][1]["description"] = "A modest change to the view"
+        return plan
+
+    def test_snapshot_is_stable_under_provider_selection_and_context_compilation(self):
+        first = theater.snapshot(self.name, save=True)
+        director_providers.use(self.name, "openai-compatible")
+        director_providers.use(self.name, "deepseek")
+        packet = context_compile.compile_context(self.name, "shot_2", "revise")
+        request = context_compile.director_request(packet, "revise only the selected shot", {})
+        self.assertEqual(request["context_provenance"]["theater"]["snapshot_sha256"], first["sha256"])
+        self.assertEqual(request["context_provenance"]["theater"]["diff"]["changed"], [])
+        self.assertEqual(packet["context"]["persistent_object_state"]["protected"],
+                         [{"objects": ["hero"], "shots": ["shot_2"]}])
+        self.assertEqual(context_refs.resolve("object:stage/hero")["status"], "OK")
+        self.assertEqual(theater.read("state:stage/hero", frame=14)["value"]["visible"], True)
+        self.assertEqual(theater.search(self.name, kind="object")[0]["ref"], "object:stage/hero")
+        self.assertEqual(theater.snapshot(self.name, save=True), first)
+
+    def test_locked_sale_links_story_to_edit_without_inferring_cognition(self):
+        hero = self.plan["objects"][0]
+        self.plan["objects"] += [dict(hero, id="spare", location=[2, 0, 0]),
+                                 dict(hero, id="shelf", location=[0, 2, 0])]
+        packaging = object_continuity.asset_version(hero, {"blue": self.plan["materials"][0]})
+        product = {"sku": "drink", "packaging_sha256": packaging, "stock_location": "shelf"}
+        self.plan["object_continuity"]["objects"] = [
+            {"id": "hero", "shots": ["shot_2"], "product": product},
+            {"id": "spare", "shots": ["shot_1"], "product": product},
+        ]
+        self.plan["shots"][1]["beats"] = [{"frame": 13, "note": "A drink can rolls out past the flap."}]
+        write_json(self.path.parent / self.original["scene_plan"], self.plan)
+        sale = {"id": "hero", "frame": 13, "event": {"id": "sold", "kind": "sale"}}
+        base = theater.snapshot(self.name)["sha256"]
+        action = {"object": "hero", "frame": 13, "requires": {"product": product}, "set": {"event": sale["event"]}}
+        rehearsal = theater_semantics.rehearse(self.name, {"base": base, "actions": [action]})
+        self.assertFalse(rehearsal["approved"])
+        self.assertEqual(rehearsal["transitions"][0]["inventory"]["stock_at_frame"][0]["quantity"], 1)
+        self.assertEqual(theater.snapshot(self.name)["sha256"], base)
+        approval = story_events.authorize_sale(self.name, self.plan, sale, "shot_2")
+        self.plan["object_continuity"]["changes"].append(sale | {"approval": approval})
+        publication = self.bundle("sale", self.plan)
+        spec = work.manifest(self.name)
+        write_json(self.path, spec | {"production": spec["production"] | publication})
+
+        before = theater_semantics.understand(self.name, shot="shot_2", frame=12)
+        after = theater_semantics.understand(self.name, shot="shot_2", frame=13)
+        def stock(view):
+            return view["layers"]["Expected"]["shots"]["shot_2"]["inventory"][0]
+        self.assertEqual(stock(before)["quantity"], 2)
+        self.assertEqual(stock(after)["units"], ["spare"])
+        self.assertEqual(stock(after)["packaging_sha256"], packaging)
+        self.assertEqual(after["time"]["story"]["events"][0]["id"], "sold")
+        self.assertEqual(after["time"]["story"]["clock"], {"status": "UNKNOWN"})
+        self.assertEqual(after["epistemics"]["characters"], {"status": "UNKNOWN"})
+        self.assertEqual(after["epistemics"]["audience"]["status"], "UNKNOWN")
+        self.assertIn("object:stage/spare", after["layers"]["Expected"]["facts"])
+        state = context_compile.compile_context(self.name, "shot_2", "revise")["context"]["persistent_object_state"]
+        self.assertEqual(state["inventory_events"][0]["inventory"]["stock_at_frame"][0]["quantity"], 1)
+        self.assertEqual(state["inventory_at_shot_start"]["shot_2"][0]["quantity"], 2)
+
+    def test_candidate_requires_pinned_adoption_and_acceptance_and_restore_reuses_bundle(self):
+        self.take("initial", self.original, self.plan)
+        base = theater.snapshot(self.name, save=True)
+        candidate = self.revised()
+        production = self.bundle("candidate", candidate)
+        receipt = self.take("candidate", production, candidate, accepted=False)
+        proposal = theater.propose(self.name, "scene-builds/candidate", theater.snapshot(self.name)["sha256"],
+                                   "candidate")
+        manifest = self.path.read_bytes()
+        with self.assertRaisesRegex(ProduceError, "user-accepted"):
+            theater.commit(self.name, proposal["receipt"])
+        self.assertEqual(manifest, self.path.read_bytes())
+        row = visual.load(receipt)
+        row["user_acceptance"] = {"status": "ACCEPTED", **{
+            f"{key}_sha256": value["sha256"] for key, value in row["outputs"].items()
+        }}
+        write_json(receipt, row)
+        committed = theater.commit(self.name, proposal["receipt"])
+        self.assertEqual(theater.commit(self.name, proposal["receipt"]), committed)
+        self.assertEqual(theater.diff(self.name, base["sha256"])["changed"], ["plan:stage", "shot:stage/shot_2"])
+        restored = theater.restore(self.name, base["sha256"], theater.snapshot(self.name)["sha256"], "initial")
+        self.assertEqual(restored["status"], "COMMITTED")
+        self.assertEqual(work.manifest(self.name)["production"]["scene_plan"], self.original["scene_plan"])
+
+    def test_publication_honors_the_latest_receipt_bound_user_review(self):
+        candidate = self.revised()
+        production = self.bundle("candidate", candidate)
+        receipt = self.take("candidate", production, candidate)
+        checksum = sha256(receipt)
+        proposal = theater.propose(self.name, "scene-builds/candidate", theater.snapshot(self.name)["sha256"], "candidate")
+        delivery.review(checksum, "REJECT", "Fixture user", "Requires another pass")
+        self.assertEqual(theater.read("acceptance:stage/candidate")["value"]["status"], "REJECTED")
+        with self.assertRaisesRegex(ProduceError, "user-accepted"):
+            theater.commit(self.name, proposal["receipt"])
+
+        decision = delivery.review(checksum, "ACCEPT", "Fixture user", "Ready")
+        result = theater.commit(self.name, proposal["receipt"])
+        self.assertEqual(result["status"], "COMMITTED")
+        self.assertEqual(result["proof"]["receipt_sha256"], checksum)
+        self.assertEqual(result["proof"]["user_review"],
+                         {"field": "/history/1", "sha256": scene_plan.checksum(decision)})
+        self.assertEqual(sha256(receipt), checksum)
+
+    def test_drift_and_locks_reject_candidate_without_publishing(self):
+        candidate = self.revised()
+        production = self.bundle("candidate", candidate)
+        self.take("candidate", production, candidate)
+        proposal = theater.propose(self.name, "scene-builds/candidate", theater.snapshot(self.name)["sha256"],
+                                   "candidate")
+        spec = work.manifest(self.name)
+        write_json(self.path, spec | {"premise": "A new premise"})
+        with self.assertRaisesRegex(ProduceError, "Snapshot changed"):
+            theater.commit(self.name, proposal["receipt"])
+        write_json(self.path, spec)
+        candidate = self.revised()
+        candidate["shots"][0]["description"] = "Change to a locked shot"
+        production = self.bundle("locked", candidate)
+        self.take("locked", production, candidate)
+        proposal = theater.propose(self.name, "scene-builds/locked", theater.snapshot(self.name)["sha256"], "locked")
+        with self.assertRaisesRegex(ProduceError, "Shot is locked"):
+            theater.commit(self.name, proposal["receipt"])
+
+    def test_approved_timed_event_is_read_at_exact_frame_and_cannot_be_rewritten(self):
+        event = {"id": "hero", "frame": 14, "visible": False}
+        key = director_receipts.key(self.name, "art_review", event)
+        director_receipts.save(self.name, key, "art_review", {"continuity": {"decision": "ADOPT"}},
+                               {"object_change_sha256": scene_plan.checksum(event)})
+        receipt = director_receipts.attempt_directory(self.name, key) / "receipt.json"
+        event["approval"] = {"key": key, "sha256": sha256(receipt)}
+        candidate = self.revised()
+        candidate["object_continuity"]["changes"].append(event)
+        production = self.bundle("event", candidate)
+        self.take("event", production, candidate)
+        proposal = theater.propose(self.name, "scene-builds/event", theater.snapshot(self.name)["sha256"], "event")
+        theater.commit(self.name, proposal["receipt"])
+        self.assertTrue(theater.read("state:stage/hero", frame=13)["value"]["visible"])
+        self.assertFalse(theater.read("state:stage/hero", frame=14)["value"]["visible"])
+        self.assertEqual(theater.read("event:stage/hero~14")["value"], event)
+        receipt.write_bytes(b"{}")
+        self.assertEqual(context_refs.resolve("event:stage/hero~14")["status"], "STALE")
+
+    def test_semantic_projection_deduplicates_states_and_refuses_stale_expansion(self):
+        whole = theater_semantics.understand(self.name)
+        expected = whole["layers"]["Expected"]
+        self.assertEqual(list(whole["layers"]), ["Intended", "Expected", "Observed", "Accepted"])
+        self.assertEqual(len(expected["states"]), 1)
+        self.assertEqual(expected["shots"]["shot_1"]["expected_state_sha256"],
+                         expected["shots"]["shot_2"]["expected_state_sha256"])
+        self.assertEqual(whole["time"]["story"], {"status": "UNKNOWN"})
+        target = theater_semantics.understand(self.name, "shot_2")
+        base = theater.snapshot(self.name, save=True)
+        changed = copy.deepcopy(self.plan)
+        changed["materials"][0]["metallic"] = .25
+        write_json(self.path.parent / self.original["scene_plan"], changed)
+        impact = theater_semantics.affected(self.name, base["sha256"])
+        self.assertEqual(impact["shot_working_sets"], ["shot:stage/shot_1", "shot:stage/shot_2"])
+        with self.assertRaisesRegex(ProduceError, "source, evidence or working set changed"):
+            theater_semantics.understand(self.name, "shot_2", expect=target["sha256"])
+
+    def test_unused_geometry_does_not_invalidate_shot_summaries(self):
+        baseline = theater_semantics.understand(self.name, "shot_2")
+        base = theater.snapshot(self.name, save=True)
+        changed = copy.deepcopy(self.plan)
+        changed["objects"].append(changed["objects"][0] | {"id": "unused_prop"})
+        write_json(self.path.parent / self.original["scene_plan"], changed)
+        impact = theater_semantics.affected(self.name, base["sha256"])
+        self.assertIn("object:stage/unused_prop", impact["added"])
+        self.assertEqual(impact["shot_working_sets"], [])
+        self.assertEqual(theater_semantics.understand(self.name, "shot_2", expect=baseline["sha256"]), baseline)
+
+    def test_rehearsal_evaluates_exact_preconditions_without_writing(self):
+        base = theater.snapshot(self.name)
+        hide = {"object": "hero", "frame": 14, "requires": {"visible": True}, "set": {"visible": False}}
+        restore = {"object": "hero", "frame": 16, "requires": {"visible": False}, "set": {"visible": True}}
+        valid = {"base": base["sha256"], "actions": [hide, restore]}
+        invalid = valid | {"actions": [restore]}
+        draft = theater_semantics.rehearse(self.name, valid)
+        self.assertEqual(draft["outcome"], "EXPECTED")
+        self.assertFalse(draft["approved"])
+        self.assertEqual(draft["transitions"][0]["result"], {"visible": False})
+        self.assertEqual(draft["causal_order"], [
+            {"from": "action-1", "to": "action-2", "relation": "reads_prior_state"}])
+        self.assertEqual(draft["affected"][0]["shots"], ["shot_2"])
+        results = theater_semantics.compare(self.name, [valid, invalid])
+        self.assertEqual([row["outcome"] for row in results["options"]], ["EXPECTED", "REJECTED"])
+        with self.assertRaisesRegex(ProduceError, "Shot is locked"):
+            theater_semantics.rehearse(self.name, valid | {"actions": [hide | {"frame": 5}]})
+        qty = hide | {"requires": {"quantity": 3}, "set": {"quantity": 2}}
+        with self.assertRaisesRegex(ProduceError, "supported preconditions"):
+            theater_semantics.rehearse(self.name, valid | {"actions": [qty]})
+        self.assertEqual(theater.snapshot(self.name), base)
+
+    def test_delivery_evidence_requires_matching_bytes_and_acceptance(self):
+        receipt = self.take("first", self.original, self.plan)
+        entry = visual.load(receipt)
+        audio = receipt.parent / "source.wav"
+        audio.write_bytes(b"approved audio fixture")
+        entry["inputs"] = {"audio": {"path": str(audio), "sha256": sha256(audio)}}
+        write_json(receipt, entry)
+        view = theater_semantics.understand(self.name, "shot_1", take="first")
+        evidence_snapshot = theater.snapshot(self.name, take="first", save=True)
+        observed = view["layers"]["Observed"]
+        self.assertEqual({row["modality"] for row in observed}, {"image", "video", "audio"})
+        self.assertTrue(any(row["scope"] == "delivery" for row in view["layers"]["Accepted"]))
+        Path(entry["outputs"]["video"]["path"]).write_bytes(b"modified")
+        with self.assertRaisesRegex(ProduceError, "source, evidence or working set changed"):
+            theater_semantics.understand(self.name, "shot_1", take="first", expect=view["sha256"])
+        self.assertEqual(theater_semantics.understand(self.name, "shot_1", take="first")["layers"]["Accepted"], [])
+        affected = theater_semantics.affected(self.name, evidence_snapshot["sha256"])
+        self.assertEqual(affected["shot_working_sets"], [])
+        self.assertIn("evidence:stage/first/whole/video", affected["removed"])
+
+    def test_unexpected_asset_bytes_invalidate_dependent_working_sets(self):
+        plan = copy.deepcopy(self.plan)
+        hero = plan["objects"][0]
+        hero.pop("material_id")
+        hero.pop("primitive")
+        hero.pop("ground_snap")
+        directory = self.path.parent / "scene-builds" / "asset-version"
+        directory.mkdir(parents=True)
+        asset_path = directory / "assets" / "hero.blend"
+        asset_path.parent.mkdir()
+        asset_path.write_bytes(b"locked costume")
+        hero["asset"] = {"path": "artist/hero.blend", "collection": "Hero", "source": "artist",
+                         "license": "CC0-1.0", "sha256": sha256(asset_path)}
+        write_json(directory / scene_builder.PLAN, plan)
+        write_json(directory / scene_builder.BUILD, {"assets": {"hero": hero["asset"]}})
+        spec = work.manifest(self.name)
+        write_json(self.path, spec | {"production": spec["production"] | {
+            "scene_plan": "scene-builds/asset-version/scene_plan.json"}})
+        initial = theater_semantics.understand(self.name, "shot_2")
+        saved = theater.snapshot(self.name, save=True)
+        asset_path.write_bytes(b"modified costume")
+        changes = theater_semantics.affected(self.name, saved["sha256"])
+        self.assertEqual(changes["shot_working_sets"], ["shot:stage/shot_1", "shot:stage/shot_2"])
+        self.assertIn("asset:" + hero["asset"]["sha256"], changes["changed"])
+        with self.assertRaisesRegex(ProduceError, "source, evidence or working set changed"):
+            theater_semantics.understand(self.name, "shot_2", expect=initial["sha256"])
+
+    def test_observed_defect_receipt_is_pinned_and_cannot_adopt(self):
+        self.take("sample", self.original, self.plan, accepted=False)
+        run = work.run_dir(self.name, "sample")
+        config_path = run / "render_config.json"
+        renderer = visual.load(config_path)["plugins"]["renderer"]
+        folder = run.parent / "observed"
+        folder.mkdir()
+        image = folder / "frame.png"
+        image.write_bytes(b"pilot bytes")
+        pin = {"path": str(image.relative_to(work.ROOT)), "sha256": sha256(image)}
+        target = renderer["shots"][1]
+        path = folder / "receipt.json"
+        write_json(path, {
+            "schema": "clapperboard-observed-review/1", "layer": "Observed", "work": self.name,
+            "authority": {
+                "render_config": {"path": str(config_path.relative_to(work.ROOT)), "sha256": sha256(config_path)},
+                "shared_sha256": renderer["shared_sha256"],
+                "shots": {row["id"]: {k: row[k] for k in ("cache_key", "plan_sha256", "start_frame", "end_frame")}
+                          for row in renderer["shots"]},
+                **{k: renderer[k] for k in ("scene", "scene_plan", "scene_build")},
+            },
+            "evidence": {"frame": pin},
+            "observations": [{"id": "occlusion", "shot": "shot_2", "status": "defect",
+                              "measured": [{"frame": 14, "rgb": pin, "full_pixels": 0}]}],
+            "repair_targets": [{
+                "shot_id": "shot_2", "reason_id": "occlusion", "expected_cache_key": target["cache_key"],
+                "expected_shared_sha256": renderer["shared_sha256"], "expected_plan_sha256": target["plan_sha256"],
+                "frames_inclusive": [12, 23],
+            }],
+        })
+        relative = str(path.relative_to(work.ROOT))
+        d = theater_semantics.understand(self.name, "shot_2", observation=relative)
+        self.assertEqual(d["layers"]["Observed"][0]["repair_targets"][0]["shot_id"], "shot_2")
+        self.assertEqual(d["layers"]["Accepted"], [])
+        image.write_bytes(b"tampered")
+        with self.assertRaisesRegex(ProduceError, "Observed evidence changed"):
+            theater_semantics.understand(self.name, "shot_2", observation=relative)
+
+    def test_migrate_preserves_snapshot_and_uses_cross_projection_identity(self):
+        current = theater.snapshot(self.name)
+        old = {key: value for key, value in current.items() if key not in ("sha256", "source_fingerprint")}
+        old["entries"] = {ref: {k: v for k, v in info.items() if k in ("sha256", "relations")}
+                          for ref, info in current["entries"].items()}
+        old["sha256"] = scene_plan.checksum(old)
+        key = director_receipts.key(self.name, theater.SNAPSHOT, {"sha256": old["sha256"]})
+        director_receipts.save(self.name, key, theater.SNAPSHOT, old, {})
+        path = director_receipts.attempt_directory(self.name, key) / "receipt.json"
+        before = path.read_bytes()
+        migrated = theater.migrate(self.name, old["sha256"], save=True)
+        self.assertEqual(migrated["source_fingerprint"], current["source_fingerprint"])
+        self.assertEqual(theater.migrate(self.name, old["sha256"], save=True), migrated)
+        self.assertEqual(before, path.read_bytes())

@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "clapperboard"
+dynamic = ["version"]
+description = "Read-only install self-check and minimal production CLI for Clapperboard"
+requires-python = ">=3.11"
+dependencies = []
+authors = [{name = "林宏達"}]
+license = "GPL-3.0-only"
+license-files = [
+    "LICENSE",
+    "COPYRIGHT",
+    "NOTICE",
+    "ACKNOWLEDGEMENTS",
+    "CONTRIBUTORS",
+    "CITATION.cff",
+    "THIRD_PARTY_LICENSES/*.md",
+    "THIRD_PARTY_LICENSES/*.txt",
+    "THIRD_PARTY_LICENSES/historical/*",
+    "THIRD_PARTY_LICENSES/historical/LICENSES/*",
+    "THIRD_PARTY_LICENSES/historical/integrations/StoryboardEditor/LICENSE",
+]
+
+[project.optional-dependencies]
+analysis = ["numpy", "Pillow"]
+
+[project.scripts]
+clapperboard = "clapperboard.__main__:main"
+
+[tool.setuptools]
+packages = ["clapperboard"]
+
+[tool.setuptools.package-data]
+clapperboard = ["deepseek_models.json"]
+
+[tool.setuptools.dynamic]
+version = {attr = "clapperboard.__version__"}

@@ -1,0 +1,34 @@
+Clapperboard (拍板)
+Copyright © 2026 林宏達
+
+This repository and its release packages contain free software released under
+the GNU General Public License, version 3 only (GPL-3.0-only). The complete
+license text is in LICENSE.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along with
+this program; if not, see <https://www.gnu.org/licenses/>.
+
+Corresponding source. The maintainer's original code is delivered as source in
+this repository: the Python modules, web UI resources and data files at the
+repository root are the Corresponding Source of the application tree that the
+release package installs. The repository is the published source for the 2.1.0
+release, so no separate written offer is required for the GPL-3.0-only part.
+
+The release package (distributed separately as a GitHub Release asset) also
+redistributes third-party binaries: the Python Software Foundation CPython
+interpreter, the pinned Python wheels and an FFmpeg subset. Those components
+are covered by their own licenses and written offers, listed in
+THIRD_PARTY_NOTICES.md and SOURCE-OFFER.md. This repository itself contains
+only their license texts, not the binaries.
+
+This repository and the release package do not include model weights, fonts,
+footage, voices, channel media or the private production pipelines and story
+canon. Items that are obtained separately are listed in THIRD_PARTY_NOTICES.md.
+
+"Clapperboard", "拍板" and any names of the maintainer's series, characters and
+channels are product and content names of their respective rights holder. The
+GNU General Public License grants no trademark rights.

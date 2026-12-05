@@ -1,0 +1,40 @@
+{
+  "checked_on": "2026-12-05",
+  "source": "https://api-docs.deepseek.com/quick_start/pricing",
+  "currency": "USD",
+  "pricing_unit_tokens": 1000000,
+  "peak_hours_utc": {
+    "monday_to_friday": ["01:00–04:00", "06:00–10:00"],
+    "except_chinese_public_holidays": true
+  },
+  "default_model": "deepseek-flash",
+  "thinking": {
+    "source": "https://api-docs.deepseek.com/guides/thinking_mode",
+    "default_effort": "high",
+    "efforts": ["low", "high", "max"]
+  },
+  "models": {
+    "deepseek-flash": {
+      "version": "DeepSeek-V4.1-Flash-1017",
+      "context_window": 1048576,
+      "max_output_tokens": 393216,
+      "input_modalities": ["text", "image"],
+      "features": ["chat_completions", "json_object", "thinking", "tool_calls", "responses", "anthropic_messages", "chat_prefix_beta", "fim_beta_nonthinking"],
+      "prices": {
+        "peak": {"input_cache_hit": "0.006", "input_cache_miss": "0.30", "output": "1.20"},
+        "off_peak": {"input_cache_hit": "0.003", "input_cache_miss": "0.15", "output": "0.60"}
+      }
+    },
+    "deepseek-v4-pro": {
+      "version": "DeepSeek-V4-Pro-0813",
+      "context_window": 1048576,
+      "max_output_tokens": 393216,
+      "input_modalities": ["text"],
+      "features": ["chat_completions", "json_object", "thinking", "tool_calls", "responses", "anthropic_messages", "chat_prefix_beta", "fim_beta_nonthinking"],
+      "prices": {
+        "peak": {"input_cache_hit": "0.044", "input_cache_miss": "1.32", "output": "3.96"},
+        "off_peak": {"input_cache_hit": "0.022", "input_cache_miss": "0.66", "output": "1.98"}
+      }
+    }
+  }
+}

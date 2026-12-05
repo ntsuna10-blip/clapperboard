@@ -1,0 +1,34 @@
+# 變更紀錄 / Changelog
+
+## 3.0.0（2026-12-06）
+
+Clapperboard — AI-Native Filmmaking System／拍板 — AI 原生電影製作系統。作者與維護者：林宏達。授權：GPL-3.0-only。
+
+### 重點
+
+- 單一執行路徑：由能力驅動的 Hybrid 流程是唯一路徑，Cinematic／Local 模式已移除，舊作品欄位無損遷移。
+- 正式製片入口：`new` → `direct` → `pilot` → `render` → `assemble` → `deliver`，每步留下 SHA-256 收據；技術 QC 檢查編碼、尺寸、幀數、音訊、字幕與封面。
+- 本機 AI 導演：新作品預設 Basalt Qwen4-35B，分段生成分鏡；Antigravity 為選配藝術顧問。
+- 持久劇場：作品、鏡頭、物件與收據的索引，提供 search／read／resolve／snapshot／propose／commit／diff／restore。
+- 確定性場景：Blender 無視窗背景執行；幾何可見度、全鏡包圍盒（含時間重映射）與主體留邊閘門以整數像素判定。
+- GPU 仲裁：所有 GPU 程序經共用 guard 與 Windows Job Object 綁定程序樹；Blender probe 逾時可釋放，probe 結果依 driver／裝置／build 快取。
+- 乾淨安裝：`clapperboard doctor --json` 列出缺件與修復提示。
+- Studio：逐鏡審閱、採納、組片、音軌、字幕與劇場檢視。
+
+### 已驗收成片
+
+使用者已驗收《最後一台販賣機》與《紅燈籠》v2。成片與素材不隨軟體散布。
+
+### 已知限制
+
+- 僅在 Windows 11、RTX 5070（驅動 621.47）、Blender 5.3、Python 3.11–3.15 上實測；其他平台未驗證。
+- 生成式步驟（ComfyUI、Wan、Klein、ACE-Step、SAM2／GroundingDINO、Basalt）需另行安裝執行環境與權重，並遵守各自授權；部分權重限非商用。
+- Comfy Cloud 與 DeepSeek 介接未經付費實測（UNTESTED），預設不送件。
+- GPU 忙碌時，回報的持鎖者在取得或釋放鎖的瞬間可能缺少 UTC 或引擎欄位；不影響仲裁正確性，修正延至下一版。
+- 音訊量測若在量測期間被外部替換同路徑檔案，報告可能混用兩版內容；請勿在量測時改寫音檔，修正延至下一版。
+- 劇場語意層在收據被正式 REJECT 後，`context understand` 可能仍顯示 Accepted；`restore --take` 在同一 plan 有多個 .blend 時可能選錯；修正延至下一版。
+- 藝術品質仍需人工審閱；自動閘門通過不代表藝術採納。
+
+### 給 v2.4.3／v2.4.4 接收者的聲明
+
+這兩版已撤下的 ZIP 含 MIT 授權的改作材料與 GPL-3.0-only 原創程式，但封包缺少適用的 MIT 聲明與 GPL 全文。你依原授權取得的權利不受影響。GPL 全文見 [LICENSE](LICENSE)，適用的 MIT 聲明與封包雜湊見 [THIRD_PARTY_LICENSES/code.md](THIRD_PARTY_LICENSES/code.md)。2.1.x 的 FFmpeg 書面源碼要約持續至至少 2029 年 11 月。
