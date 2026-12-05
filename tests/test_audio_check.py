@@ -91,17 +91,72 @@ class TestAudioCheck(unittest.TestCase):
         self.assertEqual(related["integrated_lufs"], report["integrated_lufs"])
         self.assertGreater(related["ducking"]["relative_attenuation_db"], 6)
 
-    def test_decoded_measure_rejects_source_changed_during_ffmpeg(self):
+    def test_decoded_measure_retains_snapshot_when_source_changes_during_ffmpeg(self):
+        baseline = audio_check.measure(self.music)
         real_tools = audio_check.tools
 
         def replace_source(command):
-            result = real_tools(command)
             self.music.write_bytes(b"replacement")
-            return result
+            return real_tools(command)
 
         with patch.object(audio_check, "tools", side_effect=replace_source):
-            with self.assertRaisesRegex(produce.ProduceError, "changed during"):
-                audio_check.measure(self.music)
+            self.assertEqual(audio_check.measure(self.music), baseline)
+        self.assertNotEqual(produce.sha256(self.music), baseline["source_sha256"])
+
+    def video_mixes(self):
+        master = self.root / "master.mp4"
+        quiet = self.root / "quiet.mp4"
+        for filters, path in (("volume=1", master), ("volume=0.1,adelay=500:all=1", quiet)):
+            subprocess.run([str(produce.FFMPEG), "-v", "error", "-f", "lavfi", "-i",
+                            "color=s=64x48:r=24:d=2", "-i", str(self.music), "-shortest",
+                            "-c:v", "mpeg4", "-c:a", "aac", "-af", filters, str(path)],
+                           check=True, capture_output=True)
+        return master, quiet
+
+    def test_decoded_measure_uses_captured_bytes_during_temporary_replacement(self):
+        master, quiet = self.video_mixes()
+        original = master.read_bytes()
+        baseline = audio_check.measure(master)
+        self.assertGreater(baseline["integrated_lufs"] - audio_check.measure(quiet)["integrated_lufs"], 15)
+        real_tools = audio_check.tools
+
+        def replace_during_decode(command):
+            master.write_bytes(quiet.read_bytes())
+            try:
+                return real_tools(command)
+            finally:
+                master.write_bytes(original)
+
+        with (patch.object(audio_check, "tools", side_effect=replace_during_decode),
+              patch.object(produce, "sha256", wraps=produce.sha256) as digest):
+            report = audio_check.measure(master)
+        digest.assert_called_once()
+        self.assertNotEqual(digest.call_args.args[0], master)
+        self.assertEqual(report, baseline)
+        self.assertEqual(report["source"], str(master))
+
+    def test_cli_shares_a_single_video_snapshot_between_passes(self):
+        master, quiet = self.video_mixes()
+        self.write_cut(duck=True)
+        args = ["audio-check", str(master), "--cut", str(self.cut), "--beat-frame", "12"]
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(main(args), 0)
+        baseline = json.loads(output.getvalue())
+        self.assertEqual(baseline["source_sha256"], produce.sha256(master))
+        self.assertEqual(output.getvalue().count('_sha256"'), 1)
+        self.assertNotEqual(baseline["beat_offsets"]["beats"], audio_check.beat_offsets(quiet, [12])["beats"])
+        real_beats = audio_check.beat_offsets
+
+        def replace_before_beats(*args, **kwargs):
+            master.write_bytes(quiet.read_bytes())
+            return real_beats(*args, **kwargs)
+
+        with (patch.object(audio_check, "beat_offsets", side_effect=replace_before_beats) as beats,
+              redirect_stdout(io.StringIO()) as output):
+            self.assertEqual(main(args), 0)
+        beats.assert_called_once()
+        self.assertEqual(json.loads(output.getvalue()), baseline)
+        self.assertEqual(produce.sha256(master), produce.sha256(quiet))
 
     def test_cut_rejects_stale_audio_pin(self):
         self.write_cut(duck=True)

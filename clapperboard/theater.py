@@ -25,10 +25,10 @@ def _user_acceptance(work_id, path, receipt, checksum):
     outputs = receipt.get("outputs", {})
     row = {"work": work_id, "receipt": str(path), "id": checksum,
            "outputs": {kind: outputs[kind] for kind in ("video", "cover") if kind in outputs}}
-    events = delivery.history(row)
+    decision, events = delivery.acceptance(row, receipt.get("user_acceptance"))
     if events:
-        return events[-1], delivery.review_path(row), f"/history/{len(events) - 1}"
-    return receipt.get("user_acceptance"), path, "/user_acceptance"
+        return decision, delivery.review_path(row), f"/history/{len(events) - 1}"
+    return decision, path, "/user_acceptance"
 
 
 def _locked_beat(work_id, event, rows):
@@ -489,9 +489,7 @@ def _accepted(work_id, take, spec, candidate, bundle):
     for kind in ("video", "cover"):
         item = receipt["outputs"][kind]
         output = Path(item["path"]).resolve()
-        if (not output.is_relative_to(folder) or not output.is_file()
-                or sha256(output) != item["sha256"]
-                or (authority == path and decision.get(f"{kind}_sha256") != item["sha256"])):
+        if not output.is_relative_to(folder) or not output.is_file() or sha256(output) != item["sha256"]:
             raise ProduceError(f"Candidate acceptance is stale: {kind}")
     proof = {"take": take, "receipt_sha256": receipt_sha256}
     if authority != path:
@@ -588,16 +586,23 @@ def commit(work_id, proposal):
 
 
 def restore(work_id, target, base, take):
+    from clapperboard import shot_review
+
     data = _saved(work_id, target)
     if data["frame"] is not None or not data.get("plan_sha256"):
         raise ProduceError("Restore requires a saved whole-theater snapshot with a built plan")
+    renderer = shot_review.configuration(work.run_dir(work_id, take))["plugins"]["renderer"]
+    if renderer.get("plan_sha256") != data["plan_sha256"]:
+        raise ProduceError("Take does not match the saved snapshot's scene plan")
     folder = work.manifest_path(work_id).parent.resolve()
-    for path in sorted((folder / "scene-builds").glob(f"*/{scene_builder.PLAN}")):
-        if (path.parent.resolve().parent == (folder / "scene-builds").resolve()
-                and scene_plan.checksum(visual.load(path)) == data["plan_sha256"]):
-            return _publish(work_id, base, path.parent.relative_to(folder).as_posix(), data["plan_sha256"],
-                            take=take, restore_ref=target)
-    raise ProduceError("Saved snapshot's exact scene bundle is no longer available")
+    pinned = Path(renderer.get("scene_plan", {}).get("path", ""))
+    if (pinned.name != scene_builder.PLAN or pinned.resolve() != pinned
+            or pinned.parent.parent != folder / "scene-builds"):
+        raise ProduceError("Take does not pin a scene-builds bundle inside this work")
+    if Path(renderer.get("scene", {}).get("path", "")) != pinned.with_name(scene_builder.SCENE):
+        raise ProduceError("Take scene pin does not match its plan bundle")
+    return _publish(work_id, base, pinned.parent.relative_to(folder).as_posix(), data["plan_sha256"],
+                    take=take, restore_ref=target)
 
 OPERATIONS = {
     "search": "Search the work and existing knowledge indexes",

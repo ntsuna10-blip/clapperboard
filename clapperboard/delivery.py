@@ -66,6 +66,16 @@ def history(row):
     return events
 
 
+def acceptance(row, legacy):
+    events = history(row)
+    if events:
+        return events[-1], events
+    if (isinstance(legacy, dict) and legacy.get("status") in DECISIONS.values()
+            and all(legacy.get(key) == checksum for key, checksum in pins(row).items())):
+        return legacy, events
+    return {"status": "PENDING"}, events
+
+
 def summary(row):
     video = row["outputs"].get("video", {})
     path = Path(row["receipt"]).with_name("audio-check.json")
@@ -121,15 +131,8 @@ def describe(owner, path):
            "outputs": {kind: artifact(path.parent, outputs[kind], suffixes, checks[kind])
                        for kind, suffixes in (("video", {".mp4"}), ("cover", {".jpg", ".jpeg", ".png"}))
                        if kind in outputs}}
-    legacy = data.get("user_acceptance")
-    baseline = {"status": "PENDING"}
-    if (isinstance(legacy, dict) and legacy.get("status") in DECISIONS.values()
-            and all(legacy.get(key) == checksum for key, checksum in pins(row).items())):
-        baseline = legacy
     try:
-        decisions = history(row)
-        row["history"] = decisions
-        row["acceptance"] = decisions[-1] if decisions else baseline
+        row["acceptance"], row["history"] = acceptance(row, data.get("user_acceptance"))
     except (OSError, ValueError, KeyError, TypeError):
         row["acceptance"] = {"status": "UNVERIFIED"}
     try:

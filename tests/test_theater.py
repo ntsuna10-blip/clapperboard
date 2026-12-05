@@ -30,13 +30,13 @@ class TheaterOperationsTests(unittest.TestCase):
         spec = work.manifest(self.name)
         write_json(self.path, spec | {"production": spec["production"] | self.original})
 
-    def bundle(self, name, plan):
+    def bundle(self, name, plan, *, scene_bytes=b"fixture blend"):
         folder = self.path.parent / "scene-builds" / name
         folder.mkdir(parents=True)
         work_root = self.path.parent
         write_json(folder / scene_builder.PLAN, plan)
         write_json(folder / scene_builder.STORYBOARD, scene_plan.storyboard(plan))
-        (folder / scene_builder.SCENE).write_bytes(b"fixture blend")
+        (folder / scene_builder.SCENE).write_bytes(scene_bytes)
         write_json(folder / scene_builder.BUILD, {
             "schema": "clapperboard-scene-build/1", "plan_sha256": scene_plan.checksum(plan),
             "files": {name: sha256(folder / name)
@@ -192,6 +192,43 @@ class TheaterOperationsTests(unittest.TestCase):
                          {"field": "/history/1", "sha256": scene_plan.checksum(decision)})
         self.assertEqual(sha256(receipt), checksum)
 
+    def test_restore_uses_the_requested_takes_exact_build(self):
+        self.take("initial", self.original, self.plan)
+        target = theater.snapshot(self.name, save=True)["sha256"]
+        self.bundle("aaa-second-build", self.plan, scene_bytes=b"second blend for the same plan")
+        candidate = self.revised()
+        production = self.bundle("candidate", candidate)
+        self.take("candidate", production, candidate)
+        proposal = theater.propose(self.name, "scene-builds/candidate", theater.snapshot(self.name)["sha256"], "candidate")
+        theater.commit(self.name, proposal["receipt"])
+        base = theater.snapshot(self.name)["sha256"]
+
+        result = theater.restore(self.name, target, base, "initial")
+        self.assertEqual(result["status"], "COMMITTED")
+        self.assertEqual(work.manifest(self.name)["production"]["scene"], self.original["scene"])
+        self.assertEqual(theater.restore(self.name, target, base, "initial"), result)
+        with self.assertRaisesRegex(ProduceError, "Take does not match the saved snapshot"):
+            theater.restore(self.name, target, theater.snapshot(self.name)["sha256"], "candidate")
+
+    def test_restore_rejects_a_scene_pin_outside_the_takes_plan_bundle(self):
+        receipt = self.take("initial", self.original, self.plan)
+        other = self.bundle("second-build", self.plan)
+        run = work.run_dir(self.name, "initial")
+        config_path, job_path = run / "render_config.json", run / "delivery.job.json"
+        config = visual.load(config_path)
+        scene = config["plugins"]["renderer"]["scene"]
+        scene["path"] = str(self.path.parent / other["scene"])
+        self.assertEqual(sha256(Path(scene["path"])), scene["sha256"])
+        write_json(config_path, config)
+        write_json(job_path, visual.load(job_path) | config)
+        write_json(receipt, visual.load(receipt) | config | {"job_sha256": sha256(job_path)})
+        target = theater.snapshot(self.name, save=True)["sha256"]
+        manifest = self.path.read_bytes()
+
+        with self.assertRaisesRegex(ProduceError, "Take scene pin does not match its plan bundle"):
+            theater.restore(self.name, target, target, "initial")
+        self.assertEqual(self.path.read_bytes(), manifest)
+
     def test_drift_and_locks_reject_candidate_without_publishing(self):
         candidate = self.revised()
         production = self.bundle("candidate", candidate)
@@ -300,6 +337,39 @@ class TheaterOperationsTests(unittest.TestCase):
         affected = theater_semantics.affected(self.name, evidence_snapshot["sha256"])
         self.assertEqual(affected["shot_working_sets"], [])
         self.assertIn("evidence:stage/first/whole/video", affected["removed"])
+
+    def test_semantic_delivery_acceptance_uses_latest_review_bound_to_receipt(self):
+        first = self.take("previous", self.original, self.plan)
+        first_sha = sha256(first)
+        delivery.review(first_sha, "REJECT", "Fixture user", "Reject formerly accepted media")
+        view = theater_semantics.understand(self.name, "shot_1", take="previous")
+        self.assertEqual(theater.read("acceptance:stage/previous")["value"]["status"], "REJECTED")
+        self.assertFalse(any(row["scope"] == "delivery" for row in view["layers"]["Accepted"]))
+        self.assertTrue(any(row.get("slot") == "video" for row in view["layers"]["Observed"]))
+        review_path = delivery.review_path(delivery.find(first_sha))
+        write_json(review_path, visual.load(review_path) | {"receipt_sha256": "0" * 64})
+        stale = theater_semantics.understand(self.name, "shot_1", take="previous")["layers"]
+        self.assertFalse(any(row["scope"] == "delivery" for row in stale["Accepted"]))
+        self.assertTrue(any(row.get("slot") == "video" for row in stale["Observed"]))
+
+        pending = self.take("pending", self.original, self.plan, accepted=False)
+        pending_sha = sha256(pending)
+        decision = delivery.review(pending_sha, "ACCEPT", "Fixture user", "Approve the exact delivery")
+        view = theater_semantics.understand(self.name, "shot_1", take="pending")
+        accepted, = [row for row in view["layers"]["Accepted"] if row["scope"] == "delivery"]
+        self.assertEqual(accepted["source_sha256"], pending_sha)
+        self.assertEqual(accepted["user_review"], {"field": "/history/0", "sha256": scene_plan.checksum(decision)})
+
+    def test_mismatched_legacy_acceptance_pin_is_pending_in_all_read_paths(self):
+        receipt = self.take("legacy", self.original, self.plan)
+        record = visual.load(receipt)
+        record["user_acceptance"]["video_sha256"] = "0" * 64
+        write_json(receipt, record)
+
+        self.assertEqual(delivery.find(sha256(receipt))["acceptance"]["status"], "PENDING")
+        self.assertEqual(theater.read("acceptance:stage/legacy")["value"]["status"], "PENDING")
+        layers = theater_semantics.understand(self.name, "shot_1", take="legacy")["layers"]
+        self.assertFalse(any(row["scope"] == "delivery" for row in layers["Accepted"]))
 
     def test_unexpected_asset_bytes_invalidate_dependent_working_sets(self):
         plan = copy.deepcopy(self.plan)

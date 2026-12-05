@@ -1,5 +1,15 @@
 # 變更紀錄 / Changelog
 
+## 3.0.1（2026-12-06）
+
+修正版，功能凍結。
+
+- GPU 仲裁：持鎖者身分（PID、程序名、UTC）在取得原生鎖前寫入，取得、持有、釋放各階段的忙碌回報都完整（`6ed317a`）。
+- 音訊量測：響度、峰值與節拍取自同一份來源快照，量測中替換檔案不再混用兩版內容（`f90617d`）。
+- 持久劇場：正式 REJECT 後不再列為 Accepted；`restore --take` 還原該 take 鎖定的 .blend（`bd9f576`）。
+
+3.0.0 已知限制中的上述三項已解除，其餘限制不變。
+
 ## 3.0.0（2026-12-06）
 
 Clapperboard — AI-Native Filmmaking System／拍板 — AI 原生電影製作系統。作者與維護者：林宏達。授權：GPL-3.0-only。
@@ -24,9 +34,9 @@ Clapperboard — AI-Native Filmmaking System／拍板 — AI 原生電影製作�
 - 僅在 Windows 11、RTX 5070（驅動 621.47）、Blender 5.3、Python 3.11–3.15 上實測；其他平台未驗證。
 - 生成式步驟（ComfyUI、Wan、Klein、ACE-Step、SAM2／GroundingDINO、Basalt）需另行安裝執行環境與權重，並遵守各自授權；部分權重限非商用。
 - Comfy Cloud 與 DeepSeek 介接未經付費實測（UNTESTED），預設不送件。
-- GPU 忙碌時，回報的持鎖者在取得或釋放鎖的瞬間可能缺少 UTC 或引擎欄位；不影響仲裁正確性，修正延至下一版。
-- 音訊量測若在量測期間被外部替換同路徑檔案，報告可能混用兩版內容；請勿在量測時改寫音檔，修正延至下一版。
-- 劇場語意層在收據被正式 REJECT 後，`context understand` 可能仍顯示 Accepted；`restore --take` 在同一 plan 有多個 .blend 時可能選錯；修正延至下一版。
+- GPU 忙碌時，回報的持鎖者在取得或釋放鎖的瞬間可能缺少 UTC 或引擎欄位；不影響仲裁正確性，已於 3.0.1 修正。
+- 音訊量測若在量測期間被外部替換同路徑檔案，報告可能混用兩版內容；請勿在量測時改寫音檔，已於 3.0.1 修正。
+- 劇場語意層在收據被正式 REJECT 後，`context understand` 可能仍顯示 Accepted；`restore --take` 在同一 plan 有多個 .blend 時可能選錯；已於 3.0.1 修正。
 - 藝術品質仍需人工審閱；自動閘門通過不代表藝術採納。
 
 ### 給 v2.4.3／v2.4.4 接收者的聲明

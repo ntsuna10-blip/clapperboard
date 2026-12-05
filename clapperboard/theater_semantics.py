@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from copy import deepcopy
+import json
 from pathlib import Path
 
 from clapperboard import context_refs, object_continuity, scene_plan, shot_review, theater, visual, work
@@ -266,14 +267,15 @@ def _evidence(work_id, take, plan, selected, rows):
     receipt = work.external_path(run.parent, "delivery/receipt.json")
     if not receipt.is_file():
         return observed, accepted
-    saved = visual.load(receipt)
+    raw_receipt = receipt.read_bytes()
+    saved = json.loads(raw_receipt)
+    receipt_sha256 = visual.digest(raw_receipt)
     if (saved.get("schema") != "clapperboard-receipt/1" or saved.get("work") != work_id
             or saved.get("plugins", {}).get("renderer") != renderer):
         return observed, accepted
     plan_ref = rows.get(context_refs.reference("plan", work_id))
     if not plan_ref or renderer.get("plan_sha256") != plan_ref["sha256"]:
         return observed, accepted
-    decision = saved.get("user_acceptance")
     outputs = {}
     for kind, info in saved.get("outputs", {}).items():
         if kind not in ("video", "cover"):
@@ -284,19 +286,25 @@ def _evidence(work_id, take, plan, selected, rows):
             outputs[kind] = info["sha256"]
             observed.append({"modality": "video" if kind == "video" else "image", "slot": kind,
                              "artifact_sha256": info["sha256"], "path": str(path),
-                             "source": _pin(plan_ref), "source_sha256": sha256(receipt)})
+                             "source": _pin(plan_ref), "source_sha256": receipt_sha256})
+    try:
+        decision, authority, field = theater._user_acceptance(work_id, receipt, saved, receipt_sha256)
+    except (OSError, ValueError, KeyError, TypeError):
+        decision, authority, field = None, receipt, ""
     if (isinstance(decision, dict) and decision.get("status") == "ACCEPTED"
             and saved.get("technical_qc", {}).get("pass") is True
-            and set(outputs) == {"video", "cover"}
-            and all(decision.get(f"{key}_sha256") == value for key, value in outputs.items())):
-        accepted.append({"scope": "delivery", "artifacts": outputs, "source_sha256": sha256(receipt)})
+            and set(outputs) == {"video", "cover"}):
+        evidence = {"scope": "delivery", "artifacts": outputs, "source_sha256": receipt_sha256}
+        if authority != receipt:
+            evidence["user_review"] = {"field": field, "sha256": scene_plan.checksum(decision)}
+        accepted.append(evidence)
     # Use a recorded input only when its payload still exists at the pinned hash.
     audio = (saved.get("inputs") or {}).get("audio")
     if isinstance(audio, dict) and audio.get("path") and audio.get("sha256"):
         path = Path(audio["path"]).resolve()
         if path.is_relative_to(run.parent.resolve()) and path.is_file() and sha256(path) == audio["sha256"]:
             observed.append({"modality": "audio", "path": str(path), "artifact_sha256": audio["sha256"],
-                             "source_sha256": sha256(receipt), "source": _pin(plan_ref)})
+                             "source_sha256": receipt_sha256, "source": _pin(plan_ref)})
     return observed, accepted
 
 

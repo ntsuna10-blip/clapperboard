@@ -3,13 +3,17 @@ from __future__ import annotations
 
 import argparse
 from array import array
+from contextlib import contextmanager
+from dataclasses import dataclass
 from fractions import Fraction
 import json
 import math
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 from clapperboard import edit, headless, produce, scene_plan
 
@@ -20,6 +24,28 @@ STEM_LAYOUT = (
     "map=0.FL-FL|0.FR-FR|1.FL-FC|1.FR-LFE|2.FL-BL|2.FR-BR"
 )
 AUDIO_INPUTS = {".wav": "wav", ".mp4": "mov", ".m4a": "mov", ".mov": "mov"}
+
+
+@dataclass(frozen=True)
+class _AudioSnapshot:
+    path: Path
+    sha256: str
+
+
+@contextmanager
+def _snapshot_inputs():
+    """Keep every decoder pass on the same seekable, privately copied bytes."""
+    with TemporaryDirectory(prefix="clapperboard-audio-check-") as directory:
+        captured = {}
+
+        def capture(path):
+            if path not in captured:
+                copy = Path(directory) / f"{len(captured)}{path.suffix}"
+                shutil.copyfile(path, copy)
+                captured[path] = copy
+            return captured[path]
+
+        yield capture
 
 
 def tools(cmd):
@@ -46,8 +72,8 @@ def has_audio(path: Path) -> bool:
                        "-show_entries", "stream=index", "-of", "csv=p=0", *input_args(path)]).stdout.strip())
 
 
-def cut_audio(path: Path, resolve) -> tuple[list, list[str], int, bool, bool]:
-    data = edit.object_value(json.loads(path.read_bytes()), "cut")
+def cut_audio(path: Path, data, resolve) -> tuple[list, list[str], int, bool, bool]:
+    data = edit.object_value(data, "cut")
     if data.get("schema") != edit.SCHEMA:
         raise produce.ProduceError("需要 clapperboard-cut/1 剪輯表")
     fps = edit.integer(data["fps"], "fps", 1)
@@ -214,7 +240,8 @@ def ducking_metrics(stdout: str, length: int, enabled: bool) -> dict:
                      "relative_attenuation_db": round(voiced[1] - unvoiced[1], 2)}
 
 
-def measure(path: Path, *, cut: Path | None = None, targets: tuple = TARGET, resolve=Path.resolve) -> dict:
+def measure(path: Path, *, cut: Path | None = None, targets: tuple = TARGET, resolve=Path.resolve,
+            beat_frames=None, beat_radius=6, beat_tolerance=1) -> dict:
     low, high, peak = targets
     if not all(math.isfinite(value) for value in targets) or low > high:
         raise ValueError("音量目標需為有限數，且 LUFS 下限不得超過上限")
@@ -223,17 +250,30 @@ def measure(path: Path, *, cut: Path | None = None, targets: tuple = TARGET, res
         if cut is not None:
             raise ValueError("輸入已是 cut.json")
         cut = path
-        master = None
-    else:
-        master = path
-    checksum = produce.sha256(master) if master is not None else None
+    with _snapshot_inputs() as capture:
+        master_path = None if path.suffix.lower() == ".json" else capture(path)
+        master = _AudioSnapshot(master_path, produce.sha256(master_path)) if master_path is not None else None
+        cut_path = resolve(cut) if cut is not None else None
+        cut_snapshot = capture(cut_path) if cut_path is not None else None
+        document = json.loads(cut_snapshot.read_bytes()) if cut_snapshot is not None else None
+        report = _measure(path, master, cut_path, document, targets, lambda original: capture(resolve(original)))
+        if beat_frames is not None:
+            if master is None:
+                raise ValueError("Beat comparison requires an exported video with a frame clock")
+            expected = beat_frames or [cue["frame"] for cue in (document or {}).get("audio_cues", [])
+                                      if cue["kind"] == "beat"]
+            report["beat_offsets"] = beat_offsets(master, expected, beat_radius, beat_tolerance, cut=document)
+        return report
+
+
+def _measure(path, master, cut, document, targets, resolve):
+    low, high, peak = targets
     meter = "loudnorm=print_format=json"
     base = [produce.FFMPEG, "-hide_banner", "-nostdin", "-xerror", "-filter_complex_threads", "2"]
     duck = {"status": "unavailable", "reason": "需要剪輯表與可對齊的音樂、對白分軌"}
     scores = None
     if cut is not None:
-        cut = resolve(cut)
-        args, graph, length, both, enabled = cut_audio(cut, resolve)
+        args, graph, length, both, enabled = cut_audio(cut, document, resolve)
         graph.append(f"[mix]{meter}[meter]")
         if master is None or both:
             measured = tools([*base, *args, "-filter_complex", ";".join(graph),
@@ -242,10 +282,8 @@ def measure(path: Path, *, cut: Path | None = None, targets: tuple = TARGET, res
             if both:
                 duck = ducking_metrics(measured.stdout, length, enabled)
     if master is not None:
-        measured = tools([*base, *input_args(master), "-map", "0:a:0", "-af", meter, "-f", "null", "-"])
+        measured = tools([*base, *input_args(master.path), "-map", "0:a:0", "-af", meter, "-f", "null", "-"])
         scores = loudness(measured.stderr)
-        if produce.sha256(master) != checksum:
-            raise produce.ProduceError("Audio source changed during measurement")
 
     warnings = []
     integrated, true_peak = scores["integrated_lufs"], scores["true_peak_dbtp"]
@@ -256,7 +294,7 @@ def measure(path: Path, *, cut: Path | None = None, targets: tuple = TARGET, res
     if duck.get("enabled_in_cut") and duck.get("relative_attenuation_db", 0) < 3:
         warnings.append("可量測的對白壓低量未達 3 dB 參考值")
     return {"schema": "clapperboard-audio-check/1", "source": str(path),
-            **({"source_sha256": checksum} if checksum is not None else {}),
+            **({"source_sha256": master.sha256} if master is not None else {}),
             "basis": "decoded_delivery" if master is not None else "cut_mix_before_encoding",
             **scores, "targets": {"lufs_min": low, "lufs_max": high, "true_peak_max_dbtp": peak},
             "ducking": duck, "warnings": warnings}
@@ -286,15 +324,21 @@ def match_beats(levels, expected, radius, tolerance):
 
 def beat_offsets(path, expected, radius=6, tolerance=1, *, cut=None):
     """Compare authored beat frames against amplitude onsets in the exported mix."""
+    if isinstance(path, _AudioSnapshot):
+        return _beat_offsets(path.path, expected, radius, tolerance, cut)
+    with _snapshot_inputs() as capture:
+        snapshot = capture(path.resolve(strict=True))
+        return {"source_sha256": produce.sha256(snapshot), **_beat_offsets(snapshot, expected, radius, tolerance, cut)}
+
+
+def _beat_offsets(path, expected, radius, tolerance, cut):
     if not 0 <= tolerance <= radius <= 24:
         raise ValueError("Beat tolerance and search radius must be ordered within 0–24 frames")
-    path = path.resolve(strict=True)
     if path.suffix.lower() not in {".mp4", ".mov"}:
         raise ValueError("Beat comparison requires an exported video with a frame clock")
     if (not expected or len(expected) > 256 or expected != sorted(set(expected))
             or not 0 <= expected[0] <= expected[-1] < scene_plan.MAX_FRAMES):
         raise ValueError("Select 1–256 unique, ascending beat frames within the supported timeline")
-    checksum = produce.sha256(path)
     video = json.loads(tools([produce.FFPROBE, "-v", "error", "-select_streams", "v:0",
                               "-show_entries", "stream=avg_frame_rate,r_frame_rate,nb_frames,start_time",
                               "-of", "json", *input_args(path)]).stdout)["streams"][0]
@@ -322,9 +366,7 @@ def beat_offsets(path, expected, radius=6, tolerance=1, *, cut=None):
         if not window:
             break
         levels.append(math.sqrt(sum(sample * sample for sample in window) / len(window)))
-    if produce.sha256(path) != checksum:
-        raise produce.ProduceError("Video changed during beat measurement")
-    return {"source_sha256": checksum, "fps": str(fps), "gate": False, "search_radius_frames": radius,
+    return {"fps": str(fps), "gate": False, "search_radius_frames": radius,
             "tolerance_frames": tolerance, "method": "Positive frame RMS rise in decoded mixed audio; source ambiguous",
             "beats": match_beats(levels, expected, radius, tolerance)}
 
@@ -342,19 +384,9 @@ def main(argv=None) -> int:
     parser.add_argument("--beat-tolerance", type=int, default=1, help="參考容許偏移幀數")
     args = parser.parse_args(argv)
     try:
-        compare_beats = args.beat_offsets or args.beat_frame
-        cut_hash = produce.sha256(args.cut) if compare_beats and args.cut else None
-        report = measure(args.source, cut=args.cut, targets=(args.lufs_min, args.lufs_max, args.peak_max))
-        if compare_beats:
-            cut = json.loads(args.cut.read_bytes()) if args.cut else None
-            expected = args.beat_frame
-            if not expected:
-                expected = [cue["frame"] for cue in (cut or {}).get("audio_cues", []) if cue["kind"] == "beat"]
-            report["beat_offsets"] = beat_offsets(args.source, expected, args.beat_radius, args.beat_tolerance, cut=cut)
-            if args.cut:
-                if produce.sha256(args.cut) != cut_hash:
-                    raise produce.ProduceError("Cut changed during beat measurement")
-                report["beat_offsets"]["cut_sha256"] = cut_hash
+        beat_frames = args.beat_frame or ([] if args.beat_offsets else None)
+        report = measure(args.source, cut=args.cut, targets=(args.lufs_min, args.lufs_max, args.peak_max),
+                         beat_frames=beat_frames, beat_radius=args.beat_radius, beat_tolerance=args.beat_tolerance)
     except (produce.ProduceError, OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError,
             IndexError, ZeroDivisionError) as exc:
         print(f"音訊檢查失敗：{exc}", file=sys.stderr)

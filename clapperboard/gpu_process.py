@@ -66,7 +66,7 @@ def _reply(owner, on_wait=None):
             raise ProduceError("GPU lease owner exited while queued")
         reply = json.loads(line)
     if "reason" in reply:
-        raise gpu.GPUQueueTimeout(reply["reason"], reply["detail"], reply["wait_s"])
+        raise gpu.GPUQueueTimeout(**reply)
     if "error" in reply:
         raise ProduceError(reply["error"])
     return reply
@@ -174,7 +174,7 @@ def _session(path, engine, limits, timeout, *, on_wait=None):
             initial = _reply(owner, on_wait)
             if os.name == "nt":
                 from clapperboard._win_job import recover_on_owner_exit
-                recovery = recover_on_owner_exit(owner, path, initial.pop("job_name"))
+                recovery = recover_on_owner_exit(owner, path, initial.pop("job_name"), engine)
             else:
                 recovery = nullcontext()
             lease = Lease(owner, initial)
@@ -215,7 +215,9 @@ def _engine_lease(engine, *, timeout=gpu.DEFAULT_WAIT, vram_mib=None, ram_mib=No
             yield lease
     except gpu.GPUQueueTimeout as exc:
         if metrics is not None:
-            metrics.update(engine=engine, reason=exc.reason, detail=exc.detail, wait_s=exc.wait_s)
+            if exc.owner is None:
+                metrics.pop("owner", None)
+            metrics.update(engine=engine, **exc.as_record())
         raise
     finally:
         if metrics is not None and lease is not None:
@@ -276,11 +278,12 @@ def _serve(guard_path, engine, limits, timeout, caller_pid):
     def waiting(detail):
         _send_reply({"waiting": detail})
 
-    with gpu.admit(guard_path, engine, limits, timeout, stopped, waiting, requester_pid=caller_pid) as (wait_s, sample):
-        metrics = {"engine": engine, "guard_pid": os.getpid(), "requester_pid": caller_pid,
-                   "wait_s": round(wait_s, 3), "scope": "device-0 and host used memory",
-                   "initial_vram_mib": sample["vram_used_mib"], "initial_ram_mib": sample["ram_used_mib"],
-                   "required_vram_mib": limits[0], "required_ram_mib": limits[1]}
+    metrics = {"engine": engine, "guard_pid": os.getpid(), "requester_pid": caller_pid}
+    with gpu.admit(guard_path, engine, limits, timeout, stopped, waiting,
+                   requester_pid=caller_pid, metrics=metrics) as (wait_s, sample):
+        metrics.update({"wait_s": round(wait_s, 3), "scope": "device-0 and host used memory",
+                        "initial_vram_mib": sample["vram_used_mib"], "initial_ram_mib": sample["ram_used_mib"],
+                        "required_vram_mib": limits[0], "required_ram_mib": limits[1]})
         _update_peak(metrics, sample)
         groups = []
         if os.name == "nt":
@@ -359,7 +362,7 @@ def _supervise(args):
     try:
         _serve(args[0], args[1], json.loads(args[2]), float(args[3]), int(args[4]))
     except gpu.GPUQueueTimeout as exc:
-        _send_reply({"reason": exc.reason, "detail": exc.detail, "wait_s": exc.wait_s})
+        _send_reply(exc.as_record())
     except BrokenPipeError:
         raise
     except Exception as exc:

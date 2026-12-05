@@ -2,7 +2,9 @@
 import ctypes as c
 from ctypes import wintypes as w
 from concurrent.futures import Future
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
+import os
 import msvcrt
 from threading import Thread
 import time
@@ -39,6 +41,8 @@ _open_job = _api("OpenJobObjectW", w.HANDLE, w.DWORD, w.BOOL, w.LPCWSTR)
 _set = _api("SetInformationJobObject", w.BOOL, w.HANDLE, c.c_int, c.c_void_p, w.DWORD)
 _query = _api("QueryInformationJobObject", w.BOOL, w.HANDLE, c.c_int, c.c_void_p, w.DWORD, c.c_void_p)
 _open = _api("OpenProcess", w.HANDLE, w.DWORD, w.BOOL, w.DWORD)
+_image_name = _api("QueryFullProcessImageNameW", w.BOOL, w.HANDLE, w.DWORD, w.LPWSTR, c.POINTER(w.DWORD))
+_times = _api("GetProcessTimes", w.BOOL, w.HANDLE, *(c.POINTER(w.FILETIME),) * 4)
 _assign = _api("AssignProcessToJobObject", w.BOOL, w.HANDLE, w.HANDLE)
 _terminate = _api("TerminateJobObject", w.BOOL, w.HANDLE, w.UINT)
 _close = _api("CloseHandle", w.BOOL, w.HANDLE)
@@ -77,36 +81,126 @@ def guard_processes(guard):
     return set()
 
 
-def _share_guard(guard):
+def process_instance(pid):
+    process = _open(0x101000, False, pid)  # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+    if not process:
+        return None
+    try:
+        times = [w.FILETIME() for _ in range(4)]
+        if _wait(process, 0) == 0x102 and _times(process, *(c.byref(t) for t in times)):
+            return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+    finally:
+        _close(process)
+    return None
+
+
+def process_image_name(pid):
+    process = _open(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not process:
+        raise c.WinError(c.get_last_error())
+    try:
+        size = w.DWORD(32768)
+        image = c.create_unicode_buffer(size.value)
+        if not _image_name(process, 0, image, c.byref(size)):
+            raise c.WinError(c.get_last_error())
+        return Path(image.value).name
+    finally:
+        _close(process)
+
+
+def lock_publication(gate):
+    # A prefix of PID+1 bytes is an exclusive mutex whose owner can be
+    # identified from the kernel even before it has executed another instruction.
+    gate.seek(0)
+    msvcrt.locking(gate.fileno(), msvcrt.LK_NBLCK, os.getpid() + 1)
+
+
+def owns_publication(gate, pid):
+    def locked(offset):
+        gate.seek(offset)
+        try:
+            msvcrt.locking(gate.fileno(), msvcrt.LK_NBLCK, 1)
+        except PermissionError:
+            return True
+        gate.seek(offset)
+        msvcrt.locking(gate.fileno(), msvcrt.LK_UNLCK, 1)
+        return False
+
+    return locked(pid) and not locked(pid + 1)
+
+
+def publication_pid(gate):
+    for pid in guard_processes(gate) - {os.getpid()}:
+        if owns_publication(gate, pid):
+            return pid
+    return None  # The transaction finished during the observation.
+
+
+def _share_guard(guard, length=1):
     # Shared locks on byte zero exclude every legacy exclusive GPU guard.
-    if not _lock_file(msvcrt.get_osfhandle(guard.fileno()), 1, 0, 1, 0, c.byref(_Overlapped())):
+    if not _lock_file(msvcrt.get_osfhandle(guard.fileno()), 1, 0, length, 0, c.byref(_Overlapped())):
         raise c.WinError(c.get_last_error())
 
 
 def reserve_guard(guard):
-    # Serialize admissions on byte one while converting byte zero to shared ownership.
-    guard.seek(1)
-    msvcrt.locking(guard.fileno(), msvcrt.LK_NBLCK, 1)
+    from clapperboard.gpu import stamp_reservation
+
+    # Reserve both bytes in the same syscall. Raw owners hold only byte zero;
+    # a surviving requester can still join the supervisor's shared lock.
     guard.seek(0)
-    msvcrt.locking(guard.fileno(), msvcrt.LK_NBLCK, 1)
+    stamp = stamp_reservation(guard)
+    msvcrt.locking(guard.fileno(), msvcrt.LK_NBLCK, 2)
     guard.seek(0)
-    msvcrt.locking(guard.fileno(), msvcrt.LK_UNLCK, 1)
-    _share_guard(guard)
+    msvcrt.locking(guard.fileno(), msvcrt.LK_UNLCK, 2)
+    _share_guard(guard, length=2)
+    return stamp
+
+
+def native_reservation(guard, *, recovery=False):
+    # With the publication journal held by the identified claimant, a lock
+    # on both bytes distinguishes its reservation from a raw byte-zero guard.
+    def reserved(offset):
+        guard.seek(offset)
+        try:
+            msvcrt.locking(guard.fileno(), msvcrt.LK_NBLCK, 1)
+        except PermissionError:
+            return True
+        guard.seek(offset)
+        msvcrt.locking(guard.fileno(), msvcrt.LK_UNLCK, 1)
+        return False
+
+    if recovery:
+        if reserved(1) or not reserved(0):
+            return False
+        # The recovery handle shares byte zero. A raw exclusive lock denies a read.
+        guard.seek(0)
+        try:
+            guard.read(1)
+        except PermissionError:
+            return False
+        return True
+    return reserved(1) and reserved(0)
 
 
 @contextmanager
-def recover_on_owner_exit(owner, path, job_name):
+def recover_on_owner_exit(owner, path, job_name, engine):
+    from clapperboard.gpu import _publication, prepare_owner, publish_owner, release_owner, stamp_reservation
+
     # The requester and supervisor hold the same job and lock byte. Whichever
     # survives a hard stop drains the job before releasing its share.
-    with ProcessJob(job_name, existing=True) as job, open(path, "a+b") as guard:
-        _share_guard(guard)
+    with ProcessJob(job_name, existing=True) as job, ExitStack() as held:
+        guard = held.enter_context(open(path, "a+b"))
+        with _publication(path), prepare_owner(path, engine, os.getpid(), recovery=True) as claim:
+            claim["reservation_at"] = stamp_reservation(guard)
+            _share_guard(guard)
+            recovery = held.enter_context(publish_owner(path, claim, recovery=True))
         drained = Future()
 
         def drain():
             try:
                 owner.wait()
                 job.stop()
-                guard.close()
+                release_owner(path, held, recovery)
             except BaseException as exc:
                 drained.set_exception(exc)
             else:
