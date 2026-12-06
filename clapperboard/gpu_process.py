@@ -198,14 +198,14 @@ def _session(path, engine, limits, timeout, *, on_wait=None):
 
 
 @contextmanager
-def _engine_lease(engine, *, timeout=gpu.DEFAULT_WAIT, vram_mib=None, ram_mib=None, metrics=None, on_wait=None):
+def _engine_lease(engine, *, timeout=gpu.PATIENT, vram_mib=None, ram_mib=None, metrics=None, on_wait=None):
     """Wait for the host guard and measured headroom. Release after the worker tree exits."""
     from clapperboard import mesh
     vram, ram = gpu.requirements(engine)
     limits = [vram if vram_mib is None else vram_mib, ram if ram_mib is None else ram_mib]
     if any(type(n) is not int or n < 1 for n in limits):
         raise ValueError("RAM and VRAM requirements must be positive MiB")
-    if not math.isfinite(timeout) or timeout < 0:
+    if timeout != gpu.PATIENT and (not math.isfinite(timeout) or timeout < 0):
         raise ValueError("GPU queue timeout must be finite and nonnegative")
     with mesh.system_guard() as guard:
         path = guard.name

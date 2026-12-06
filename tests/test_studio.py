@@ -263,6 +263,46 @@ class TestStudio(unittest.TestCase):
         self.request("/theater", 400, data=urlencode({"token": self.server.token}).encode())
         self.assertEqual(work.manifest_path(self.work_id).read_bytes(), original)
 
+    def test_dependencies_page_requires_token_and_consent(self):
+        from clapperboard import dependencies, tela
+
+        home, _ = self.get("/")
+        self.assertIn(b'href="/dependencies"', home)
+        body, _ = self.get("/dependencies")
+        for label in ("ComfyUI", "Tela", "手動指定", "模型"):
+            self.assertIn(label.encode(), body)
+        self.request("/dependencies", 403, data=urlencode({"token": "bad", "action": "install", "consent": "yes"}).encode())
+        with patch.object(dependencies, "start") as start:
+            self.request("/dependencies", 400, data=urlencode({"token": self.server.token, "action": "install"}).encode())
+            start.assert_not_called()
+            self.request("/dependencies", 200,
+                         data=urlencode({"token": self.server.token, "action": "install", "consent": "yes"}).encode())
+            start.assert_called_once_with(dependencies.install_comfyui)
+        missing = {"installed": False, "version": "v0.4.11", "binary": "tela.exe",
+                   "license": "Tela License", "license_url": "https://example.invalid/LICENSE",
+                   "modes": {"flf": {"available": False, "missing": ["<weights>"]}}}
+        with patch.object(tela, "status", return_value=missing):
+            body, _ = self.get("/dependencies")
+            self.assertIn(b'name="action" value="install-tela"', body)
+            self.assertIn(b'name="consent" value="yes" required', body)
+            self.assertIn(b"&lt;weights&gt;", body)
+        installed = missing | {"installed": True, "modes": {"flf": {"available": True, "missing": []}}}
+        with patch.object(tela, "status", return_value=installed):
+            body, _ = self.get("/dependencies")
+            self.assertNotIn(b'name="action" value="install-tela"', body)
+            self.assertIn("flf · 可用".encode(), body)
+        tela_form = {"token": self.server.token, "action": "install-tela"}
+        with patch.object(dependencies, "start") as start:
+            self.request("/dependencies", 403, data=urlencode(tela_form | {"token": "bad", "consent": "yes"}).encode())
+            self.request("/dependencies", 400, data=urlencode(tela_form).encode())
+            start.assert_not_called()
+            body, _ = self.request("/dependencies", 200, data=urlencode(tela_form | {"consent": "yes"}).encode())
+            start.assert_called_once_with(tela.install)
+            self.assertIn("已開始安裝 Tela。".encode(), body)
+        with tempfile.TemporaryDirectory() as tmp:
+            self.request("/dependencies", 400,
+                         data=urlencode({"token": self.server.token, "action": "use", "path": tmp}).encode())
+
     def test_theater_writes_are_token_guarded_and_use_the_whole_snapshot(self):
         base = theater.snapshot(self.work_id)["sha256"]
         frame = theater.snapshot(self.work_id, 3)["sha256"]

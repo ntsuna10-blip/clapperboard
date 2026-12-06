@@ -1,4 +1,4 @@
-﻿#define AppVer "3.0.1"
+﻿#define AppVer "3.1.0"
 [Setup]
 AppId={{6F1C2B7E-3A54-4C1E-9B2D-C1A9B0A3F301}
 AppName=拍板 Clapperboard
@@ -31,6 +31,10 @@ Name: "ffmpeg"; Description: "下載 FFmpeg（必要，約 100 MB，安裝時由
 Name: "desktopicon"; Description: "建立桌面捷徑"; Flags: unchecked
 
 [InstallDelete]
+Type: filesandordirs; Name: "{app}\clapperboard"
+Type: filesandordirs; Name: "{app}\python"
+
+[UninstallDelete]
 Type: filesandordirs; Name: "{app}\clapperboard"
 Type: filesandordirs; Name: "{app}\python"
 

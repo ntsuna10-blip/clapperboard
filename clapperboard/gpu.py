@@ -20,9 +20,13 @@ REQUIREMENTS = {
     "observe": (4096, 4096),
     "blender": (1024, 2048),
     "mesh": (4096, 8192),
+    "tela": (6144, 16384),  # MiniMax-H3 with layer streaming (official 6 GB VRAM profile).
     "basalt-endpoint": (128, 512),  # Incremental request to a loaded model.
 }
 DEFAULT_WAIT = 900
+# Default admission: wait as long as a live process holds the guard (a normal queue);
+# only waits for memory or telemetry are bounded by DEFAULT_WAIT.
+PATIENT = -1.0
 
 
 def requirements(engine):
@@ -356,6 +360,8 @@ def _reservation(path, engine, requester_pid):
 def admit(path, engine, limits, timeout, stopped, on_wait=None, *, requester_pid=None, metrics=None):
     start = time.monotonic()
     previous = None
+    patient = timeout == PATIENT
+    budget, blocked, last = (DEFAULT_WAIT if patient else timeout), 0.0, start
     while not stopped.is_set():
         with _reservation(path, engine, requester_pid or os.getpid()) as (holder, owner):
             if owner is not None:
@@ -377,7 +383,11 @@ def admit(path, engine, limits, timeout, stopped, on_wait=None, *, requester_pid
                             metrics["owner"] = holder
                         yield time.monotonic() - start, sample
                         return
-        elapsed = time.monotonic() - start
+        now = time.monotonic()
+        elapsed = now - start
+        if not (patient and reason == "busy"):  # a live lease holder is a normal queue, not a failure
+            blocked += now - last
+        last = now
         state = (reason, detail if reason == "busy" else None)
         if previous != state:
             if on_wait:
@@ -386,13 +396,13 @@ def admit(path, engine, limits, timeout, stopped, on_wait=None, *, requester_pid
                     event["owner"] = owner
                 on_wait(event)
             previous = state
-        if elapsed >= timeout:
+        if (blocked if patient else elapsed) >= budget:
             raise GPUQueueTimeout(reason, detail, elapsed, owner)
-        stopped.wait(min(0.5, timeout - elapsed))
+        stopped.wait(0.5 if patient else min(0.5, budget - elapsed))
     raise BrokenPipeError("Lease requester exited")
 
 
-def gpu_lease(engine, *, timeout=DEFAULT_WAIT, vram_mib=None, ram_mib=None, metrics=None, on_wait=None):
+def gpu_lease(engine, *, timeout=PATIENT, vram_mib=None, ram_mib=None, metrics=None, on_wait=None):
     """Compatibility spelling for an engine session under the shared GPU guard."""
     from clapperboard.gpu_process import guarded_process
     return guarded_process(engine=engine, timeout=timeout, vram_mib=vram_mib,

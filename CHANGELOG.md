@@ -1,5 +1,16 @@
 # 變更紀錄 / Changelog
 
+## 3.1.0（2026-12-06）
+
+- 引擎與模型：Studio 新增「引擎與模型」頁，顯示 ComfyUI 狀態、本機搜尋結果、手動指定與模型缺漏；CLI 對應 `clapperboard dependencies status|use-comfyui|install-comfyui|download-model`。
+- ComfyUI 搜尋：`clapperboard comfyui locate [--save]` 尋找既有安裝並寫入 `config/tools.local.json`，排除 `D:\LS5`。
+- ComfyUI 一鍵安裝（選配，需同意）：以 uv 建立獨立 Python 3.12 環境，依顯示卡驅動的 CUDA 版本選擇相容 PyTorch（cu130→cu126，無 NVIDIA 時用 CPU 版），已有 ComfyUI 時不重複安裝。
+- 模型下載（選配，需同意授權）：僅提供有固定來源、校驗值與授權全文的模型，下載後逐檔校驗。
+- Tela `engine.tela` v0.4.11（選配）：支援 t2v、i2v、flf、ref、still，提供 H3 結構化提示與 5+17n 原生影格格點。以 anchors、head、tail、retime 對齊交付時間線與音訊，並自動搜尋本機 Qwen2 tokenizer。
+- 模型容量：單一模式的必要推論權重以 64 GB 為常規門檻。大型堆疊須明確指定 `--allow-large`，並申請較大的 RAM 租約。
+- GPU 仲裁：工作透過共用佇列等待有效持鎖者釋放資源。
+- `h3-ncnn-vulkan` 經評估未採用，候選僅有 118.7 GiB BF16 權重，已移出現役選項。
+
 ## 3.0.1（2026-12-06）
 
 修正版，功能凍結。

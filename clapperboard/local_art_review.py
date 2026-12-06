@@ -80,7 +80,7 @@ def video_frames(path, times, directory, checksum):
 
 
 @contextmanager
-def _basalt(directory, provenance, *, gpu_wait_seconds=gpu.DEFAULT_WAIT, prefix_cache=False):
+def _basalt(directory, provenance, *, gpu_wait_seconds=gpu.PATIENT, prefix_cache=False, max_context=None):
     config = ai_review.preflight(verify_model_hash=True)
     if config["status"] != "READY":
         raise ProduceError("Basalt preflight blocked: " + ", ".join(config["blockers"]))
@@ -104,6 +104,8 @@ def _basalt(directory, provenance, *, gpu_wait_seconds=gpu.DEFAULT_WAIT, prefix_
         request = Request(base + "/health", headers={"Authorization": f"Bearer {token}"})
         command = list(config["serve_command"])
         command[command.index("--port") + 1] = str(port)
+        if max_context:
+            command[command.index("--max-context") + 1] = str(int(max_context))
         if prefix_cache:
             command[command.index("--prompt-cache") + 1] = "2"
             command.extend(("--prompt-cache-root", "32", "--prompt-cache-every", "512"))
@@ -208,7 +210,7 @@ def plan(task, context, schema, options):
         finally:
             provenance["inference_wall_seconds"] = round(time.monotonic() - started, 3)
 
-    wait = context.get("gpu_wait_seconds", gpu.DEFAULT_WAIT)
+    wait = context.get("gpu_wait_seconds", gpu.PATIENT)
     if batch := options.get("batch"):
         context["session_id"] = "clapperboard-staged"
         result = invoke(batch.connect(options["progress_dir"], provenance, wait))

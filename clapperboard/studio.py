@@ -1421,7 +1421,7 @@ def page(work_id: str, params: dict, token: str) -> str:
 value="{escape(reviewer)}" autocomplete="name"></label>
 <button>套用</button>
 </form>
-<nav aria-label="工作區"><a href="#review">審閱</a><a href="#assembly">組片</a><a href="/workflow">工作流</a><a href="/delivery">交付</a><a href="/theater">劇場</a>
+<nav aria-label="工作區"><a href="#review">審閱</a><a href="#assembly">組片</a><a href="/workflow">工作流</a><a href="/delivery">交付</a><a href="/theater">劇場</a><a href="/dependencies">引擎與模型</a>
 <a href="#audio-check">音訊</a><a href="#subtitles">字幕</a>
 <button type="button" id="theme" hidden>淺色主題</button>
 <button type="button" id="shortcuts-button" aria-label="快捷鍵速查" hidden>?</button></nav>
@@ -1817,6 +1817,75 @@ def workflow_target(work_id, target=""):
     if target not in WORKFLOW_TARGETS:
         raise ValueError("請選擇本機 ComfyUI 或 Comfy Cloud。")
     return target
+
+
+def dependencies_page(token, *, result=None):
+    from clapperboard import dependencies
+
+    info = dependencies.status()
+    comfy, hw = info["comfyui"], info["hardware"]
+    job = comfy["install"]
+    state = "可用" if comfy["available"] else "未設定"
+    found = "".join(
+        f'<li><code>{escape(item["comfyui"])}</code> · {"可用" if item["usable"] else "缺 Python"}'
+        + (f'<form class="toolbar" action="/dependencies" method="post">{hidden({"token": token, "action": "use", "path": item["comfyui"], "python": item["python"]})}'
+           '<button>使用此 ComfyUI</button></form>' if item["usable"] else "") + "</li>"
+        for item in comfy["found"]) or '<li class="muted">常見位置找不到既有 ComfyUI。</li>'
+    install = ""
+    if not comfy["available"] and not any(item["usable"] for item in comfy["found"]):
+        install = (f'<form class="toolbar" action="/dependencies" method="post">{hidden({"token": token, "action": "install"})}'
+                   '<label><input type="checkbox" name="consent" value="yes" required> 同意下載 ComfyUI（GPL-3.0）與相容的 PyTorch，約 3–6 GB</label>'
+                   '<button>一鍵安裝 ComfyUI</button></form>')
+    gpu = f'{escape(hw["gpu"])} · CUDA {escape(hw["cuda"])}' if hw["gpu"] else "未偵測到 NVIDIA 顯示卡，將安裝 CPU 版"
+    job_line = (f'<p>安裝狀態：{escape(job.get("state"))}{" · " + escape(job["error"]) if job.get("error") else ""}'
+                f'{" · 記錄 <code>" + escape(job["log"]) + "</code>" if job.get("log") else ""}</p>' if job.get("state") != "idle" else "")
+    tela_info = info["tela"]
+    tela_state = "已安裝" if tela_info["installed"] else "未安裝"
+    tela_modes = []
+    for name, mode in tela_info["modes"].items():
+        if mode["available"]:
+            status = "可用"
+        elif mode["missing"]:
+            status = "缺少 " + "、".join(mode["missing"])
+        else:
+            status = "未安裝"
+        tela_modes.append(f'<li>{escape(name)} · {escape(status)}</li>')
+    tela_install = ""
+    if not tela_info["installed"]:
+        tela_install = (
+            f'<form class="toolbar" action="/dependencies" method="post">{hidden({"token": token, "action": "install-tela"})}'
+            '<label><input type="checkbox" name="consent" value="yes" required> 已閱讀並同意 Tela 與 MiniMax-H3 授權</label>'
+            '<button>安裝 Tela</button></form>')
+    profiles = "".join(
+        f'<li>{escape(name)} · {"齊全" if p["available"] else "缺 " + str(len(p["missing_or_invalid"])) + " 個權重"}</li>'
+        for name, p in info["profiles"].items())
+    downloads = "".join(
+        f'<li>{escape(name)} · {escape(m["license"])} · <a href="{escape(m["license_url"])}">授權全文</a> · '
+        + ("已安裝" if m["installed"] else
+           f'<form class="toolbar" action="/dependencies" method="post">{hidden({"token": token, "action": "download", "model": name})}'
+           '<label><input type="checkbox" name="consent" value="yes" required> 已閱讀並同意授權</label><button>下載</button></form>')
+        + "</li>" for name, m in info["downloads"].items())
+    dl = info["download_job"]
+    dl_line = (f'<p>下載狀態：{escape(dl.get("model"))} {escape(dl.get("state"))}{" · " + escape(dl["error"]) if dl.get("error") else ""}</p>'
+               if dl.get("state") != "idle" else "")
+    notice = f'<p class="panel">{escape(result)}</p>' if result else ""
+    return f"""<!doctype html>
+<html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>引擎與模型</title><style>{studio_style()}</style></head><body><main>
+<header class="creation panel"><div><p class="brand">拍板 Studio</p><h1>引擎與模型</h1><p>選配元件只在你同意後下載，既有安裝優先沿用。</p></div>
+<nav><a href="/">返回作品</a><a href="/dependencies">重新整理</a></nav></header>{notice}
+<section class="panel"><h2>ComfyUI · {state}</h2><p>目前設定 <code>{escape(comfy["path"])}</code></p><p>顯示卡：{gpu}</p>{job_line}
+<h3>本機搜尋結果</h3><ul>{found}</ul>
+<h3>手動指定</h3><form class="toolbar" action="/dependencies" method="post">{hidden({"token": token, "action": "use"})}
+<label>ComfyUI 目錄<input name="path" required maxlength="400"></label><label>Python（選填）<input name="python" maxlength="400"></label><button>儲存</button></form>
+{install}</section>
+<section class="panel"><h2>Tela 引擎</h2><p>{tela_state} · {escape(tela_info["version"])}</p>
+<p><code>{escape(tela_info["binary"])}</code></p>
+<p>{escape(tela_info["license"])} <a href="{escape(tela_info["license_url"])}">授權全文</a></p>
+<ul>{"".join(tela_modes)}</ul>{tela_install}</section>
+<section class="panel"><h2>模型</h2><p>模型根目錄 <code>{escape(info["models_root"])}</code></p><ul>{profiles}</ul>
+<p class="muted">缺少的權重請依授權自行取得，放入模型根目錄後執行「環境檢查」。下列模型有固定來源與校驗值，可直接下載：</p><ul>{downloads}</ul>{dl_line}</section>
+</main></body></html>"""
 
 
 def workflow_catalog(work_id, target, classes=None):
@@ -2301,6 +2370,13 @@ class StudioHandler(BaseHTTPRequestHandler):
             self.send_audio(params.get("audio", ""))
         elif target.path == "/asset-preview" and params.keys() == {"id"}:
             self.send_asset_preview(params["id"])
+        elif target.path == "/dependencies":
+            try:
+                body = dependencies_page(self.server.token).encode("utf-8")
+            except DATA_ERRORS as exc:
+                self.reply(400, escape(exc).encode("utf-8"), "text/plain; charset=utf-8")
+                return
+            self.reply(200, body, "text/html; charset=utf-8")
         elif target.path == "/theater":
             try:
                 body = theater_page(self.server.work_id, params, self.server.token).encode("utf-8")
@@ -2328,7 +2404,7 @@ class StudioHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.route_allowed():
             return
-        if self.path not in ("/review", "/art-review", "/director", "/director/consult", "/director/delegate", "/workflow", "/delivery", "/theater", *EXTERNAL_ROUTES):
+        if self.path not in ("/review", "/art-review", "/director", "/director/consult", "/director/delegate", "/workflow", "/delivery", "/theater", "/dependencies", *EXTERNAL_ROUTES):
             self.reply(404)
             return
         origin = self.headers.get("Origin")
@@ -2351,6 +2427,32 @@ class StudioHandler(BaseHTTPRequestHandler):
         token = form.get("token", "")
         if not token.isascii() or not secrets.compare_digest(token, self.server.token):
             self.reply(403)
+            return
+        if self.path == "/dependencies":
+            from clapperboard import dependencies
+            try:
+                action = form.get("action")
+                if action == "use":
+                    dependencies.set_comfyui(form["path"], form.get("python") or None)
+                    message = "已儲存 ComfyUI 設定。"
+                elif action == "install" and form.get("consent") == "yes":
+                    dependencies.start(dependencies.install_comfyui)
+                    message = "已開始安裝 ComfyUI，完成前可重新整理查看狀態。"
+                elif action == "install-tela" and form.get("consent") == "yes":
+                    from clapperboard import tela
+
+                    dependencies.start(tela.install)
+                    message = "已開始安裝 Tela。"
+                elif action == "download" and form.get("consent") == "yes":
+                    dependencies.start(dependencies.download_model, form["model"])
+                    message = "已開始下載模型。"
+                else:
+                    raise ValueError("需要勾選同意")
+                body = dependencies_page(self.server.token, result=message).encode("utf-8")
+            except (*DATA_ERRORS, KeyError) as exc:
+                self.show_error(400, str(exc))
+                return
+            self.reply(200, body, "text/html; charset=utf-8")
             return
         if self.path == "/theater":
             try:

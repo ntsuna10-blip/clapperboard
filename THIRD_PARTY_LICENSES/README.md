@@ -43,7 +43,8 @@ are outside the reviewed package. [GNU licensing FAQ](https://www.gnu.org/licens
 | CPython, setuptools and installed Python distributions | external | User-provisioned Python and build environment. Versions/licenses for each recorded distribution in [code audit](code.md). Older 2.1.x archives have separate obligations. |
 | Blender | external | GPL-3.0-or-later, user-installed process. Local bpy worker code ships with Clapperboard. |
 | FFmpeg/ffprobe, imageio-ffmpeg's executable and OpenCV's media library | external | External process/wrappers. Individual builds, shared-library terms and historic FFmpeg source offer are documented in [code audit](code.md). |
-| ComfyUI | external | GPL-3.0-or-later process/API. Custom nodes and workflow weights have independent terms. |
+| ComfyUI v0.45.0 | external | GPL-3.0-or-later process/API. The optional one-click installer reuses a local installation or creates a managed Python environment. Custom nodes and workflow weights have independent terms. |
+| Tela v0.4.11 | external | Sfumato Source-Available Community License 1.0. Available through an optional consent-based installer with pinned downloads. MiniMax-H3 weights follow separate terms. See [code audit](code.md). |
 | Krea2Edit custom node | external | Apache-2.0 source grant for the node. The Identity Edit V2 weights and outputs follow separate conditions. |
 | Basalt and CUDA | external | MIT engine with its upstream notices and separate NVIDIA runtime terms. |
 | three.js and Chrome | external | MIT library and browser's own terms. Private Dimension Zero path. |
@@ -57,7 +58,7 @@ are outside the reviewed package. [GNU licensing FAQ](https://www.gnu.org/licens
 | ACE-Step 1.5 Turbo, Stable Audio 3 Small SFX, T5Gemma | external | Component-specific MIT or custom conditions in [model inventory](models.md). Stable Audio entry records historical validation. |
 | TripoSR, TripoSG, BiRefNet, Real-ESRGAN weights | external | Exact artifact licenses and test scope in [model inventory](models.md). |
 | HunyuanVideo-Foley XL | external | Custom territorial terms and supporting-weight grants. Downloaded candidate, unadopted. |
-| MiniMax H3 | external | Custom territorial and commercial terms. Evaluated NCNN route unadopted. |
+| MiniMax-H3 | external | Tela uses separately provisioned weights under the applicable model terms. See [model inventory](models.md). The evaluated NCNN route remains historical. |
 | Four Krea Turbo Studio images | external | Local copies with TEST_ONLY/PENDING receipts. Studio defaults to core CSS and optionally reads separately supplied hash-matching files. No package copies. |
 | Private Dimension Zero source/film, Poly Haven HDRI, terrain tiles and fonts | external | Private work materials remain outside package artifacts. For reusable inputs credit sources and verify individual grants. |
 | PicoTrex and ZeroLu prompt caches | external | Local caches only. Their code/text notices are documented; separately authored examples and imagery need individual review. |

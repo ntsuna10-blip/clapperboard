@@ -251,8 +251,8 @@ def doctor_repairs(checks: dict) -> list[str]:
     if not checks["knowledge"]["available"]:
         hints.append("確認 Git checkout 包含 knowledge/INDEX.md，再執行 clapperboard doctor。")
     if not checks["comfyui"]["available"]:
-        hints.append("如需本機生圖，依 checks.comfyui.missing 補齊 ComfyUI 與其 Python 環境，"
-                     "再執行 clapperboard doctor。")
+        hints.append("如需本機生圖，已安裝 ComfyUI 時執行 clapperboard comfyui locate --save 自動尋找並寫入設定；"
+                     "否則依 checks.comfyui.missing 補齊 ComfyUI 與其 Python 環境，再執行 clapperboard doctor。")
     models = checks["models"]
     if not models["available"] or any(not group["available"] for group in models.get("profiles", {}).values()):
         hints.append("如需本機模型，將已授權的權重按 checks.models.weights 的相對路徑放入模型根目錄，再執行 "

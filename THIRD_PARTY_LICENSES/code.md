@@ -372,3 +372,12 @@ The two core ZIPs carry 40 identical pins. The local v2.1.0g candidate carries 3
 | typing-inspection | 0.4.5 | MIT | yes | [Upstream](https://github.com/pydantic/typing-inspection) |
 | typing_extensions | 4.16.0 | PSF-2.0 | yes | [Upstream](https://github.com/python/typing_extensions) |
 | uvicorn | 0.54.0 | BSD-3-Clause | yes | [Upstream](https://github.com/Kludex/uvicorn) |
+
+## Optional external engines (3.1.0)
+
+These engines run as external processes under the shared GPU lease and stay outside Clapperboard packages. The optional installers obtain the specified upstream releases with user consent.
+
+| Engine | Upstream | License | Pinned release / SHA-256 | Notes |
+|---|---|---|---|---|
+| `engine.tela` | [sfumato-ai/tela](https://github.com/sfumato-ai/tela) | Sfumato Source-Available Community License 1.0 (not GPL-compatible; external interface only) | `v0.4.11`, windows zip `ee8327bd9f0ef267f01377f3daf216c4cc4a340d9f11370a5ebedd84958620fa`, w4a4 dll `89185f64d9551b9e45daa474f55fb4981e2d807f70c9c401d006da45aa51e4d0` | The free grant covers individuals for personal or non-commercial use, qualifying research institutions for non-commercial research or education, and entities with annual revenue and cumulative external funding each below USD 1M. The installer verifies both asset digests. Model terms apply independently. [Pinned Tela terms](https://github.com/sfumato-ai/tela/blob/v0.4.11/LICENSE) |
+| ComfyUI one-click install | [Comfy-Org/ComfyUI](https://github.com/Comfy-Org/ComfyUI) | [GPL-3.0-or-later](https://github.com/Comfy-Org/ComfyUI/blob/v0.45.0/LICENSE) | tag `v0.45.0` | PyTorch wheel chosen from the driver's CUDA version; uv (Apache-2.0/MIT) downloads a managed Python 3.12. |

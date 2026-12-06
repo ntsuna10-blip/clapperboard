@@ -54,7 +54,7 @@ def main(argv=None):
     group.add_argument("--track-seeds", type=Path, help="首幀物件 ID 對應至像素 xyxy 框的 JSON")
     parser.add_argument("--provider", default=BUILTIN)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
-    parser.add_argument("--wait-gpu", type=float, default=gpu.DEFAULT_WAIT, metavar="SECONDS",
+    parser.add_argument("--wait-gpu", type=float, default=gpu.PATIENT, metavar="SECONDS",
                         help="GPU 租約最長等待秒數（預設 %(default)s 秒，0 只試一次）")
     args = parser.parse_args(argv)
     frames_path = args.frames.resolve(strict=True)

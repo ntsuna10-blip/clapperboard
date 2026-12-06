@@ -1,5 +1,6 @@
 param([Parameter(Mandatory)][string]$Dest)
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 $bin = Join-Path $Dest 'bin'
 if (Test-Path (Join-Path $bin 'ffmpeg.exe')) { exit 0 }
 $url = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-gpl-8.1.zip'

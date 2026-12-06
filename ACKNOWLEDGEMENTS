@@ -13,6 +13,8 @@
 | 第一方沿革 | LS5 是林宏達的前作。拍板沿用已記錄的供應鏈守門規則。已測製片路徑有獨立性收據。 |
 | AI 協作 | Antigravity 協助藝術與 Studio 設計指導，以及本次文件草擬。部分藝術準則已存入 art-lesson。Codex 和 Claude 的協作可由 Git 與專案紀錄查證。 |
 
+感謝 Sfumato AI 的 Tela v0.4.11、Comfy-Org 的 ComfyUI v0.45.0，以及 MiniMax 和權重轉換與發布者。兩套引擎皆可由使用者同意後選配安裝，引擎與模型權重皆獨立於拍板發行包，各依其授權。
+
 持久劇場的設計參考包括 Bazel Skyframe、OpenTimelineIO、OpenUSD、Graphiti、GraphRAG、LightRAG、RAPTOR、Fast Downward、TOON 與 LLMLingua。來源與各自授權見 THIRD_PARTY_LICENSES/research.md。
 
 詳細署名、來源網址、固定版本與條款見 THIRD_PARTY_LICENSES/README.md。實際 Git 作者見 CONTRIBUTORS。

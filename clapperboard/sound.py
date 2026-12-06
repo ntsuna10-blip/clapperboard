@@ -12,7 +12,7 @@ import sys
 import time
 
 from clapperboard import audio_check, gpu_process, headless, plugins, scene_plan, work
-from clapperboard.gpu import GPUQueueTimeout
+from clapperboard.gpu import PATIENT, GPUQueueTimeout
 from clapperboard.produce import FFMPEG, FFPROBE, ProduceError, _lock_guard, sha256, write_json
 
 SCHEMA = "clapperboard-sound/1"
@@ -204,7 +204,7 @@ def main(argv=None):
         command.add_argument("run_id")
         if name == "generate":
             command.add_argument("--seed", type=int, default=1701)
-            command.add_argument("--wait-gpu", type=int, default=900, metavar="SECONDS")
+            command.add_argument("--wait-gpu", type=float, default=PATIENT, metavar="SECONDS")
     args = parser.parse_args(argv)
     try:
         result = (run_score(args.work, args.run_id, args.seed, args.wait_gpu) if args.action == "generate"

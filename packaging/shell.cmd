@@ -1,4 +1,4 @@
 @echo off
 set "PATH=%~dp0;%PATH%"
 cd /d "%USERPROFILE%"
-echo 拍板 Clapperboard 3.0.1 — 輸入 clapperboard --help 查看指令
+echo 拍板 Clapperboard 3.1.0 — 輸入 clapperboard --help 查看指令

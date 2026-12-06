@@ -70,7 +70,7 @@ class ObservedLaunchTest(unittest.TestCase):
                   patch.object(gpu_process, "guarded_process", wraps=gpu_process.guarded_process) as acquire):
                 with self.assertRaises(subprocess.CalledProcessError) as error:
                     observed.main([str(frames), str(run), "--device", "cuda", "--prompt", "test"])
-            acquire.assert_called_once_with(engine="observe", timeout=gpu.DEFAULT_WAIT)
+            acquire.assert_called_once_with(engine="observe", timeout=gpu.PATIENT)
             self.assertEqual(error.exception.returncode, 7)
             self.assertEqual((run / "worker.log").read_text(encoding="utf-8").strip(), "fixture output")
             launch = json.loads(launch_path.read_bytes())

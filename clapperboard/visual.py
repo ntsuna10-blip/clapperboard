@@ -30,8 +30,9 @@ ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "knowledge" / "visual"
 AUDIENCE_INDEX = ROOT / "knowledge" / "research" / "audience" / "records.jsonl"
 AUDIENCE_REPORT = ROOT / "CLAPPERBOARD_AUDIENCE_RESEARCH_60_ROUNDS.md"
-RUNTIME = ROOT / "runtime" / "comfyui-v0.45.0"
-DEFAULT_PYTHON = ROOT / "runtime" / "comfy-python" / "Scripts" / "python.exe"
+from clapperboard.comfy_locate import configured as _comfy_configured
+
+RUNTIME, DEFAULT_PYTHON = _comfy_configured(ROOT)
 MODEL_FILES = {
     "unet_name": "diffusion_models/krea2_turbo_fp8_scaled.safetensors",
     "clip_name": "text_encoders/qwen3vl_4b_fp8_scaled.safetensors",
