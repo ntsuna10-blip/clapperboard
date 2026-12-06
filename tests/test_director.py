@@ -169,6 +169,10 @@ class TestDirector(unittest.TestCase):
         self.assertEqual(prompt["delegate_guidance"], guidance)
         self.assertEqual(plan, expected_plan)
         self.assertEqual(report["status"], "OK")
+        attempts = report["director"].pop("attempts")
+        self.assertEqual([(row["task"], row["provider"]) for row in attempts],
+                         [("retrieval", "openai-compatible"), ("direct", "antigravity")])
+        self.assertTrue(all(row["elapsed_seconds"] >= 0 for row in attempts))
         self.assertEqual(report["director"], {
             "selection_revision": 4,
             "stage_providers": {"plan": {"provider": "antigravity", "reason": "primary_director"}},
@@ -228,10 +232,14 @@ class TestDirector(unittest.TestCase):
 
             with (patch.object(ai_review, "post_chat", side_effect=AssertionError("No repeat call")),
                   patch.object(director_providers, "cli_run", side_effect=AssertionError("No Antigravity call")),
-                  patch.object(director.scene_builder, "build", side_effect=fixture_build) as build):
+                  patch.object(director.scene_builder, "build", side_effect=fixture_build) as build,
+                  patch("clapperboard.theater_semantics.prepare_props",
+                        return_value={"status": "AWAITING_PROP_REFERENCE"}) as prepare):
                 first = director.direct("quota-plan", library=library)
                 second = director.direct("quota-plan", library=library)
                 build.assert_called_once()
+                self.assertEqual(prepare.call_count, 2)
+                self.assertEqual(first["prop_preparation"], second["prop_preparation"])
             self.assertEqual(first["report"], second["report"])
             self.assertNotIn("mode", first["director"])
             self.assertEqual(first["director"]["provider"]["name"], "antigravity")

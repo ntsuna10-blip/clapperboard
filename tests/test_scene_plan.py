@@ -61,7 +61,9 @@ class TestScenePlan(unittest.TestCase):
         schema = plan_fit.review_schema(("fit",), ("shot_8",))
         for decision in ({"decision": "ADOPT", "reason": "The framing reads clearly."},
                          {"decision": "REVISE", "reason": "The fox is clipped.", "shot": "shot_8",
-                          "region": "right edge", "change": "Move the fox left."}):
+                          "region": "right edge", "change": "Move the fox left.",
+                          "failures": [{"code": "spatial", "action": "fix_layout", "element": "fox",
+                                        "shot": "shot_8", "frame": 0, "input": "scene layout block"}]}):
             director_providers.check_shape({"fit": decision}, schema)
             scene_plan._validate_shape({"fit": decision}, schema, "review")
         with self.assertRaises(ValueError):

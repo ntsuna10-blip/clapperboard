@@ -56,6 +56,21 @@ class TestDirectorReceipts(unittest.TestCase):
             list(executor.map(lambda _: director_receipts.reuse(self.work_id, self.key), range(24)))
         self.assertEqual(director_receipts.load(self.work_id, self.key)["reused"], 24)
 
+    def test_transient_read_lock_keeps_a_valid_receipt_reusable(self):
+        director_receipts.save(self.work_id, self.key, self.task, {"shots": []}, {"provider": "example"})
+        original = Path.read_bytes
+        attempts = []
+
+        def flaky(path):
+            if path == self.path and not attempts:
+                attempts.append(path)
+                raise PermissionError(13, "file is locked")
+            return original(path)
+
+        with patch.object(Path, "read_bytes", flaky):
+            self.assertIsNotNone(director_receipts.reuse(self.work_id, self.key))
+        self.assertEqual(director_receipts.load(self.work_id, self.key)["reused"], 1)
+
     def test_pending_can_be_completed_and_hides_raw_provider_error(self):
         command = ["python", "-m", "clapperboard", "direct", self.work_id]
         director_receipts.pending(self.work_id, self.key, self.task, command, "quota")

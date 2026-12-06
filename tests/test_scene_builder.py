@@ -148,9 +148,53 @@ assert texture.name == 'CopperPixel' and texture.packed_file and tuple(texture.s
                                      "--python-exit-code", "1", "--python-expr", script], capture_output=True,
                                     encoding="utf-8", errors="replace", timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            (second / "assets" / "prop.glb").write_bytes(b"changed")
+            snapshot = scene_builder.asset_snapshot(second, "prop", plan["objects"][0]["asset"])
+            snapshot.write_bytes(b"changed")
             with self.assertRaisesRegex(ValueError, "Asset changed"):
                 storyboard_renderer.verify_inputs(provenance)
+
+    def test_repeated_asset_is_staged_once_and_instanced(self):
+        blender = local_blender()
+        if not blender.is_file():
+            self.skipTest("Local Blender is required")
+        locked = dict(fps=24, frames=24, width=320, height=180, cover={})
+        triangle = struct.pack("<24f", 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1,
+                               0, 0, 1, 0, 0, 1)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            write_glb(root / "prop.glb", {
+                "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+                "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+                "buffers": [{"byteLength": 36}],
+                "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36}],
+                "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                               "min": [0, 0, 0], "max": [0, 1, 0]}],
+            }, triangle)
+            checksum = hashlib.sha256((root / "prop.glb").read_bytes()).hexdigest()
+            plan = sample_plan()
+            asset = {"path": "prop.glb", "sha256": checksum, "source": "Test artist", "license": "Owned"}
+            plan["objects"] = [
+                {"id": "first", "asset": dict(asset), "location": [1, 2, 3], "rotation_deg": [0, 0, 0],
+                 "scale": [1, 1, 1]},
+                {"id": "second", "asset": dict(asset), "location": [4, 5, 6], "rotation_deg": [0, 0, 0],
+                 "scale": [1, 1, 1]},
+            ]
+            record = scene_builder.build(plan, locked, root, str(blender), root)
+            self.assertEqual(len(record["assets"]), 2)
+            self.assertEqual(len(list((root / "assets").glob("*"))), 1)
+            script = """
+import bpy
+first = bpy.context.scene.objects['Asset:first']
+second = bpy.context.scene.objects['Asset:second']
+assert first.instance_collection is second.instance_collection
+assert tuple(first.location) == (1, 2, 3) and tuple(second.location) == (4, 5, 6)
+meshes = [obj for obj in bpy.data.objects if obj.type == 'MESH']
+assert len(meshes) == 1 and len(meshes[0].data.polygons) == 1
+"""
+            result = subprocess.run([str(blender), "--background", str(root / "scene.blend"),
+                                     "--python-exit-code", "1", "--python-expr", script], capture_output=True,
+                                    encoding="utf-8", errors="replace", timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_thirds_offsets_project_to_the_named_side(self):
         blender = local_blender()

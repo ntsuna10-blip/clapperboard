@@ -152,10 +152,6 @@ def system_guard():
     return (directory / ".clapperboard-gpu.guard").open("a+b")
 
 
-def gpu_lease():
-    return gpu.gpu_lease("blender")
-
-
 def _same_process(record):
     started = work.process_started(record["pid"])
     return started is not None and abs(started - record["started_epoch"]) < 1

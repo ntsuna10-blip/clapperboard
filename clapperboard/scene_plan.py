@@ -4,6 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 import hashlib
 import json
+import lzma
 import math
 import re
 from pathlib import PurePosixPath
@@ -232,11 +233,80 @@ def response_schema(fixed: dict, *, shot_only: bool = False, version: str = SCHE
     return result
 
 
+def shot_type(shot: dict) -> str:
+    """Stable shot-type key for the experience index: shot size plus camera movement."""
+    return f"{shot.get('shot_size', 'unknown')}/{(shot.get('movement') or {}).get('type', 'static')}"
+
+
+MDL_VIOLATION_BYTES = 512
+
+
+def plan_signature(plan: dict) -> dict:
+    """Shortest description of what a plan asserts (D1): repeated motifs collapse under compression."""
+    return {
+        "shots": [[shot["id"], shot.get("shot_size"), (shot.get("movement") or {}).get("type"),
+                   (shot.get("framing") or {}).get("rule"), shot.get("subject_id"), shot.get("lens_mm")]
+                  for shot in plan.get("shots", [])],
+        "objects": sorted(object["id"] for object in plan.get("objects", [])),
+        "materials": sorted(material["id"] for material in plan.get("materials", [])),
+        "lights": sorted(light["id"] for light in plan.get("lights", [])),
+        "continuity": sorted((row.get("id") if isinstance(row, dict) else row)
+                              for row in (plan.get("object_continuity") or {}).get("objects", [])),
+    }
+
+
+def signature_bytes(plan: dict) -> int:
+    return len(lzma.compress(canonical(plan_signature(plan))))
+
+
+def mdl_violations(plan: dict, specs=()) -> list[str]:
+    """Spec breaches that a shorter plan must not win by (D1 penalty)."""
+    issues = []
+    shots = {shot.get("id") for shot in plan.get("shots", [])}
+    for shot in plan.get("shots", []):
+        if not shot.get("shot_size"):
+            issues.append(f"{shot.get('id')}: missing shot_size")
+        if not (shot.get("movement") or {}).get("type"):
+            issues.append(f"{shot.get('id')}: missing movement")
+        if not (shot.get("framing") or {}).get("rule"):
+            issues.append(f"{shot.get('id')}: missing framing rule")
+    objects = {row["id"] for row in plan.get("objects", [])}
+    continuity = {(row.get("id") if isinstance(row, dict) else row)
+                  for row in (plan.get("object_continuity") or {}).get("objects", [])}
+    for spec in specs:
+        if spec.get("kind") == "prop" and spec.get("prop"):
+            if spec["prop"] not in objects:
+                issues.append(f"prop {spec['prop']} is missing from the scene")
+            elif spec["prop"] not in continuity:
+                issues.append(f"prop {spec['prop']} has no continuity contract")
+        if spec.get("kind") == "light" and not plan.get("lights"):
+            issues.append("light spec has no scene light")
+        if spec.get("kind") == "composition" and spec.get("shot") and spec["shot"] not in shots:
+            issues.append(f"composition refers to missing shot {spec['shot']}")
+    return issues
+
+
+def mdl_scores(plans, specs=()) -> list[dict]:
+    """Compressed signature plus a penalty per spec violation; lower is preferred (D1)."""
+    result = []
+    for index, plan in enumerate(plans):
+        size = signature_bytes(plan)
+        violations = mdl_violations(plan, specs)
+        result.append({"index": index, "signature_bytes": size, "violations": violations,
+                       "score": size + MDL_VIOLATION_BYTES * len(violations)})
+    return result
+
+
+def mdl_choice(plans, specs=()):
+    scores = mdl_scores(plans, specs)
+    best = min(scores, key=lambda row: (row["score"], row["index"]))
+    return {**best, "scores": scores}
+
+
 def require_model_camera(shot: dict) -> None:
     missing = sorted(set(MODEL_CAMERA_FIELDS) - shot.keys())
     if missing:
         raise ValueError(f"{shot['id']}: model must supply {', '.join(missing)}")
-
 
 
 def _validate_shape(value, rule, label):

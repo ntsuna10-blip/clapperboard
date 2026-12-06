@@ -1,4 +1,5 @@
 """Render scene layers and constrain an existing workflow result to the authored scope."""
+from hashlib import sha256 as sha256_bytes
 from pathlib import Path
 import json
 import subprocess
@@ -47,12 +48,10 @@ def _rendered_plate(work_id, take, spec, shot_id, frame, scene_sha256):
 
 
 def layers(work_id, shot_id, run, frame=None, width=None, height=None, from_take=None):
+    from clapperboard import theater_semantics
+
     spec, source, plan, shot = _source(work_id, shot_id)
-    blender = work.configured_tools(["blender"])["blender"]
-    config = storyboard_renderer.configuration(spec, source, blender, {
-        "module_sha256": sha256(Path(storyboard_renderer.__file__)),
-    })["plugins"]["renderer"]
-    scene, plan_file = config["scene"], config["scene_plan"]
+    props = theater_semantics.generation_props(work_id, shot_id, spec=spec).get(shot_id, {})
     width = spec["locked"]["width"] if width is None else width
     height = spec["locked"]["height"] if height is None else height
     if not (4 <= width <= spec["locked"]["width"] and 4 <= height <= spec["locked"]["height"]):
@@ -62,6 +61,11 @@ def layers(work_id, shot_id, run, frame=None, width=None, height=None, from_take
     frame = (shot["start"] + shot["end"] - 1) // 2 if frame is None else frame
     if not shot["start"] <= frame < shot["end"]:
         raise ValueError("Frame is outside the selected shot")
+    blender = work.configured_tools(["blender"])["blender"]
+    config = storyboard_renderer.configuration(spec, source, blender, {
+        "module_sha256": sha256(Path(storyboard_renderer.__file__)),
+    }, resolve_device=False)["plugins"]["renderer"]
+    scene, plan_file = config["scene"], config["scene_plan"]
     base_plate = None
     if from_take is not None:
         if [width, height] != [spec["locked"]["width"], spec["locked"]["height"]]:
@@ -72,17 +76,18 @@ def layers(work_id, shot_id, run, frame=None, width=None, height=None, from_take
     with visual.exclusive(run / ".decision.lock"):
         receipt = run / "receipt.json"
         script = Path(__file__).with_name("motion_controls.py")
-        protected = scene_state.persistent_ids(plan)
+        protected = scene_state.persistent_ids(plan, props.get("objects", {}))
         strategy = shot.get("production_strategy") or {}
         binding = {"work": work_id, "shot": shot_id, "frame": frame, "world_state_sha256": scene_state.authority(plan),
-                   "layer_renderer_sha256": sha256(script),
+                   "layer_renderer_sha256": sha256(script), "blender": config["blender"],
                    "scene_sha256": scene["sha256"], "plan_sha256": plan_file["sha256"], "dimensions": [width, height]}
+        if props:
+            binding["prop_constraints"] = props
         if base_plate:
             binding["source_take"] = {"id": from_take, "path": str(base_plate[0]), "sha256": base_plate[1]}
         if receipt.is_file():
             prior = visual.load(receipt)
-            prior_binding = prior["binding"] | {"layer_renderer_sha256": binding["layer_renderer_sha256"]}
-            if (prior_binding != binding or set(protected) - prior["masks"].keys()
+            if (prior["binding"] != binding or set(protected) - prior["masks"].keys()
                     or protected and strategy.get("allow") and not ("edit_mask" in prior or "edit_scope" in prior)):
                 raise ValueError("Layer run ID is already bound to different inputs")
             _layer_paths(run, prior)
@@ -92,6 +97,8 @@ def layers(work_id, shot_id, run, frame=None, width=None, height=None, from_take
             command = [blender, "--background", scene["path"], "--disable-autoexec", "--python-exit-code", "1",
                        "--python", str(script), "--", plan_file["path"], shot_id, str(target), str(width),
                        str(height), "layers", str(frame)]
+            if props:
+                command.append(",".join(sorted(props["objects"])))
             with (run / "blender.log").open("ab") as log:
                 code = subprocess.run(headless.command(command, blender=blender), stdout=log, stderr=subprocess.STDOUT,
                                       **headless.options(), check=False).returncode
@@ -103,6 +110,9 @@ def layers(work_id, shot_id, run, frame=None, width=None, height=None, from_take
                     or data["scene_plan"]["sha256"] != binding["plan_sha256"]
                     or data["outputs"]["layers"]["frame"] != frame or data["dimensions"] != [width, height]):
                 raise ValueError("Blender layer receipt does not match the requested frame and scene")
+            if props and (set(data["protected_objects"]) != set(protected)
+                          or set(protected) - data["layers"]["masks"].keys()):
+                raise ValueError("Blender did not capture the complete persistent prop masks")
             record = {"schema": 1, "kind": "blender-scene-layers", "purpose": visual.CONTROL_VISUAL,
                       "binding": binding, "base": data["outputs"]["layers"],
                       "masks": data["layers"]["masks"], "depth": data["layers"]["depth"]}
@@ -176,16 +186,105 @@ def _edit_scope(directory, record, strategy, protected, *, allow_empty=False):
     return mask, scene_state.protected_masks(front, protected, through)
 
 
+def motion_layers(work_id, shot, plan, props, size, directories, *, scene_sha256=None):
+    """Bind one native scene-layer receipt to every frame of the authored shot."""
+    frames = range(shot["start"], shot["end"])
+    if len(directories) != len(frames):
+        raise ValueError("Protected motion requires a native layer capture for every shot frame")
+    protected = set(scene_state.persistent_ids(plan, props["objects"]))
+    authority = scene_state.authority(plan)
+    controls = []
+    scene = scene_sha256
+    for frame, directory in zip(frames, directories, strict=True):
+        path = work.external_path(directory, "receipt.json")
+        pin = sha256(path)
+        record = visual.load(path)
+        binding = record.get("binding", {})
+        expected = {"work": work_id, "shot": shot["id"], "frame": frame, "dimensions": list(size),
+                    "world_state_sha256": authority, "prop_constraints": props}
+        current = binding.get("scene_sha256")
+        if (record.get("kind") != "blender-scene-layers" or not current
+                or any(binding.get(key) != value for key, value in expected.items())
+                or protected - record.get("masks", {}).keys() or (scene is not None and scene != current)):
+            raise ValueError(f"Native motion layers do not match protected authority at frame {frame}")
+        scene = current
+        base, _ = _layer_paths(directory, record)
+        if sha256(path) != pin:
+            raise ValueError(f"Native motion layer receipt changed at frame {frame}")
+        controls.append({"frame": frame, "path": str(path), "sha256": pin,
+                         "base": {"path": str(base), "sha256": record["base"]["sha256"]}})
+    return controls
+
+
+def motion_rgb_hashes(video, *, timeout):
+    from clapperboard import upscale
+
+    rows = upscale._ffmpeg("-i", video, "-map", "0:v:0", "-pix_fmt", "rgb24",
+                           "-f", "framehash", "-hash", "sha256", "-", timeout=timeout)
+    return [line.rsplit(",", 1)[-1].strip() for line in rows.decode("ascii").splitlines() if not line.startswith("#")]
+
+
+def composite_motion(candidate, output, controls, size, strategy, protected, *, timeout, anchors=()):
+    """Use the same authored keep-out matte as still repair, then prove RGB readback."""
+    from clapperboard import upscale
+
+    frames = len(controls)
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".scope-") as scratch:
+        stage = Path(scratch)
+        upscale._ffmpeg("-i", candidate, "-map", "0:v:0", "-start_number", 0,
+                        stage / "%04d.png", timeout=timeout)
+        if len(list(stage.glob("*.png"))) != frames:
+            raise ValueError("Prepared H3 clip does not match the protected frame span")
+        hashes, observations = [], {}
+        for index, pin in enumerate(controls):
+            path = Path(pin["path"])
+            if sha256(path) != pin["sha256"]:
+                raise ValueError("Native motion layer receipt changed during composition")
+            record = visual.load(path)
+            mask, masks = _edit_scope(path.parent, record, strategy, protected, allow_empty=True)
+            if index in anchors:
+                mask = bytes(len(mask))
+            source = _checked(path.parent, record["base"])
+            image = stage / f"{index:04d}.png"
+            base = pixels(source, *size, "rgb24")
+            result, qc = scene_state.composite(base, pixels(image, *size, "rgb24"), mask, masks)
+            _layer_paths(path.parent, record)
+            if sha256(path) != pin["sha256"]:
+                raise ValueError("Native motion layer receipt changed during composition")
+            image.write_bytes(_encode_png(result, *size, "rgb24"))
+            hashes.append(sha256_bytes(result).hexdigest())
+            for identity, values in qc["protected_objects"].items():
+                observations[identity] = observations.get(identity, 0) + values["candidate_changed_pixels"]
+        joined = stage / "scoped.mp4"
+        upscale._ffmpeg("-framerate", 24, "-i", stage / "%04d.png", "-i", candidate,
+                        "-map", "0:v:0", "-map", "1:a?", "-c:v", "libx264rgb", "-crf", 0,
+                        "-c:a", "copy", joined, timeout=timeout)
+        if motion_rgb_hashes(joined, timeout=timeout) != hashes:
+            raise ValueError("Encoded protected H3 clip changed scoped RGB pixels")
+        joined.replace(output)
+    return {"frames": frames, "frame_rgb_sha256": hashes, "output_changes_outside_scope": 0,
+            "protected_objects": {identity: {"candidate_changed_pixels": drift, "output_changed_pixels": 0}
+                                  for identity, drift in observations.items()}}
+
+
 def require_layer_inputs(directory, record, work_id, shot_id, inputs):
     """Verify the exact plate and keep-out mask before spending on a candidate."""
     if (record.get("kind") != "blender-scene-layers"
             or (record["binding"]["work"], record["binding"]["shot"]) != (work_id, shot_id)):
         raise ValueError("Layer evidence does not belong to the requested work and shot")
-    _, _, plan, _ = _source(work_id, shot_id)
+    from clapperboard import theater_semantics
+
+    spec, _, plan, _ = _source(work_id, shot_id)
     if record["binding"]["world_state_sha256"] != scene_state.authority(plan):
         raise ValueError("Layer evidence belongs to a previous scene authority")
+    props = theater_semantics.generation_props(work_id, shot_id, spec=spec).get(shot_id, {})
+    if props and (record["binding"].get("prop_constraints") != props
+                  or set(scene_state.persistent_ids(plan, props["objects"])) - record["masks"].keys()):
+        raise ValueError("Capture fresh Blender layers for the current persistent props")
+    if props:
+        _layer_paths(directory, record)
     required = [record["base"]]
-    if scene_state.persistent_ids(plan):
+    if props or scene_state.persistent_ids(plan):
         if record.get("edit_scope", {}).get("status") == "NO_ALLOWED_PIXELS":
             raise ValueError("Every candidate pixel is protected or outside scope; use the deterministic shot")
         if "edit_mask" not in record:
@@ -225,7 +324,8 @@ def repair(work_id, layer_dir, candidate_dir, run, candidate_index=0):
     # this exact unedited plate, not merely the same dimensions or prompt.
     require_layer_inputs(layer_dir, layer_record, work_id, shot_id, candidate["binding"]["inputs"])
     width, height = binding["dimensions"]
-    mask, protected = _edit_scope(layer_dir, layer_record, strategy, scene_state.persistent_ids(plan))
+    identities = scene_state.persistent_ids(plan, binding.get("prop_constraints", {}).get("objects", {}))
+    mask, protected = _edit_scope(layer_dir, layer_record, strategy, identities)
     if "edit_mask" in layer_record and pixels(_checked(layer_dir, layer_record["edit_mask"]), width, height, "gray") != mask:
         raise ValueError("Workflow edit mask differs from the current protected object layers")
     original = pixels(base, width, height, "rgb24")
@@ -260,18 +360,30 @@ def repair(work_id, layer_dir, candidate_dir, run, candidate_index=0):
             raise ValueError("Encoded repair did not preserve the scoped RGB result")
         record["outputs"] = [{"path": output.name, "sha256": sha256(output)}]
         visual.save(receipt, record)
+        if binding.get("prop_constraints") and any(item["candidate_changed_pixels"]
+                                                    for item in qc["protected_objects"].values()):
+            from clapperboard import operational_knowledge
+
+            operational_knowledge.note_failure("persistent-prop-scope", "Generated prop pixels differed from the locked plate",
+                                               work_id=work_id, fallback="Prop drift discarded by the scoped composite")
         return record
 
 
 def verify_review_evidence(work_id, record):
+    from clapperboard import theater_semantics
+
     binding = record["binding"]
-    _, _, plan, shot = _source(work_id, binding["shot"])
+    spec, _, plan, shot = _source(work_id, binding["shot"])
     if (binding["world_state_sha256"] != scene_state.authority(plan)
             or record["production_strategy"] != shot.get("production_strategy")):
         raise ValueError("Scoped repair belongs to a previous scene authority")
     scope = record["scope_qc"]
     protected = scope.get("protected_objects", {})
-    if (scope["output_changes_outside_scope"] != 0 or set(protected) != set(scene_state.persistent_ids(plan))
+    props = theater_semantics.generation_props(work_id, binding["shot"], spec=spec).get(binding["shot"], {})
+    if props and binding.get("prop_constraints") != props:
+        raise ValueError("Scoped repair belongs to a previous prop authority")
+    identities = set(scene_state.persistent_ids(plan, props.get("objects", {})))
+    if (scope["output_changes_outside_scope"] != 0 or set(protected) != identities
             or any(item["output_changed_pixels"] != 0 for item in protected.values())):
         raise ValueError("Scoped repair does not preserve the protected pixels")
 
@@ -310,13 +422,30 @@ def verify_motion_pixels(original, rendered, mask):
         raise ValueError("Scoped motion changed pixels outside the authored matte")
 
 
+def motion_patch_mask(strategy, width, height, region):
+    x0, y0, x1, y1 = region
+    if not (0 <= x0 < x1 <= width and 0 <= y0 < y1 <= height):
+        raise ValueError("Motion patch rectangle is outside the locked canvas")
+    authorized = scene_state.scope_mask(strategy, width, height, {})
+    mask = bytearray(width * height)
+    for y in range(y0, y1):
+        start, end = y * width + x0, y * width + x1
+        mask[start:end] = authorized[start:end]
+    if not any(mask):
+        raise ValueError("Motion patch has no pixels inside the director's scope")
+    return bytes(mask)
+
+
 def _motion_context(work_id, shot_id):
     spec, _, plan, shot = _source(work_id, shot_id)
     strategy = shot.get("production_strategy", {})
     if (strategy.get("mode") != "hybrid" or not strategy.get("allow")
-            or any("object" in entry or entry["attributes"] != ["appearance"] for entry in strategy["allow"])
-            or scene_state.persistent_ids(plan)):
-        raise ValueError("Scoped motion requires director-authorized hybrid appearance regions without protected objects")
+            or any("object" in entry or entry["attributes"] != ["appearance"] for entry in strategy["allow"])):
+        raise ValueError("Scoped motion requires director-authorized hybrid appearance regions")
+    local = object_continuity.for_shot(plan, shot_id)
+    window = {"start_frame": shot["start"], "end_frame": shot["end"] - 1, "object_continuity": local}
+    if local or storyboard_renderer.cross_shot_state_sha256(window, object_continuity.for_shot(plan)):
+        raise ValueError("Scoped motion conflicts with the current protected prop state in this shot")
     width, height, fps = (spec["locked"][key] for key in ("width", "height", "fps"))
     binding = {"work": work_id, "shot": shot_id, "first": shot["start"], "frames": shot["end"] - shot["start"],
                "width": width, "height": height, "fps": fps, "strategy": strategy,
@@ -344,17 +473,22 @@ def verify_motion(work_id, shot_id, receipt, frame_hashes):
 
 
 def admit_motion(work_id, shot_id, take, run, frames_dir, *, base_take, base_shot, base_first, crop, mattes=None,
-                 retry=(), resume=None, detail_frames=()):
+                 retry=(), resume=None, detail_frames=(), patch=None):
     try:
         from PIL import Image
     except ImportError as exc:
         raise ValueError("Scoped motion requires the installed Pillow analysis dependency") from exc
-    from clapperboard import image_first, review_cascade, shot_review
+    from clapperboard import image_first, review_cascade, shot_review, theater_semantics
 
     spec, binding = _motion_context(work_id, shot_id)
+    theater_semantics.generation_props(work_id, shot_id, spec=spec, unscoped=True)
     first, count = binding["first"], binding["frames"]
     width, height, fps = (binding[key] for key in ("width", "height", "fps"))
     mask = scene_state.scope_mask(binding["strategy"], width, height, {})
+    if patch is not None:
+        if (base_shot != shot_id or base_first != first or tuple(crop) != (0, 0, width, height)):
+            raise ValueError("A generated patch requires the same adopted shot, frame span and full canvas")
+        mask = motion_patch_mask(binding["strategy"], width, height, patch["region"])
     prior = work.run_dir(work_id, base_take)
     config = shot_review.configuration(prior)
     approval = shot_review.accepted(prior, config, work_id, base_take, base_shot)
@@ -387,21 +521,21 @@ def admit_motion(work_id, shot_id, take, run, frames_dir, *, base_take, base_sho
         matte_paths = [work.external_path(mattes.resolve(), name) for name in names] if mattes is not None else []
         matte_hashes = [sha256(path) for path in matte_paths]
         binding.update(base={"take": base_take, "shot": base_shot, "first": base_first,
-                             "crop": list(crop), "frames": source_hashes},
-                       outputs=[row["sha256"] for row in rows], mattes=matte_hashes)
+                             "crop": list(crop), "frames": source_hashes}, mattes=matte_hashes)
+        if patch is not None:
+            binding["patch"] = patch | {"generated_frames": [row["sha256"] for row in rows]}
         if detail_frames:
             binding["detail_frames"] = review_cascade._detail_frames({"kind": "video", "detail_frames": detail_frames,
                 "metrics": {"width": width, "height": height, "frames": count}})
         intent = run / "binding.json"
-        if intent.is_file():
-            if visual.load(intent) != binding:
-                raise ValueError("Scoped motion run is already bound to other inputs")
-        else:
-            visual.save(intent, binding)
+        previous = visual.load(intent) if intent.is_file() else None
+        if previous is not None and {key: value for key, value in previous.items() if key != "outputs"} != binding:
+            raise ValueError("Scoped motion run is already bound to other inputs")
         for i, (source, candidate, row) in enumerate(zip(source_frames, candidates, rows)):
             staged = run / row["path"]
-            storyboard_renderer.materialize(candidate, staged, row["sha256"])
-            with Image.open(source) as base, Image.open(staged) as actual:
+            if patch is None:
+                storyboard_renderer.materialize(candidate, staged, row["sha256"])
+            with Image.open(source) as base, Image.open(staged if patch is None else candidate) as actual:
                 if actual.size != (width, height) or actual.format != "PNG":
                     raise ValueError(f"Scoped motion frame {first + i} has the wrong dimensions or format")
                 original = base.convert("RGB").crop(crop).resize((width, height), Image.Resampling.LANCZOS)
@@ -415,9 +549,25 @@ def admit_motion(work_id, shot_id, take, run, frames_dir, *, base_take, base_sho
                     if sha256(path) != matte_hashes[i]:
                         raise ValueError("Scoped motion matte changed during verification")
                     allowed = bytes(scope if value else 0 for scope, value in zip(mask, alpha))
-                verify_motion_pixels(original.tobytes(), actual.convert("RGB").tobytes(), allowed)
-            if sha256(source) != source_hashes[i] or sha256(staged) != row["sha256"]:
+                original_rgb, actual_rgb = original.tobytes(), actual.convert("RGB").tobytes()
+            if sha256(source) != source_hashes[i] or sha256(candidate) != row["sha256"]:
                 raise ValueError("Scoped motion inputs changed during pixel verification")
+            if patch is not None:
+                actual_rgb, _ = scene_state.composite(original_rgb, actual_rgb, allowed)
+                png = _encode_png(actual_rgb, width, height, "rgb24")
+                row["sha256"] = visual.digest(png)
+                if staged.exists() and sha256(staged) != row["sha256"]:
+                    raise ValueError("Saved scoped frame differs from the deterministic composite")
+                if not staged.exists():
+                    visual.write(staged, png)
+            verify_motion_pixels(original_rgb, actual_rgb, allowed)
+            if sha256(staged) != row["sha256"]:
+                raise ValueError("Scoped motion frame changed during verification")
+        binding["outputs"] = [row["sha256"] for row in rows]
+        if previous is not None and previous != binding:
+            raise ValueError("Scoped motion output differs from its binding")
+        if previous is None:
+            visual.save(intent, binding)
         clip = run / "review.mkv"
         marker = run / "review-input.json"
         if marker.is_file():
@@ -436,7 +586,9 @@ def admit_motion(work_id, shot_id, take, run, frames_dir, *, base_take, base_sho
         expected = {"width": width, "height": height, "frames": count, "fps": fps,
                     "max_black_seconds": 1/fps, "max_outside_mask_delta": 0}
         report = review_cascade.review(work_id, spec, [{"id": shot_id, "path": str(clip), "sha256": checksum,
-            "kind": "video", "critical": True, "expected": expected, "scoped_qc": {"output_changes_outside_scope": 0},
+            "shot": shot_id, "mode": "scoped_motion", "control_signals": ["base_take", "mask"],
+            "kind": "video", "critical": True, "expected": expected,
+            "scoped_qc": {"output_changes_outside_scope": 0},
             "detail_frames": binding.get("detail_frames", [])}],
             _motion_note(binding), top_k=1, retry=retry, resume=resume)
         if report["status"] != "COMPLETE":

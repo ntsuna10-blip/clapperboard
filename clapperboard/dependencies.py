@@ -190,6 +190,41 @@ def _tela_slots(mode):
     return {"checkpoint": spec["checkpoint"], **{f"base_{i}": path for i, path in enumerate(spec["base"])}}
 
 
+def _h3_slots(mode):
+    from clapperboard import tela
+
+    spec = tela.MODES[mode]
+    paths = dict(zip(("checkpoint", "clip", "video_vae", "audio_vae"), (spec["checkpoint"], *spec["base"])))
+    pins = {local: (repo, revision) for repo, revision, _, local, _, _ in tela.H3_PINS}
+    license = "MiniMax H3 Community License"
+    license_url = "https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE"
+    slots = {}
+    for slot, relative in paths.items():
+        repo, revision = pins[relative]
+        url, checksum, size = tela.MODE_WEIGHTS[relative]
+        slots[slot] = {"path": relative, "repository": repo, "revision": revision, "url": url,
+                       "sha256": checksum, "size": size, "license": license, "license_url": license_url,
+                       "upstream_gate": False, "pin_status": "PINNED_PUBLIC_METADATA"}
+    repository, revision = "LBH-123-AI/Minimax_h3_latent_Upscaler", "85a0187096046badc0a71ab6bd6be182ab06c0f4"
+    filename = Path(tela.H3_UPSCALE_WEIGHT).name
+    slots["latent_upscaler"] = {
+        "path": tela.H3_UPSCALE_WEIGHT, "optional": True, "repository": repository, "revision": revision,
+        "url": f"https://huggingface.co/{repository}/resolve/{revision}/minimax_h3_latent_upscaler_3d_conv_v1/{filename}",
+        "sha256": "4f57821f5837f32f7142b67d815606dbd7550f194e5c769f7d6c3f83b146a5e6", "size": 690592992,
+        "license": "Apache-2.0", "license_url": f"https://huggingface.co/{repository}/blob/{revision}/README.md",
+        "upstream_gate": False, "pin_status": "PINNED_PUBLIC_METADATA",
+    }
+    if mode != "ref":
+        repository, revision = pins[spec["checkpoint"]]
+        slots["turbo"] = {
+            "path": tela.H3_TURBO_LORA, "optional": True, "repository": repository, "revision": revision,
+            "url": f"https://huggingface.co/{repository}/resolve/{revision}/{tela.H3_TURBO_LORA}",
+            "sha256": "2339acdf19bfe123f46b971ea35d367a84adb85de43627e1eceafa5a5b2b111e", "size": 1956193000,
+            "license": license, "license_url": license_url, "upstream_gate": False, "pin_status": "PINNED_PUBLIC_METADATA",
+        }
+    return slots
+
+
 def _ace_slots():
     from clapperboard import ace_step
 
@@ -212,6 +247,17 @@ def _basalt_slots():
         "license": "Apache-2.0", "license_url": f"https://huggingface.co/{repository}/tree/{revision}",
         "pin_status": "PINNED_PUBLIC_METADATA", "upstream_gate": None,
     }}
+
+
+def _strata_slots():
+    from clapperboard import strata_runtime
+
+    pin_path = strata_runtime.runtime_root() / "install/integrity.json"
+    if not pin_path.is_file():
+        return {}
+    model_dir = Path("Qwen/Qwen4-35B-A3B-Strata")
+    return {name: {"path": (model_dir / name).as_posix(), "sha256": sha}
+            for name, sha in json.loads(pin_path.read_bytes())["models"].items()}
 
 
 def _pinned(name):
@@ -432,6 +478,16 @@ def _tela(mode):
     )
 
 
+def _h3_candidates():
+    for variant, mode in (("fl2va", "flf"), ("ref2va", "ref")):
+        yield _candidate(f"h3-tela-{variant}", "tela", "MiniMax H3 / Sfumato Community",
+                         "https://github.com/sfumato-ai/tela/blob/v0.4.11/LICENSE",
+                         lambda mode=mode: _h3_slots(mode), gpu=8000, ram=32768)
+        yield _candidate(f"h3-comfy-{variant}", COMFY, "MiniMax H3 Community License",
+                         "https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE",
+                         lambda mode=mode: _h3_slots(mode), gpu=8000, ram=32768)
+
+
 def _tela_still():
     # MiniMax-H3-Image through Tela's existing still mode; no second image runtime.
     return _candidate(
@@ -467,6 +523,10 @@ BASALT = _candidate(
     gpu=9000,
     ram=16000,
 )
+STRATA = _candidate(
+    "strata-qwen4-35b", "strata", "MIT / Apache-2.0",
+    "https://github.com/Niko1221/Strata", _strata_slots, gpu=6144, ram=40960,
+)
 
 CLOUD = _candidate("comfy-cloud", "comfy-cloud", "Comfy Cloud terms", "https://cloud.comfy.org", {}, rank=0, paid=True)
 DEEPSEEK = _candidate(
@@ -492,6 +552,7 @@ CAPABILITIES = {
     "video_i2v": (WAN_I2V, _tela("i2v"), LTX, CLOUD),
     "video_flf": (WAN_FLF, _tela("flf"), LTX, CLOUD),
     "video_av": (_tela("i2v"), LTX, CLOUD),
+    "h3_video": tuple(_h3_candidates()),
     "video_inpaint": (VACE, CLOUD),
     "character_performance": (VACE,),
     "depth_control": (
@@ -517,8 +578,8 @@ CAPABILITIES = {
             ram=8192,
         ),
     ),
-    "director_llm": (BASALT, DEEPSEEK),
-    "vision_review": (BASALT,),
+    "director_llm": (BASALT, STRATA, DEEPSEEK),
+    "vision_review": (BASALT, STRATA),
     "background_removal": (
         _candidate(
             "birefnet",
@@ -1074,6 +1135,12 @@ def _runtime_missing(candidate):
             from clapperboard.sound import FOLEY_NODE_NAME
 
             paths.append(runtime / "custom_nodes" / FOLEY_NODE_NAME / "__init__.py")
+        if candidate["id"].startswith("h3-comfy-"):
+            paths.append(runtime / "comfy_extras" / "nodes_minimax_h3.py")
+        if candidate["id"] == "h3-comfy-ref2va":
+            from clapperboard.tela import H3_TINY_NODE
+
+            paths.append(runtime / "custom_nodes" / H3_TINY_NODE / "__init__.py")
         return [str(path) for path in paths if not path.is_file()]
     if engine == "tela":
         from clapperboard import tela
@@ -1090,6 +1157,10 @@ def _runtime_missing(candidate):
         from clapperboard import ai_review
 
         return [str(p) for p in (ai_review.DEFAULT_BASALT_DIR / "bin/basalt.exe",) if not p.is_file()]
+    if engine == "strata":
+        from clapperboard import strata_runtime
+
+        return strata_runtime.missing_paths()
     if engine in ("ace-step", "observed"):
         from clapperboard import diagnose
 
@@ -1348,10 +1419,10 @@ _DEFAULT_CANDIDATE_ORDER = {
 
 # Execution stays with the owning command. These entries attach discovery and evidence to resolver IDs.
 _WORKFLOW_ENTRYPOINTS = {
-    "lanczos": ("visual upscale --method lanczos", "workflow-wave2-upscale"),
+    "lanczos": ("visual upscale --method lanczos", "workflow-bsai-vsr"),
     "realesrgan-x2": ("visual upscale --method realesrgan-x2", "realesrgan-x2"),
-    "seedvr2-3b-int8": ("visual upscale --method seedvr2-3b-int8", "workflow-wave2-upscale"),
-    "relayvsr-2x": ("visual upscale --method relayvsr-2x", "workflow-wave2-upscale"),
+    "seedvr2-3b-int8": ("visual upscale --method seedvr2-3b-int8", "workflow-bsai-vsr"),
+    "relayvsr-2x": ("visual upscale --method relayvsr-2x", "workflow-bsai-vsr"),
     "flux2-klein-4b": ("visual shot-image --provider klein", "workflow-wave2-image"),
     "tela-h3-still": ("tela render still", "engine-tela"),
     "flux3-klein-distilled": ("visual shot-image --provider flux3", "workflow-wave2-image"),
@@ -1361,6 +1432,10 @@ _WORKFLOW_ENTRYPOINTS = {
     "wan2.2-5b": ("visual shot-video", "wan-5b-i2v"),
     "wan2.2-14b-flf": ("visual shot-video --end-image-receipt", "wan-14b-flf2v"),
     "tela-h3": ("tela render", "engine-tela"),
+    "h3-tela-fl2va": ("visual workflow h3 --backend tela", "engine-tela"),
+    "h3-tela-ref2va": ("visual workflow h3 --backend tela", "engine-tela"),
+    "h3-comfy-fl2va": ("visual workflow h3 --backend comfy", None),
+    "h3-comfy-ref2va": ("visual workflow h3 --backend comfy", None),
     "ltx-2.5-22b-distilled": ("visual ltx25", "workflow-wave2-motion"),
     "wan-vace-1.3b": ("visual wan-vace", "workflow-wave2-motion"),
     "da3-small": ("visual workflow native", "workflow-control-maps"),
@@ -1373,9 +1448,9 @@ _WORKFLOW_ENTRYPOINTS = {
 
 _WORKFLOW_ROUTE_NOTES = {
     "lanczos": "Faithful CPU baseline; visual upscale still defaults to Lanczos unless AI/auto is requested.",
-    "seedvr2-3b-int8": "Keep as a texture candidate. Wave 2 used more time and VRAM than RelayVSR.",
+    "seedvr2-3b-int8": "Texture alternative; the BSAI clip preserved slightly more reference structure than RelayVSR.",
     "realesrgan-x2": "Lower-VRAM alternative in the Wave 2 comparison.",
-    "relayvsr-2x": "First AI candidate per Wave 2; keep the locked output size and frame count.",
+    "relayvsr-2x": "Automatic temporal candidate. Verify source audio, locked dimensions and exact frame count.",
     "flux2-klein-4b": "An installed local VAE variant keeps separate identity and license evidence.",
     "flux3-klein-distilled": "Composition candidate; respect the adopted keyframe and artifact-specific grants.",
     "qwen-image-2.1-turbo": "Explicit noncommercial evaluation only.",
@@ -1479,6 +1554,10 @@ def resolve(
     """Select an installed stack. Model pins describe expected upstream bytes, not a local hash audit."""
     if capability not in CAPABILITIES:
         raise ValueError(f"Unknown capability: {capability}")
+    if capability in ("director_llm", "vision_review") and preferred is None and _compatible is None:
+        from clapperboard import strata_runtime
+
+        preferred = STRATA["id"] if strata_runtime.selected_provider() == strata_runtime.NAME else BASALT["id"]
     candidates = tuple(c for c in CAPABILITIES[capability] if _compatible is None or c["id"] in _compatible)
     if preferred and not any(candidate["id"] == preferred for candidate in candidates):
         raise ValueError(f"Unknown candidate for {capability}: {preferred}")
@@ -2007,7 +2086,7 @@ def _install_node(log, work: Path, runtime: Path, name: str, url: str, archive_s
 
 
 def _install_pinned_nodes(runtime: Path, work: Path, log) -> list[str]:
-    """Fetch the two audited custom nodes; no pip step, so PyTorch stays untouched."""
+    """Fetch audited custom nodes without changing the installed Python dependencies."""
     from clapperboard import krea_edit, sound
 
     return [
@@ -2015,7 +2094,25 @@ def _install_pinned_nodes(runtime: Path, work: Path, log) -> list[str]:
                           sound.FOLEY_NODE_ARCHIVE_SHA256, lambda _: sound.checked_foley_node(runtime))),
         str(_install_node(log, work, runtime, krea_edit.NODE, KREA_NODE_URL,
                           KREA_NODE_ARCHIVE_SHA256, lambda _: krea_edit.checked_node(runtime))),
+        *_install_h3_nodes(runtime),
     ]
+
+
+def _install_h3_nodes(runtime):
+    from clapperboard import tela
+
+    runtime = runtime.resolve()
+    with tempfile.TemporaryDirectory(prefix=".h3-nodes-", dir=runtime.parent) as stage:
+        return [str(install(runtime, Path(stage)))
+                for install in (tela.install_few_step_node, tela.install_blockcache_node)]
+
+
+def install_comfy_h3_nodes():
+    """Add the same pinned nodes to the selected ComfyUI without changing Python or weights."""
+    runtime, python = comfy_locate.configured()
+    if not python.is_file() or not (runtime / "comfy_extras/nodes_minimax_h3.py").is_file():
+        raise ValueError("H3 nodes require a configured ComfyUI with native MiniMax H3 support")
+    return {"status": "OK", "runtime": str(runtime), "custom_nodes": _install_h3_nodes(runtime)}
 
 
 def install_comfyui() -> dict:
@@ -2172,6 +2269,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("set-models", help="設定模型資料夾，保留其他本機設定").add_argument("path")
     inst = sub.add_parser("install-comfyui", help="依顯示卡安裝 ComfyUI 與相容 PyTorch（下載數 GB）")
     inst.add_argument("--yes", action="store_true", help="同意下載並安裝 ComfyUI（GPL-3.0）與 PyTorch")
+    inst.add_argument("--h3-nodes", action="store_true", help="只為既有 ComfyUI 安裝已釘選的 H3 節點")
     dl = sub.add_parser("download-model", help="下載已釘選來源與授權的模型")
     dl.add_argument("name", choices=sorted(pinned_models()))
     dl.add_argument("--accept-license", action="store_true", help="已閱讀並同意該模型授權")
@@ -2184,6 +2282,7 @@ def main(argv: list[str] | None = None) -> int:
     route.add_argument("--accept-license", action="store_true")
     route.add_argument("--allow-large", action="store_true")
     route.add_argument("--allow-paid", action="store_true")
+    route.add_argument("--optional-slot", action="append", default=[], help="Select one optional model slot")
     route.add_argument("--work", help="Work whose existing external budget authorizes paid tools")
     a = ap.parse_args(argv)
     if a.action == "status":
@@ -2194,7 +2293,8 @@ def main(argv: list[str] | None = None) -> int:
         action = ensure if a.ensure else resolve
         result = action(a.capability, preferred=a.candidate, accept_license=a.accept_license,
                         allow_large=a.allow_large, allow_paid=a.allow_paid,
-                        _spec=work.manifest(a.work) if a.work else None)
+                        _spec=work.manifest(a.work) if a.work else None,
+                        **({"optional_slots": tuple(a.optional_slot)} if a.optional_slot else {}))
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0 if result["ready"] else 2
     elif a.action == "use-comfyui":
@@ -2203,9 +2303,9 @@ def main(argv: list[str] | None = None) -> int:
         result = set_model_folder(a.path)
     elif a.action == "install-comfyui":
         if not a.yes:
-            print("需加上 --yes 表示同意下載 ComfyUI 與 PyTorch。")
+            print("需加上 --yes 表示同意下載並安裝選定的元件。")
             return 2
-        result = install_comfyui()
+        result = install_comfy_h3_nodes() if a.h3_nodes else install_comfyui()
     else:
         if not a.accept_license:
             model = pinned_models()[a.name]

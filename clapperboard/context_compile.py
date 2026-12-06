@@ -45,7 +45,9 @@ def continuity(shots, index):
 def _brief_art(direction):
     if not direction:
         return None
-    return {key: direction[key] for key in (*art_direction.FIELDS, "procedural_formal") if key in direction} | {
+    return {key: direction[key] for key in (*art_direction.FIELDS, *art_direction.QUALITY, "procedural_formal",
+                                            "element_specs")
+            if key in direction} | {
         "audience_brief": art_direction.audience_brief(direction)}
 
 
@@ -250,6 +252,19 @@ def compile_context(work_id, shot_id=None, task="direct", budget=None, *, spec=N
                "adopted_art_direction": art, "anchors": anchor_entries, "assets": asset_entries,
                "open_questions": (direction or {}).get("questions", []), "scene": _scene(plan, selected, art, task),
                "evidence": []}
+    if task in {"direct", "revise", "review"}:
+        from clapperboard import operational_knowledge
+
+        # Prior same-shot-type recipes and known failures become explicit plan evidence (D5).
+        shot_types = [row.get("shot_size") for row in selected]
+        basis = operational_knowledge.experience_for_shots(shot_types)
+        if basis:
+            content["director_experience"] = basis
+            references.extend(row["ref"] for row in basis)
+        recipes = operational_knowledge.experience_recipes(shot_types)
+        if recipes:
+            content["director_recipes"] = recipes
+            references.extend(ref for recipe in recipes for ref in recipe["refs"])
     from clapperboard import theater
 
     theater_state, theater_provenance = theater.prompt_state(work_id, spec, (path or manifest, plan, shots), selected)

@@ -211,17 +211,6 @@ def aligned_frames(frames):
     return ((frames - 1 + 3) // 4) * 4 + 1
 
 
-def gpu_sample(program):
-    if not program:
-        return None
-    try:
-        result = subprocess.run([program, "--id=0", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
-                                capture_output=True, text=True, check=True, timeout=3)
-        return int(result.stdout.strip())
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
-
-
 def execute(
     args,
     run,
@@ -421,10 +410,26 @@ def generation_size(locked, multiple):
     return tuple((value + multiple - 1) // multiple * multiple for value in (width, height))
 
 
+def require_picture_spec(work_id, spec, *, preview=False):
+    """D1 completeness and D2 theater clearance for diffusion that follows an adopted preview."""
+    direction = art_direction.active(spec)
+    if not art_direction.element_specs(direction):
+        return
+    art_direction.require_generation_spec(spec)
+    if preview:
+        return
+    from clapperboard import plan_fit
+
+    plan_fit.theater_clearance(work_id, spec)
+
+
 def generate_shot_image(args):
+    from clapperboard import theater_semantics
+
     spec = work.manifest(args.work)
     cloud = external_budget.visual_backend(spec) == "comfy-cloud"
     direction = art_direction.active(spec)
+    require_picture_spec(args.work, spec, preview=getattr(args, "_theater_preview", False))
     test_anchor = getattr(args, "test_anchor", None)
     provider = getattr(args, "provider", None) or spec["production"].get("shot_image_provider", "klein")
     if provider not in ("auto", "klein", "flux3", "qwen21", "krea2edit"):
@@ -437,6 +442,7 @@ def generate_shot_image(args):
         raise ValueError("The selected provider requires the local ComfyUI node catalog")
     if cloud and provider == "auto":
         provider = "klein"
+    theater_semantics.generation_props(args.work, args.shot, spec=spec, unscoped=True)
     authority = object_continuity.current_plan(work.manifest_path(args.work).parent.resolve(), spec)
     shot = next((row for row in authority.get("shots", ()) if row["id"] == args.shot), {})
     if scene_state.persistent_ids(authority) or scene_state.requires_scoped_generation(shot):
@@ -777,9 +783,13 @@ def published_integrity(run, config, *, shot_id=None):
 def publish_motion_batch(destination, spec, config, renders, receipt):
     if destination.exists():
         raise ValueError("Take already exists; choose a fresh take")
-    if renders and config["plugins"]["renderer"].get("protected_world_objects"):
-        raise ValueError("Generated motion cannot publish over a world with protected props")
+    renderer = config["plugins"]["renderer"]
+    protected = renderer.get("protected_world_objects")
     indexed = {result["shot"]: (result, directory) for result, directory in renders}
+    if protected and any(result.get("kind") != "scoped-motion" and
+                         not (result.get("kind") == "h3-motion" and result.get("protected_run"))
+                         for result, _ in indexed.values()):
+        raise ValueError("Generated motion cannot publish over a world with protected props without scoped proof")
     checksum = sha256(receipt)
     installed = {}
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -792,14 +802,20 @@ def publish_motion_batch(destination, spec, config, renders, receipt):
             shot_id = shot["id"]
             count = shot["end_frame"] - shot["start_frame"] + 1
             if shot_id in indexed:
-                object_continuity.require_generation(config["plugins"]["renderer"], shot_id)
                 result, generation = indexed[shot_id]
                 frames = result["outputs"]
-                if scene_state.requires_scoped_generation(shot):
-                    from clapperboard import scoped_visual
+                if result.get("kind") == "h3-motion" and result.get("protected_run"):
+                    from clapperboard import workflow_commands
 
-                    scoped_visual.verify_motion(result["work"], shot_id, visual.load(receipt),
-                                                [frame["sha256"] for frame in frames])
+                    workflow_commands.verify_h3_motion(result["work"], shot_id, visual.load(receipt),
+                                                       [frame["sha256"] for frame in frames])
+                else:
+                    object_continuity.require_generation(renderer, shot_id)
+                    if protected or scene_state.requires_scoped_generation(shot):
+                        from clapperboard import scoped_visual
+
+                        scoped_visual.verify_motion(result["work"], shot_id, visual.load(receipt),
+                                                    [frame["sha256"] for frame in frames])
                 if len(frames) != count:
                     raise ValueError("Motion frame count differs from the locked shot")
                 installed[shot_id] = {"shot": shot_id, "purpose": visual.FORMAL_VISUAL,
@@ -886,7 +902,13 @@ def motion_reference(path, work_id, shot_id, direction_hash):
 
 
 def generate_shot_video(args, *, publish=True):
+    from clapperboard import theater_semantics
+
     spec = work.manifest(args.work)
+    theater_semantics.generation_props(args.work, args.shot, spec=spec, unscoped=True)
+    # Video already requires an adopted keyframe, which is the shot's T2 preview;
+    # only the D1 spec contract needs rechecking here.
+    art_direction.require_generation_spec(spec)
     backend = external_budget.visual_backend(spec)
     config = motion_configuration(args.work, spec, args.control_take)
     if config["plugins"]["renderer"].get("protected_world_objects"):
@@ -1132,8 +1154,8 @@ def _has_production_assets(root, spec, authority):
     return True
 
 
-def _production_review(work_id, spec, shot, path, checksum, kind, description, expected):
-    from clapperboard import review_cascade
+def _production_review(work_id, spec, shot, path, checksum, kind, description, expected, plan_sha256=None):
+    from clapperboard import failure_codes, review_cascade
 
     subject = "keyframe" if kind == "image" else "complete shot"
     instruction = (f"Review the {subject} for shot {shot['id']}. Require visible subjects, story action, "
@@ -1141,13 +1163,18 @@ def _production_review(work_id, spec, shot, path, checksum, kind, description, e
                    f"missing story details. {description}")[:4000]
     result = review_cascade.review(work_id, spec, [
         {"id": shot["id"], "path": str(path), "sha256": checksum, "kind": kind,
+         "shot": shot["id"], "edit_frame": shot.get("start_frame") if kind == "image" else None,
+         "mode": "keyframe" if kind == "image" else "video",
+         "scene_pins": {"plan_file_sha256": plan_sha256} if plan_sha256 else {},
          "expected": expected, "critical": True},
     ], instruction, top_k=1)
     decision = next((row for row in result.get("decisions", []) if row["id"] == shot["id"]), {})
     if decision.get("decision") != "ADOPT":
-        reason = decision.get("note") or result["status"]
-        raise ProduceError(f"{shot['id']} {subject}: {reason} (review {result['key']})")
+        detail = "; ".join((decision.get("note") or result.get("reason") or result["status"],
+                            *failure_codes.summary(decision.get("failures") or [])))
+        raise ProduceError(f"{shot['id']} {subject}: {detail} (review {result['key']})")
     return {"state": "ADOPT", "note": decision["note"], "locks": {},
+            **({"elements": decision["elements"]} if "elements" in decision else {}),
             "provenance": result["T2"]["provider"]["name"], "director_receipt": result["T2"]["key"]}
 
 
@@ -1200,11 +1227,15 @@ def _production_still(work_id, spec, shot, root, inputs, description, references
 
 def prepare_production(work_id, take):
     """Prepare the existing image-first batch when the directed scene lacks production assets."""
-    from clapperboard import director
+    from clapperboard import director, theater_semantics
 
     batch = batch_directory(work_id, take)
     request = batch / "request.json"
     spec = work.manifest(work_id)
+    if theater_semantics.generation_props(work_id, spec=spec):
+        if request.is_file():
+            raise ProduceError("The image-first batch cannot replace authoritative props; start a scoped take")
+        return False
     root = work.manifest_path(work_id).parent.resolve()
     direction = art_direction.active(spec)
     if not request.is_file():
@@ -1241,6 +1272,7 @@ def prepare_production(work_id, take):
         if (batch / "pilot.json").is_file():
             return True
         direction = art_direction.active(spec)
+        art_direction.require_generation_spec(spec)
         references = []
         for anchor in inputs["anchors"]:
             references.extend(row | {"role": anchor.get("name", anchor["kind"])} |
@@ -1262,7 +1294,8 @@ def prepare_production(work_id, take):
                     image = work.external_path(path.parent, row["path"])
                     width, height = resolution_profile(spec["locked"])["still"]
                     candidate["decision"] = _production_review(work_id, spec, shot, image, row["sha256"],
-                                                               "image", description, {"width": width, "height": height})
+                                                               "image", description, {"width": width, "height": height},
+                                                               inputs.get("plan_sha256"))
                     visual.save(path, candidate)
                 reference = motion_reference(path, work_id, shot_id, art_direction.version_hash(direction))
             entries.append({"shot": shot_id, "endpoints": {"start": str(path)}})
@@ -1276,6 +1309,10 @@ def prepare_production(work_id, take):
 
 
 def pilot_batch(work_id, take):
+    from clapperboard import theater_semantics
+
+    theater_semantics.generation_props(work_id, unscoped=True)
+    art_direction.require_generation_spec(work.manifest(work_id))
     started = time.monotonic()
     run = work.run_dir(work_id, take)
     if run.exists():
@@ -1331,7 +1368,8 @@ def pilot_batch(work_id, take):
                     attempt = (root / f"klein-{label}" if inputs.get("visual_backend") == "comfy-cloud"
                                else fresh_attempt(root, f"klein-{label}"))
                     generate_shot_image(Namespace(work=work_id, shot=shot_id, control=control_image, brief=brief_file,
-                        python=None, model_root=models_root(), seed=1701, timeout=900, run=attempt))
+                        python=None, model_root=models_root(), seed=1701, timeout=900, run=attempt,
+                        _theater_preview=True))
                     visual.save(pointer, {"receipt": str(attempt / "receipt.json")})
                 receipts[label] = visual.load(pointer)["receipt"]
             entries.append({"shot": shot_id, "control": str(directory / "receipt.json"), "endpoints": receipts})
@@ -1572,8 +1610,12 @@ def _require_endpoint_visibility(work_id, take, batch, inputs, pilot):
 
 
 def render_batch(work_id, take):
+    from clapperboard import theater_semantics
+
     started = time.monotonic()
     target = work.run_dir(work_id, take)
+    if not (target / "image-first.receipt.json").is_file():
+        theater_semantics.generation_props(work_id, unscoped=True)
     batch = batch_directory(work_id, take)
     with visual.exclusive(batch / ".batch.lock"):
         inputs = visual.load(batch / "request.json")
@@ -1688,7 +1730,8 @@ def review_production(work_id, take):
         return None
     run = work.run_dir(work_id, take)
     spec = work.manifest(work_id)
-    if _production_inputs(work_id, spec) != visual.load(request):
+    inputs = _production_inputs(work_id, spec)
+    if inputs != visual.load(request):
         raise ProduceError("Production inputs changed before motion review")
     config = shot_review.configuration(run)
     with visual.exclusive(batch / ".batch.lock"):
@@ -1720,7 +1763,7 @@ def review_production(work_id, take):
                 visual.save(proof, evidence)
             decision = _production_review(work_id, spec, shot, media, evidence["sha256"], "video",
                                           shot["description"], {"frames": count, "fps": fps,
-                                          "width": settings["width"], "height": settings["height"]})
+                                          "width": settings["width"], "height": settings["height"]}, inputs.get("plan_sha256"))
             reviews[shot_id] = decision["director_receipt"]
             if not shot_review.accepted(run, config, work_id, take, shot_id):
                 shot_review.review(work_id, take, shot_id, decision["provenance"], "adopt",

@@ -310,6 +310,7 @@ def _serve(guard_path, engine, limits, timeout, caller_pid):
     metrics = {"engine": engine, "guard_pid": os.getpid(), "requester_pid": caller_pid}
     with gpu.admit(guard_path, engine, limits, timeout, stopped, waiting,
                    requester_pid=caller_pid, metrics=metrics) as (wait_s, sample):
+        admitted_at = time.monotonic()
         metrics.update({"wait_s": round(wait_s, 3), "scope": "device-0 and host used memory",
                         "initial_vram_mib": sample["vram_used_mib"], "initial_ram_mib": sample["ram_used_mib"],
                         "required_vram_mib": limits[0], "required_ram_mib": limits[1]})
@@ -367,6 +368,9 @@ def _serve(guard_path, engine, limits, timeout, caller_pid):
             metrics.update(final_vram_mib=final["vram_used_mib"], final_ram_mib=final["ram_used_mib"])
         except (OSError, ValueError, subprocess.SubprocessError, KeyError) as exc:
             metrics["sampling_error"] = str(exc)
+        metrics["gpu_seconds"] = round(time.monotonic() - admitted_at, 3)
+        metrics["gpu_seconds_basis"] = "exclusive lease occupancy"
+        metrics["elapsed_seconds"] = round(wait_s + metrics["gpu_seconds"], 3)
     _send_reply(metrics)
 
 

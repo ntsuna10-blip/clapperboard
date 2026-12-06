@@ -21,4 +21,6 @@
 
 三維素材生命週期參考 EL4CTEO 與 arjun988 所維護的兩套 blender-skills 工作流。固定版本與 MIT 授權見 THIRD_PARTY_LICENSES/research.md。
 
+H3 音畫工作流參考 MiniMax 與 Comfy-Org 的官方範本，以及 YixuAn-13 的模式整合、hu675522 的雙引擎介面、JGRFW 的尾幀接續。感謝 fuyi25 的 H3-Tiny FewStep 節點、T8mars 的 Block Cache、LBH-123-AI 的潛空間放大權重及 kijai 的 ComfyUI 原生支援。固定版本與授權見 THIRD_PARTY_LICENSES/code.md、models.md。
+
 詳細署名、來源網址、固定版本與條款見 THIRD_PARTY_LICENSES/README.md。實際 Git 作者見 CONTRIBUTORS。

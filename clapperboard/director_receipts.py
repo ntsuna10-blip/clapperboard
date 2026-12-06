@@ -43,10 +43,19 @@ def _command_is_bounded(command) -> bool:
 
 
 def _read(path: Path, work_id: str) -> dict | None:
-    try:
-        value = json.loads(path.read_bytes())
-    except (OSError, ValueError, RecursionError):
-        return None
+    # Another process or a scanner can briefly hold a freshly written file on Windows.
+    for attempt in range(5):
+        try:
+            value = json.loads(path.read_bytes())
+            break
+        except FileNotFoundError:
+            return None
+        except OSError:
+            if attempt == 4:
+                return None
+            time.sleep(0.02)
+        except (ValueError, RecursionError):
+            return None
     if (not isinstance(value, dict) or value.get("schema") != SCHEMA
             or value.get("key") != path.parent.name or value.get("work") != work_id
             or not isinstance(value.get("task"), str) or not value["task"]

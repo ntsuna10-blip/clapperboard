@@ -5,7 +5,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-__version__ = "3.2.2"
+__version__ = "3.2.3"
 
 
 def utf8_stdio() -> None:

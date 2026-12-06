@@ -50,19 +50,23 @@ class TemporalUpscaleTests(unittest.TestCase):
             source = root / "source.mp4"
             source.write_bytes(b"fixture")
             run = root / "output"
-            candidate = {"id": upscale.RELAYVSR, "files": {"unet": "u", "vae": "v"},
+            weights = root / "fixture.safetensors"
+            weights.write_bytes(b"weights")
+            candidate = {"id": upscale.RELAYVSR, "files": {"unet": str(weights), "vae": str(weights)},
                          "runtime_flags": {"ram_mib": None}}
             probe = {"nb_read_frames": "1", "width": 640, "height": 384,
-                     "codec_name": "h264", "pix_fmt": "yuv420p"}
+                     "codec_name": "h264", "pix_fmt": "yuv420p", "avg_frame_rate": "24", "start_time": "0"}
 
             def workflow(*args, **kwargs):
-                (run / "result.png").write_bytes(b"decoded")
+                (args[2] / "result.png").write_bytes(b"decoded")
                 return [{"path": "result.png"}]
 
             with (
                 patch("clapperboard.dependencies.require", return_value=candidate),
                 patch.object(upscale, "_ffmpeg", side_effect=lambda *args, **kwargs: Path(args[-1]).write_bytes(b"file")),
                 patch.object(upscale, "_video_probe", return_value=probe),
+                patch.object(upscale, "_audio_evidence", return_value=[]),
+                patch.object(upscale, "_reject_black"),
                 patch.object(upscale, "_flicker", return_value=(1, 0.0)),
                 patch.object(upscale.visual, "comfy_server", side_effect=server),
                 patch.object(upscale.visual, "run_workflow", side_effect=workflow),
@@ -113,6 +117,8 @@ class TemporalUpscaleTests(unittest.TestCase):
                 patch("clapperboard.dependencies.require", return_value={"id": "lanczos"}),
                 patch.object(upscale, "_ffmpeg", side_effect=ffmpeg),
                 patch.object(upscale, "_video_probe", return_value=size),
+                patch.object(upscale, "_audio_evidence", return_value=[]),
+                patch.object(upscale, "_reject_black"),
                 patch.object(upscale, "_flicker", side_effect=[(2, 0.02), (2, 0.01), (1, 0.01)]),
             ):
                 receipt = upscale.upscale_clip(source, root / "output", width=640, height=384)
@@ -122,3 +128,49 @@ class TemporalUpscaleTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "frame count"):
                     upscale.upscale_clip(source, root / "bad", width=640, height=384)
                 self.assertFalse((root / "bad/receipt.json").exists())
+
+    def test_batch_preserves_audio_and_detects_stale_clip(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        if not upscale.FFMPEG.is_file() or not upscale.FFPROBE.is_file():
+            self.skipTest("FFmpeg and ffprobe are required")
+        with TemporaryDirectory() as tmp:
+            source = Path(tmp) / "source"
+            source.mkdir()
+            run = Path(tmp) / "out"
+            for name, tone in (("a", 440), ("b", 550)):
+                upscale._ffmpeg("-f", "lavfi", "-i", "testsrc2=size=64x48:rate=24",
+                                 "-f", "lavfi", "-i", f"sine=frequency={tone}:sample_rate=48000",
+                                 "-t", 1, "-c:v", "libx264", "-c:a", "aac", source / (name + ".mp4"),
+                                 timeout=20)
+            options = dict(method="lanczos", width=128, height=96, fps=24, timeout=20, merge=True)
+            receipt = upscale.upscale_batch(source, run, **options)
+            self.assertEqual(len(receipt["output"]["audio"]), 1)
+            self.assertEqual(receipt["output"]["audio"][0]["duration"], "2.000000")
+            self.assertTrue(upscale.upscale_batch(source, run, **options)["reused"])
+            (run / "clip-0002/video.mp4").write_bytes(b"tampered")
+            with self.assertRaisesRegex(ValueError, "artifact differs"):
+                upscale.upscale_batch(source, run, **options)
+
+    def test_black_and_missing_required_audio_fail_before_inference(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        if not upscale.FFMPEG.is_file() or not upscale.FFPROBE.is_file():
+            self.skipTest("FFmpeg and ffprobe are required")
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "black.mp4"
+            upscale._ffmpeg("-f", "lavfi", "-i", "color=black:size=64x48:rate=24",
+                             "-t", 1, "-c:v", "libx264", source, timeout=20)
+            with patch.object(upscale.visual, "comfy_server") as engine:
+                with self.assertRaisesRegex(ValueError, "required audio"):
+                    upscale.upscale_clip(source, root / "required", method="lanczos",
+                                         width=128, height=96, require_audio=True)
+                with self.assertRaisesRegex(ValueError, "entirely black"):
+                    upscale.upscale_clip(source, root / "black", method="lanczos", width=128, height=96)
+                engine.assert_not_called()
+            self.assertFalse((root / "required/receipt.json").exists())
+            self.assertFalse((root / "black/receipt.json").exists())

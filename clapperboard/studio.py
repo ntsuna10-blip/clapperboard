@@ -2392,8 +2392,114 @@ def production_card(work_id, job, token, active):
     return status + f'<div class="toolbar">{review}{playback}{folder}</div>'
 
 
-def home_page(token=None, active=()):
+MAINTAIN_STATES = {"created": "已建立", "planning": "規劃中", "planned": "待核准",
+                   "executing": "執行中", "patching": "修補中", "awaiting_approval": "待核准",
+                   "approved": "已核准", "done": "完成", "failed": "失敗", "rejected": "已拒絕"}
+
+
+def maintain_detail(session, token):
+    from clapperboard import maintain
+
+    session_id = escape(session["id"])
+    state = MAINTAIN_STATES.get(session["state"], session["state"])
+    parts = [f'<h3>{session_id} · 層 {escape(session["layer"])} · {escape(state)}</h3>',
+             f'<p class="muted">{escape(session["problem"])}</p>']
+    if session.get("error"):
+        parts.append(f'<p class="badge warn">{escape(session["error"])}</p>')
+    plan = session.get("plan")
+    if plan:
+        steps = "".join(
+            f'<tr><td>{escape(step["command"])}</td><td><code>{escape(" ".join(step["args"]))}</code></td>'
+            f'<td>{escape(step["reason"])}</td></tr>' for step in plan["steps"])
+        verify = "".join(
+            f'<tr><td>{escape(step["command"])}</td><td><code>{escape(" ".join(step["args"]))}</code></td>'
+            f'<td>{escape(step["reason"])}</td></tr>' for step in plan["verify"])
+        parts.append(
+            f'<p><strong>計畫</strong> {escape(plan["summary"])}</p>'
+            f'<p class="muted">{escape(plan["diagnosis"])}</p>'
+            f'<table><thead><tr><th>指令</th><th>參數</th><th>理由</th></tr></thead><tbody>{steps}</tbody></table>'
+            + (f'<p class="muted">驗證</p><table><tbody>{verify}</tbody></table>' if verify else ""))
+    receipts = session.get("step_receipts") or []
+    if receipts:
+        rows = "".join(
+            f'<li>{escape(row["kind"])} {row["index"]} · {escape(row["command"])} · '
+            f'{"通過" if row["ok"] else "失敗"} · {row["seconds"]} 秒</li>' for row in receipts)
+        parts.append(f'<details><summary>步驟收據</summary><ul>{rows}</ul></details>')
+    if session.get("diff"):
+        try:
+            patch = maintain.artifact(session["id"], "diff.patch").decode("utf-8", errors="replace")
+        except (OSError, ValueError):
+            patch = "（無法讀取差異）"
+        parts.append(f'<details><summary>程式差異（{len(session["diff"]["files"])} 個檔案）</summary>'
+                     f'<pre>{escape(patch[:20000])}</pre></details>')
+    tests = session.get("tests")
+    if tests:
+        tone = "pass" if tests["passed"] else "warn"
+        parts.append(f'<p>全套測試 {badge("通過" if tests["passed"] else "失敗", tone)} · '
+                     f'{tests.get("tests") or "?"} 項 · {tests["seconds"]} 秒</p>'
+                     f'<details><summary>測試日誌</summary><pre>{escape(tests.get("output_tail", ""))}</pre></details>')
+    if session.get("commit"):
+        parts.append(f'<p>已建立提交 <code>{escape(session["commit"])}</code>；'
+                     f'由授權整合者執行 <code>git merge --ff-only {escape(session["commit"])}</code>。</p>')
+    if session["state"] in ("planned", "awaiting_approval"):
+        fields = hidden({"token": token or ""})
+        parts.append(
+            f'<div class="toolbar"><form method="post" action="/api/maintain/sessions/{session_id}/approve">'
+            f'{fields}<button class="primary">核准</button></form>'
+            f'<form method="post" action="/api/maintain/sessions/{session_id}/reject">'
+            f'{fields}<button>拒絕</button></form></div>')
+    if session.get("receipt"):
+        parts.append(f'<p><a href="/api/maintain/sessions/{session_id}">收據 JSON</a> · '
+                     f'<code>{escape(session["receipt"]["sha256"])}</code></p>')
+    return f'<section class="panel" id="local-maintain-detail">{"".join(parts)}</section>'
+
+
+def maintain_panel(token=None, selected=None):
+    from clapperboard import maintain
+
+    try:
+        info = maintain.status()
+    except DATA_ERRORS as exc:
+        info = {"available": False, "detail": str(exc), "sessions": [],
+                "gpu": {"state": "unknown"}, "queue": {"active_sessions": 0},
+                "start_command": "python -m clapperboard maintain serve"}
+    if info["available"]:
+        state = (f'{badge("本地模型已就緒", "pass")} {escape(info["model"])} · '
+                 f'<code>{escape(info["endpoint"])}</code>')
+    else:
+        state = (f'{badge("本地模型未啟動", "warn")} {escape(info["detail"])}；啟動：'
+                 f'<code>{escape(info["start_command"])}</code>。不會改用雲端模型。')
+    gpu_info = info.get("gpu") or {}
+    gpu_label = gpu_info.get("state", "unknown")
+    holder = (gpu_info.get("holder") or {}).get("engine")
+    if holder:
+        gpu_label += f" · {holder}"
+    rows = "".join(
+        f'<li><a href="/?maintain={escape(row["id"])}">{escape(row["id"])}</a> '
+        f'層 {escape(row["layer"])} · {escape(MAINTAIN_STATES.get(row["state"], row["state"]))} · '
+        f'{escape(row["problem"])}</li>' for row in info.get("sessions", []))
+    detail = ""
+    if selected:
+        try:
+            detail = maintain_detail(maintain.public_session(selected), token)
+        except (OSError, ValueError) as exc:
+            detail = f'<p class="badge warn">{escape(exc)}</p>'
+    form = (f'<form class="toolbar" method="post" action="/api/maintain/sessions">'
+            f'{hidden({"token": token or ""})}'
+            '<label>層級<select name="layer"><option value="A">層 A 作業維護</option>'
+            '<option value="B">層 B 程式修補</option></select></label>'
+            '<label>問題<textarea name="problem" required maxlength="4000" rows="3"></textarea></label>'
+            '<button class="primary">建立維護工作</button></form>')
+    return (f'<section class="panel" id="local-maintain"><h2>本地維護</h2>'
+            f'<p>{state}</p><p class="muted">GPU 租約：{escape(gpu_label)} · '
+            f'佇列：{info["queue"]["active_sessions"]} 項</p>{form}'
+            f'<h3>最近工作</h3><ul>{rows or "<li>尚無維護工作。</li>"}</ul>{detail}</section>')
+
+
+def home_page(token=None, active=(), maintain_id=None):
     from clapperboard import dependencies
+
+    maintain_section = maintain_panel(token, maintain_id)
 
     runs = project_path(work.ROOT / "runs" / "works")
     links = []
@@ -2430,7 +2536,7 @@ def home_page(token=None, active=()):
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>拍板 Studio</title><style>{studio_style()}</style></head>
 <body><main><header class="creation panel"><h1>拍板 Studio</h1>
-<nav><a href="/dependencies">引擎與模型</a><a href="/delivery">交付</a></nav></header>{setup}
+<nav><a href="/dependencies">引擎與模型</a><a href="#local-maintain">本地維護</a><a href="/delivery">交付</a></nav></header>{setup}
 <section class="panel" aria-labelledby="new-title"><h2 id="new-title">新作品</h2>
 <form class="toolbar" action="/production" method="post">{hidden({"token": token or "", "action": "new"})}
 <label>片名<input name="title" required maxlength="100"></label>
@@ -2438,6 +2544,7 @@ def home_page(token=None, active=()):
 <label>片長<select name="duration">{lengths}</select></label><label>畫幅<select name="size">{sizes}</select></label>
 <button class="primary">開始製片</button></form></section>
 <section class="panel" aria-labelledby="works-title"><h2 id="works-title">作品</h2>{content}</section>
+{maintain_section}
 </main><script>{SCRIPT}</script></body></html>"""
 
 
@@ -2541,6 +2648,10 @@ class StudioHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         # Form contents and image-query paths are not needed in the console.
         pass
+
+    def json_reply(self, code, value):
+        self.reply(code, json.dumps(value, ensure_ascii=False).encode("utf-8"),
+                   "application/json; charset=utf-8")
 
     def reply(self, code, data=b"", media_type="text/plain; charset=utf-8", *, location=None):
         if self.work_prefix:
@@ -2686,6 +2797,26 @@ class StudioHandler(BaseHTTPRequestHandler):
         path = self.select_route(target.path)
         if path is None:
             return
+        if path.startswith("/api/maintain/"):
+            from clapperboard import maintain
+
+            try:
+                if path == "/api/maintain/status":
+                    self.json_reply(200, maintain.status())
+                    return
+                if path == "/api/maintain/sessions":
+                    self.json_reply(200, maintain.list_sessions())
+                    return
+                match = re.fullmatch(
+                    r"/api/maintain/sessions/([0-9]{8}-[0-9]{6}-[a-f0-9]{6})", path)
+                if match:
+                    self.json_reply(200, maintain.public_session(match[1]))
+                    return
+            except (OSError, ValueError) as exc:
+                self.json_reply(400, {"error": str(exc)})
+                return
+            self.reply(404)
+            return
         target = target._replace(path=path)
         if path == "/works" or (path == "/" and self.work_id is None):
             self.work_prefix = ""
@@ -2696,7 +2827,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     return
                 with self.server.production_lock:
                     active = set(self.server.active_productions)
-                body = home_page(self.server.token, active).encode("utf-8")
+                body = home_page(self.server.token, active, params.get("maintain")).encode("utf-8")
             except DATA_ERRORS as exc:
                 self.show_error(400, str(exc))
                 return
@@ -2816,10 +2947,12 @@ class StudioHandler(BaseHTTPRequestHandler):
         if path is None:
             return
         self.path = path
-        if self.work_id is None and self.path not in ("/dependencies", "/delivery", "/production", "/session", "/open-delivery"):
+        if (self.work_id is None and not self.path.startswith("/api/maintain/")
+                and self.path not in ("/dependencies", "/delivery", "/production", "/session", "/open-delivery")):
             self.reply(404)
             return
-        if self.path not in ("/review", "/art-review", "/director", "/director/consult", "/director/delegate", "/workflow", "/delivery", "/theater", "/dependencies", "/session", "/production", "/open-delivery", *EXTERNAL_ROUTES):
+        if (not self.path.startswith("/api/maintain/")
+                and self.path not in ("/review", "/art-review", "/director", "/director/consult", "/director/delegate", "/workflow", "/delivery", "/theater", "/dependencies", "/session", "/production", "/open-delivery", *EXTERNAL_ROUTES)):
             self.reply(404)
             return
         origin = self.headers.get("Origin")
@@ -2842,6 +2975,35 @@ class StudioHandler(BaseHTTPRequestHandler):
         token = form.get("token", "")
         if not token.isascii() or not secrets.compare_digest(token, self.server.token):
             self.reply(403)
+            return
+        if self.path.startswith("/api/maintain/"):
+            from clapperboard import maintain
+
+            wants_json = "application/json" in self.headers.get("Accept", "")
+            try:
+                if self.path == "/api/maintain/sessions":
+                    session = maintain.start_session(form.get("layer", ""), form.get("problem", ""))
+                    if wants_json:
+                        self.json_reply(202, maintain.public_session(session["id"]))
+                    else:
+                        self.reply(303, location="/?" + urlencode({"maintain": session["id"]}) + "#local-maintain")
+                    return
+                match = re.fullmatch(
+                    r"/api/maintain/sessions/([0-9]{8}-[0-9]{6}-[a-f0-9]{6})/(approve|reject)", self.path)
+                if not match:
+                    self.reply(404)
+                    return
+                action = maintain.approve_async if match[2] == "approve" else maintain.reject_async
+                action(match[1], actor="studio")
+                if wants_json:
+                    self.json_reply(202, maintain.public_session(match[1]))
+                else:
+                    self.reply(303, location="/?" + urlencode({"maintain": match[1]}) + "#local-maintain")
+            except (ProduceError, OSError, ValueError) as exc:
+                if wants_json:
+                    self.json_reply(409, {"error": str(exc)})
+                else:
+                    self.show_error(409, str(exc))
             return
         if self.path == "/session":
             action, tab = form.get("action"), form.get("tab", "")

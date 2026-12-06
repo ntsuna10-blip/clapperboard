@@ -21,13 +21,15 @@ from datetime import datetime, timezone
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
-from clapperboard import __version__, ai_review, deepseek, external_budget, plugins
+from clapperboard import __version__, ai_review, deepseek, external_budget, plugins, strata_runtime
 from clapperboard.produce import ProduceError, _lock_guard, digest, write_json
 
 HTTP = "openai-compatible"
-BASALT = "local-qwen4-basalt"
+BASALT = strata_runtime.BASALT
+STRATA = strata_runtime.NAME
+LOCAL_QWEN = frozenset({BASALT, STRATA})
 ENGINES = {"antigravity": "agy", "codex": "codex", "claude": "claude"}
-BUILTINS = (HTTP, BASALT, deepseek.NAME, "agent-cli", *ENGINES)
+BUILTINS = (HTTP, BASALT, STRATA, deepseek.NAME, "agent-cli", *ENGINES)
 CONSULT_TASKS = frozenset({"chat", "script", "vision", "edit_advice", "repair_advice", "art_brief_answer"})
 ART_TASKS = CONSULT_TASKS | {"art_direction", "art_revision", "art_review", "direct", "revise"}
 AUXILIARY = frozenset({"retrieval", "formatting", "scene_plan", "structured_repair", "prompt_conversion", "non_art_edit"})
@@ -80,7 +82,7 @@ def is_antigravity(current, name):
     return name == "antigravity" or (name == "agent-cli" and options.get("engine") == "antigravity")
 
 
-def selection(spec: dict) -> dict:
+def selection(spec: dict, *, local_provider=None) -> dict:
     value = spec.get("director", DEFAULT)
     if not isinstance(value, dict):
         raise ProviderPolicyError("work.json 的 director 需要物件")
@@ -93,7 +95,22 @@ def selection(spec: dict) -> dict:
     for flag in ("allow_fallback", "allow_local_fallback"):
         if flag in value and type(value[flag]) is not bool:
             raise ProviderPolicyError(f"{flag} 需要布林值")
+    alias = providers.get(BASALT, {}).get("alias_to")
+    if alias not in (None, STRATA):
+        raise ProviderPolicyError("The Basalt compatibility alias must target local-qwen4-strata")
+    if local_provider is None:
+        local_provider = strata_runtime.selected_provider()
+    if local_provider == STRATA:
+        alias = STRATA
+    if alias:
+        if name == BASALT or "director" not in spec:
+            name = STRATA
+        legacy = {key: val for key, val in providers.get(BASALT, {}).items() if key != "alias_to"}
+        providers = {**providers, STRATA: {**legacy, **providers.get(STRATA, {})}}
     delegates = value.get("delegates", [])
+    if alias and isinstance(delegates, list):
+        delegates = [{**row, "provider": STRATA} if isinstance(row, dict) and row.get("provider") == BASALT else row
+                     for row in delegates]
     if not isinstance(delegates, list):
         raise ProviderPolicyError("director.delegates 需要陣列")
     assigned = set()
@@ -108,7 +125,7 @@ def selection(spec: dict) -> dict:
         auxiliary_name = delegate.get("provider")
         for task in tasks:
             # Older manifests may still contain a dormant vision assignment.
-            if task != "vision" or auxiliary_name == BASALT:
+            if task != "vision" or auxiliary_name in LOCAL_QWEN:
                 _check_delegation_scope(task, auxiliary_name)
         if auxiliary_name == name:
             raise ProviderPolicyError("輔助供應者須與主導演不同")
@@ -116,6 +133,8 @@ def selection(spec: dict) -> dict:
             raise ProviderPolicyError("無效的輔助供應者名稱")
         assigned.update(tasks)
     current = {key: item for key, item in value.items() if key != "mode"}
+    if alias:
+        current.update(provider=name, providers=providers, delegates=delegates)
     if value.get("mode") == "cinematic" and delegates:
         current["delegates"] = []
     # Legacy local works never authorized a remote HTTP endpoint or hosted agent.
@@ -123,7 +142,7 @@ def selection(spec: dict) -> dict:
         current["providers"] = {
             key: (options | {"allow_remote": False} if key == HTTP and options.get("allow_remote") is True
                   else options | {"enabled": False}
-                  if key not in (HTTP, BASALT) and (key in BUILTINS or options.get("local") is not True) and options.get("enabled") is True
+                  if key not in {HTTP, *LOCAL_QWEN} and (key in BUILTINS or options.get("local") is not True) and options.get("enabled") is True
                   else options)
             for key, options in providers.items()
         }
@@ -136,18 +155,23 @@ def public_selection(value: dict) -> dict:
 
 
 def stage_provider(work, stage, *, task=None, images=None, primary_only=False, unavailable=None, deepseek_images=None,
-                   tier=None):
-    """Resolve a stage from the work manifest only. Availability failures are pre-inference facts."""
+                   tier=None, current=None, local_provider=None):
+    """Resolve a stage from the manifest and the installed local engine selection."""
     if stage not in STAGES:
         raise ProviderPolicyError(f"未知的導演階段：{stage}")
     if tier not in (None, "T0", "T1", "T2") or (tier is not None and stage not in {"shot_review", "art_review"}):
         raise ProviderPolicyError("Invalid review tier")
     if tier == "T0":
         return {"provider": "deterministic", "reason": "technical_gate"}
-    current = selection(work)
+    if local_provider is None:
+        local_provider = strata_runtime.selected_provider()
+    if current is None:
+        current = selection(work, local_provider=local_provider)
     primary = current["provider"]
+    screening = (STRATA if STRATA in (primary, local_provider)
+                 or current.get("providers", {}).get(BASALT, {}).get("alias_to") == STRATA else BASALT)
     if tier == "T1":
-        return {"provider": BASALT, "reason": "local_candidate_screening"}
+        return {"provider": screening, "reason": "local_candidate_screening"}
     task = task or STAGES[stage]
     if task not in TASKS:
         raise ProviderPolicyError(f"未知的導演任務：{task}")
@@ -159,13 +183,13 @@ def stage_provider(work, stage, *, task=None, images=None, primary_only=False, u
             and current.get("providers", {}).get(HTTP, {}).get("endpoint") == ai_review.DEFAULT_BASALT_ENDPOINT):
         delegates = []
     assigned = next((row["provider"] for row in delegates if task in row["tasks"]), None)
-    if task == "vision" and assigned != BASALT:  # Ignore historical dormant assignments.
+    if task == "vision" and assigned not in LOCAL_QWEN:  # Ignore historical dormant assignments.
         assigned = None
     chosen = primary if primary_only or tier == "T2" or assigned is None else assigned
     reason = "primary_director" if chosen == primary else "explicit_delegate"
     if unavailable is not None:
-        if tier is None and chosen != BASALT and current.get("allow_local_fallback") is True:
-            return {"provider": BASALT, "reason": f"{unavailable}_local_fallback"}
+        if tier is None and chosen not in LOCAL_QWEN and current.get("allow_local_fallback") is True:
+            return {"provider": screening, "reason": f"{unavailable}_local_fallback"}
         return {"provider": chosen, "reason": reason}
     options = current.get("providers", {}).get(chosen, {})
     if chosen == deepseek.NAME and deepseek_images is None:
@@ -173,7 +197,7 @@ def stage_provider(work, stage, *, task=None, images=None, primary_only=False, u
         model = policy.get("model", _SHIPPED_DEEPSEEK["default_model"])
         deepseek_images = (not policy.get("catalog_path") and
                            "image" in _SHIPPED_DEEPSEEK["models"].get(model, {}).get("input_modalities", []))
-    supports_images = (chosen == BASALT or is_antigravity(current, chosen)
+    supports_images = (chosen in LOCAL_QWEN or is_antigravity(current, chosen)
                        or chosen == deepseek.NAME and deepseek_images
                        or chosen == HTTP and options.get("supports_images") is True
                        or chosen not in BUILTINS and options.get("supports_images") is True)
@@ -181,10 +205,10 @@ def stage_provider(work, stage, *, task=None, images=None, primary_only=False, u
         return {"provider": chosen, "reason": "primary_without_image_capability" if image_required and not supports_images
                 else "primary_final_review"}
     if image_required and not supports_images:
-        chosen, reason = BASALT, "missing_image_capability"
+        chosen, reason = screening, "missing_image_capability"
     elif (image_required and is_antigravity(current, chosen) and not options.get("review_read_authorization")
           and current.get("allow_local_fallback") is True):
-        chosen, reason = BASALT, "primary_not_authorized_local_fallback"
+        chosen, reason = screening, "primary_not_authorized_local_fallback"
     return {"provider": chosen, "reason": reason}
 
 
@@ -192,7 +216,7 @@ def plan_provenance(receipt):
     """Project execution evidence to the existing deterministic scene-plan contract."""
     def identity(provider):
         fields = ("name", "version", "model", "engine", "endpoint")
-        if provider and provider.get("name") == BASALT:
+        if provider and provider.get("name") in LOCAL_QWEN:
             fields = fields[:-1]
         return {field: provider[field] for field in fields if field in provider} if provider else provider
 
@@ -202,8 +226,9 @@ def plan_provenance(receipt):
                           for row in receipt["delegates"]]}
 
 
-def receipt_selection(spec, *, include_history=False):
-    current = selection(spec)
+def receipt_selection(spec, *, include_history=False, current=None):
+    if current is None:
+        current = selection(spec)
     snapshot = dict(current) if include_history else {key: value for key, value in current.items() if key != "history"}
     legacy = spec.get("director", {})
     if "mode" in legacy:
@@ -221,7 +246,7 @@ def receipt_selection(spec, *, include_history=False):
 
 
 def _default_delegates(value: dict) -> dict:
-    if "delegates" in value or value["provider"] in (HTTP, BASALT):
+    if "delegates" in value or value["provider"] in {HTTP, *LOCAL_QWEN}:
         return value
     providers = value.get("providers", {})
     options = providers.get(HTTP, {"endpoint": ai_review.DEFAULT_BASALT_ENDPOINT, "model": ai_review.DEFAULT_MODEL_ALIAS})
@@ -311,7 +336,7 @@ def use(work_id: str, provider: str, *, enable: bool = False) -> dict:
     with active(work_id), path.with_name(".director.guard").open("a+b") as guard:
         _lock_guard(guard)
         spec = work.manifest(work_id)
-        before = selection(spec)
+        before = selection(spec, local_provider=BASALT)
         settings = before.get("providers", {})
         options = settings.get(provider, {})
         if enable and provider == deepseek.NAME:
@@ -334,8 +359,8 @@ def use(work_id: str, provider: str, *, enable: bool = False) -> dict:
 
 
 def _check_delegation_scope(task, provider):
-    if (task in BASALT_DELEGATABLE) != (provider == BASALT):
-        raise ProviderPolicyError("This task can only be delegated to local-qwen4-basalt")
+    if (task in BASALT_DELEGATABLE) != (provider in LOCAL_QWEN):
+        raise ProviderPolicyError("This task can only be delegated to a local Qwen4 provider")
 
 
 def set_delegate(work_id: str, task: str, provider: str | None = None) -> dict:
@@ -348,7 +373,7 @@ def set_delegate(work_id: str, task: str, provider: str | None = None) -> dict:
     with active(work_id), path.with_name(".director.guard").open("a+b") as guard:
         _lock_guard(guard)
         spec = work.manifest(work_id)
-        before = selection(spec)
+        before = selection(spec, local_provider=BASALT)
         delegates = before.get("delegates", [])
         assigned = next((item["provider"] for item in delegates if task in item["tasks"]), None)
         if provider is not None:
@@ -364,7 +389,7 @@ def set_delegate(work_id: str, task: str, provider: str | None = None) -> dict:
                 raise ProviderPolicyError("輔助供應者須與主導演不同")
             if provider == deepseek.NAME:
                 _deepseek_configuration(spec)
-            elif provider != BASALT:
+            elif provider not in LOCAL_QWEN:
                 options, _ = _provider_settings(before, provider)
                 if provider == HTTP:
                     _endpoint_url(options, None, explicit=True)
@@ -393,7 +418,7 @@ def authorize_review_read(work_id, source):
     with active(work_id), path.with_name(".director.guard").open("a+b") as guard:
         _lock_guard(guard)
         spec = work.manifest(work_id)
-        before = selection(spec)
+        before = selection(spec, local_provider=BASALT)
         name = before["provider"]
         if not is_antigravity(before, name):
             raise ProviderPolicyError("這項授權只適用作品的 Antigravity 主導演")
@@ -525,6 +550,11 @@ def openai_plan(task, context, schema, options) -> dict:
         body["messages"] = inline_review_messages(context, options["response_provenance"])
     if context.get("no_thinking"):
         body["chat_template_kwargs"] = {"enable_thinking": False}
+        if options.get("strata_schema"):
+            body["reasoning_effort"] = "none"
+    elif options.get("strata_schema") and context.get("strata_reasoning_effort") == "low":
+        body["reasoning_effort"] = "low"
+        body["reasoning_budget_tokens"] = 768
     if context.get("session_id") and options.get("require_model"):
         body["session_id"] = context["session_id"]
     raw_text = context.get("legacy_text", False)
@@ -541,6 +571,17 @@ def openai_plan(task, context, schema, options) -> dict:
     except (ProduceError, OSError, HTTPException) as exc:
         cause = exc.__cause__ if isinstance(exc, ProduceError) else exc
         reason = None
+        if (isinstance(cause, HTTPError) and cause.code == 502 and options.get("strata_schema")
+                and "structured_output_failed" in str(exc)):
+            detail = re.search(r"at (/[a-zA-Z0-9_/-]+)", str(exc))
+            field = detail.group(1) + " " if detail else ""
+            try:
+                message = json.JSONDecoder().raw_decode(str(exc)[str(exc).index("{"):])[0]["error"]["message"]
+            except (KeyError, TypeError, ValueError):
+                message = ""
+            message = message[:240] if isinstance(message, str) else ""
+            raise ValueError(f"Structured output {field}violated the response schema. "
+                             f"{message} Use the exact JSON types, short strings, and only valid values.") from None
         if isinstance(cause, HTTPError):
             if cause.code in (402, 429):
                 reason = "quota"
@@ -905,7 +946,9 @@ class Session:
     def __init__(self, spec: dict, endpoint=None, timeout=30, *, allow_fallback=False, progress_dir=None, basalt_batch=None):
         self.spec = spec
         self.explicit = "director" in spec
-        self.current = selection(spec)
+        self.local_provider = (BASALT if not self.explicit and endpoint not in (None, "default")
+                               else strata_runtime.selected_provider())
+        self.current = selection(spec, local_provider=self.local_provider)
         self.work_id = spec.get("work_id")
         self.endpoint = endpoint
         self.timeout = timeout
@@ -922,9 +965,10 @@ class Session:
         self.stage_routes = {}
         self.stage_bindings = {}
         self.last_stage_route = None
+        self.attempts = []
 
     def receipt_selection(self):
-        return receipt_selection(self.spec)
+        return receipt_selection(self.spec, current=self.current)
 
     def route(self, stage, **kwargs):
         policy = self.spec.get("external_providers", {}).get(deepseek.NAME, {})
@@ -935,7 +979,7 @@ class Session:
             except ValueError as exc:
                 raise ProviderPolicyError(str(exc)) from None
             kwargs["deepseek_images"] = "image" in config["limits"]["input_modalities"]
-        return stage_provider(self.spec, stage, **kwargs)
+        return stage_provider(self.spec, stage, current=self.current, local_provider=self.local_provider, **kwargs)
 
     def _explicit_delegate(self, task):
         if task not in DELEGATABLE:
@@ -943,7 +987,7 @@ class Session:
         assigned = {assigned_task: delegate["provider"] for delegate in self.current.get("delegates", [])
                     for assigned_task in delegate["tasks"]}
         provider = assigned.get(task)
-        if task == "vision" and provider != BASALT:
+        if task == "vision" and provider not in LOCAL_QWEN:
             return None
         return provider or (assigned.get("formatting") if task == "prompt_conversion" else None)
 
@@ -971,13 +1015,17 @@ class Session:
         return self._primary_adapter
 
     def _adapter(self, name, endpoint):
-        if name == BASALT:
+        if name in LOCAL_QWEN:
             from clapperboard import local_art_review
 
             if endpoint not in (None, "default"):
-                raise ProviderPolicyError("Local Qwen4 uses the pinned loopback Basalt endpoint")
+                raise ProviderPolicyError("Local Qwen4 uses its private pinned loopback endpoint")
             if self.current.get("providers", {}).get(name, {}).get("enabled") is False:
                 raise ProviderPolicyError("Local Qwen4 is disabled")
+            if name == STRATA:
+                return local_art_review.plan, {"timeout": self.timeout, "progress_dir": self.progress_dir}, {
+                    "name": STRATA, "engine": "strata", "version": strata_runtime.VERSION,
+                    "model": strata_runtime.MODEL}
             return local_art_review.plan, {"timeout": self.timeout, "progress_dir": self.progress_dir}, {
                 "name": BASALT, "engine": "basalt", "version": "640211b",
                 "endpoint": ai_review.validate_endpoint(ai_review.DEFAULT_BASALT_ENDPOINT),
@@ -1023,6 +1071,7 @@ class Session:
 
     def invoke(self, provider, task, context, schema, *, delegated=False, validate=None, stage_route=None, stage=None):
         planner, options, identity = provider
+        identity = dict(identity)
         primary = self.current["provider"]
         if task not in TASKS:
             raise ProviderPolicyError(f"未知的導演任務：{task}")
@@ -1040,9 +1089,11 @@ class Session:
         self.last_candidate = None
         if context.get("context_provenance") is not None:
             self.context_provenance = deepcopy(context["context_provenance"])
+        started = time.monotonic()
+        request_count = len(self.external_requests)
         try:
             call_options = deepcopy(options)
-            if identity["name"] == BASALT:
+            if identity["name"] in LOCAL_QWEN:
                 call_options["provenance"] = identity
                 if self.basalt_batch is not None:
                     call_options["batch"] = self.basalt_batch
@@ -1060,6 +1111,19 @@ class Session:
             raise
         except Exception as exc:
             raise ProduceError(f"{identity['name']} 導演供應者失敗：{type(exc).__name__}") from exc
+        finally:
+            resources = identity.get("resources") or {}
+            requests = self.external_requests[request_count:]
+            usage = (requests[-1].get("usage") if requests else identity.get("usage")) or {}
+            tokens = usage.get("total_tokens")
+            split = (usage.get("prompt_tokens"), usage.get("completion_tokens"))
+            if tokens is None and all(type(value) is int and value >= 0 for value in split):
+                tokens = sum(split)
+            self.attempts.append({"task": task, "provider": identity["name"],
+                                  "elapsed_seconds": round(time.monotonic() - started, 3),
+                                  "gpu_seconds": resources.get("gpu_seconds"),
+                                  "peak_vram_mib": resources.get("peak_vram_mib"),
+                                  "tokens": tokens})
         if isinstance(result, dict) and not context.get("review_images"):
             self.last_candidate = deepcopy(result)
         check_shape(result, schema)
@@ -1117,7 +1181,7 @@ class Session:
             route, (planner, options, identity) = self.stage_adapter(
                 stage, task, images=bool(context.get("review_images")), primary_only=primary_only, tier=tier)
             self.stage_bindings[(stage, task) if tier is None else (stage, task, tier)] = route
-            if model is not None and identity["name"] not in (deepseek.NAME, BASALT):
+            if model is not None and identity["name"] not in {deepseek.NAME, *LOCAL_QWEN}:
                 options, identity = ({**options, "model": model}, {**identity, "model": model})
             return self.invoke((planner, options, identity), task, context, schema, stage_route=route,
                                stage=stage, delegated=route["reason"] == "explicit_delegate", validate=validate)
@@ -1125,7 +1189,7 @@ class Session:
         def run(auxiliary=None):
             self.last_provider = {"name": self.task_provider(task) if auxiliary else self.current["provider"]}
             planner, options, identity = self.configured(auxiliary=auxiliary)
-            if model is not None and identity["name"] not in (deepseek.NAME, BASALT):
+            if model is not None and identity["name"] not in {deepseek.NAME, *LOCAL_QWEN}:
                 options, identity = ({**options, "model": model}, {**identity, "model": model})
             return self.invoke((planner, options, identity), task, context, schema,
                                delegated=auxiliary is not None, validate=validate)
@@ -1137,6 +1201,7 @@ class Session:
                     "name": self.current["provider"], "version": __version__},
                 "delegates": deepcopy(self.delegated), "selection_revision": self.current.get("revision", 0),
                 **({"stage_providers": deepcopy(self.stage_routes)} if self.stage_routes else {}),
+                **({"attempts": deepcopy(self.attempts)} if self.attempts else {}),
                 **({"external_requests": deepcopy(self.external_requests)} if self.external_requests else {})}
 
 
@@ -1213,7 +1278,7 @@ def consult(work_id, task, prompt, *, images=(), video=None, times=(), timeout=1
         context["context_provenance"] = {
             "sha256": digest(request["verified_rubric"]),
             "references": [row["ref"] for row in request["verified_rubric"]]}
-    if not (images or video) and route["provider"] == BASALT:
+    if not (images or video) and route["provider"] in LOCAL_QWEN:
         context.update(legacy_text=True, unstructured_key="answer")
     schema = scene_plan._object({"answer": scene_plan._string(2000)})
     try:

@@ -176,6 +176,426 @@ def _run_directory(work_id, run_id):
     return work.external_path(work.ROOT.resolve(), f"runs/works/{work_id}/workflow-runs/{run_id}")
 
 
+def _h3_protection(work_id, spec, plan, shot, mode, layer_ids, *, patch=False):
+    from clapperboard import scene_state, scoped_visual, storyboard_renderer, theater_semantics
+    from clapperboard.produce import sha256
+
+    authority = theater_semantics.h3_prop_authority(work_id, spec, plan, shot, mode=mode)
+    if authority is None:
+        if (layer_ids is not None or scene_state.persistent_ids(plan)
+                or (not patch and scene_state.requires_scoped_generation(shot))):
+            raise ValueError("H3 cannot submit unscoped generation for a shot with protected props or regions")
+        return None
+    if patch:
+        raise ValueError("Protected H3 uses the authored region and native per-frame masks; omit scope")
+    if not isinstance(layer_ids, list) or any(not isinstance(value, str) for value in layer_ids):
+        raise ValueError("Protected H3 needs prop_layers with the ordered native layer run IDs for this shot")
+    scene = storyboard_renderer.source_file(work.manifest_path(work_id).parent, spec["production"]["scene"], ".blend")
+    size = tuple(spec["locked"][key] for key in ("width", "height"))
+    controls = scoped_visual.motion_layers(work_id, shot, plan, authority["scope"], size,
+                                           [_run_directory(work_id, value) for value in layer_ids],
+                                           scene_sha256=sha256(scene))
+    return {"authority": authority, "controls": controls, "layer_ids": layer_ids}
+
+def _h3_matches_shot(binding, plan, shot):
+    from clapperboard import scene_state
+
+    if shot is None:
+        return False
+    pins = scene_state.h3_shot_pins(plan, shot) if "h3_shared_sha256" in binding else {}
+    if not pins or binding.get("prop_protection"):
+        pins["world_state_sha256"] = scene_state.authority(plan)
+    return all(binding.get(key) == checksum for key, checksum in pins.items())
+
+
+def execute_h3(args):
+    from dataclasses import asdict, replace
+    from fractions import Fraction
+    from clapperboard import (audio_check, dependencies, image_first, object_continuity, operational_knowledge,
+                              review_cascade, scene_plan, scene_state, scoped_visual, shot_review, sound, tela,
+                              theater_semantics, upscale)
+    from clapperboard.produce import sha256
+
+    spec = work.manifest(args.work)
+    source = work.manifest_path(args.work).parent.resolve()
+    plan = object_continuity.current_plan(source, spec)
+    shot = next((row for row in plan.get("shots", ()) if row["id"] == args.shot), None)
+    if shot is None:
+        raise ValueError("H3 requires a shot in the active scene plan")
+    if getattr(args, "timeout", 1) < 1:
+        raise ValueError("H3 timeout must be positive")
+
+    payload = visual.load(args.request)
+    scoped = payload.get("scope") is not None
+    protection = _h3_protection(args.work, spec, plan, shot, payload.get("mode"),
+                                payload.pop("prop_layers", None), patch=scoped)
+    if protection:
+        if getattr(args, "after", None):
+            raise ValueError("Protected H3 uses its own authoritative first frame; omit --after")
+        shot_review.assert_unlocked(args.work, args.shot, scene_plan.checksum(shot))
+        controls = protection["controls"]
+        bound_refs = theater_semantics.bind_h3_props(payload, protection["authority"],
+                                                    controls[0]["base"], controls[-1]["base"])
+    frames = shot["end"] - shot["start"]
+    payload.setdefault("frames", frames)
+    width, height = image_first.generation_size(spec["locked"], 32)
+    payload.setdefault("width", width)
+    payload.setdefault("height", height)
+    prior_tail = None
+    continuation = None
+    if getattr(args, "after", None):
+        if payload.get("first") or payload.get("mode") not in {"i2va", "fl2va"}:
+            raise ValueError("H3 continuation supplies the first frame for I2VA or FL2VA")
+        prior_receipt, prior, _, prior_video_sha = _review_input(args.work, args.after, {"video"})
+        decision = _h3_approval(args.work, args.after, prior, prior_video_sha)
+        prior_shot = next((row for row in plan["shots"] if row["id"] == prior["binding"].get("shot")), None)
+        if (prior.get("kind") != "h3-workflow-run" or prior_shot is None or prior_shot["end"] != shot["start"]):
+            raise ValueError("Continuation requires an adopted preceding H3 shot in the same scene plan")
+        if not _h3_matches_shot(prior["binding"], plan, prior_shot):
+            raise ValueError("Continuation requires the preceding H3 clip to match its current shot revision")
+        tail = prior["tail"]
+        prior_tail = work.external_path(prior_receipt.parent, tail["path"])
+        if tail["source_sha256"] != prior_video_sha or sha256(prior_tail) != tail["sha256"]:
+            raise ValueError("Preceding H3 tail frame failed verification")
+        payload["first"] = "@previous-tail"
+        continuation = {"run_id": args.after, "shot": prior_shot["id"], "tail_sha256": tail["sha256"],
+                        "video_sha256": prior_video_sha, "director_receipt": decision["director_receipt"]}
+    request = tela.H3Request(**payload)
+    if request.frames != frames or spec["locked"]["fps"] != 24:
+        raise ValueError("H3 request must match the locked shot duration at 24 fps")
+    if request.scope is not None:
+        _, patch_context = scoped_visual._motion_context(args.work, args.shot)
+        scoped_visual.motion_patch_mask(patch_context["strategy"], patch_context["width"],
+                                        patch_context["height"], request.scope)
+        if request.audio != "none":
+            raise ValueError("Scoped H3 only replaces picture pixels; keep the existing soundtrack")
+    generation = replace(request, scope=None, audio=request.audio if request.audio in ("none", "generate") else "none")
+    if args.backend == "tela":
+        generation.tela_options()
+    elif request.acceleration not in tela.COMFY_H3_ACCELERATIONS or (
+            request.mode == "ref2va" and (request.acceleration != "baseline" or request.refine_denoise)):
+        raise ValueError("The requested H3 acceleration or refinement does not match the local checkpoint")
+    if request.acceleration == "blockcache" and not tela.blockcache_compatible(visual.RUNTIME):
+        raise ValueError("The pinned H3 BlockCache node does not match this ComfyUI prefetch API")
+
+    def pin(relative):
+        if Path(relative).is_absolute():
+            raise ValueError("H3 inputs must be relative to the work source")
+        path = work.external_path(source, relative)
+        if not path.is_file():
+            raise ValueError(f"H3 input is missing: {relative}")
+        return {"path": str(path), "sha256": sha256(path)}
+
+    if protection:
+        refs = [bound_refs[key] for key in ("first", "last") if key in bound_refs] + bound_refs.get("references", [])
+    else:
+        refs = [{"path": str(prior_tail), "sha256": continuation["tail_sha256"]}
+                if value == "@previous-tail" and prior_tail is not None else pin(value) for value in request.inputs()]
+    video_audio = []
+    if request.mode == "ref2va":
+        for index, ref in enumerate(refs):
+            path = Path(ref["path"])
+            if path.suffix.lower() in {".mp4", ".mov", ".webm", ".mkv"}:
+                stream = upscale._video_probe(path, args.timeout)
+                if Fraction(stream["avg_frame_rate"]) != 24 or not 48 <= int(stream["nb_read_frames"]) <= 360:
+                    raise ValueError(f"H3 video reference requires 2–15 seconds at 24 fps: {path.name}")
+                if audio_check.has_audio(path):
+                    video_audio.append(index)
+    audio = None if request.audio in ("none", "generate") else pin(request.audio)
+    if audio and Path(audio["path"]).suffix.lower() != ".wav":
+        raise ValueError("H3 delivery audio sources must be WAV")
+    variant = "ref2va" if request.mode == "ref2va" else "fl2va"
+    candidate = f"h3-{args.backend}-{variant}"
+    size = tuple(spec["locked"][key] for key in ("width", "height"))
+    expected = {"width": size[0], "height": size[1], "frames": frames, "fps": 24}
+    slots = tuple(name for name, enabled in (("turbo", request.acceleration == "turbo-8step"),
+                                              ("latent_upscaler", request.upscale_to)) if enabled)
+    binding = {"work": args.work, "shot": args.shot, **scene_state.h3_shot_pins(plan, shot),
+               "target": "local", "kind": "video", "count": 1, "candidate": candidate,
+               "request": json.loads(json.dumps(asdict(request))), "references": refs,
+               "audio_source": audio, "continuation": continuation, **expected}
+    if protection:
+        binding["prop_protection"] = protection
+        binding["world_state_sha256"] = scene_state.authority(plan)
+    binding["request"].pop("one_take")
+    if request.one_take:
+        binding["request"]["one_take"] = True
+    binding_sha256 = digest(binding)
+    run = _run_directory(args.work, args.run_id)
+    run.mkdir(parents=True, exist_ok=True)
+    with operational_knowledge.records_guard(run / "request.json"):
+        intent = run / "request.json"
+        receipt = run / "receipt.json"
+        saved = visual.load(intent) if intent.is_file() else None
+        if receipt.is_file():
+            record = visual.load(receipt)
+            compatible = binding
+            if "h3_shared_sha256" not in record["binding"] and not request.one_take:
+                compatible = {key: value for key, value in binding.items() if key not in {"shot_sha256", "h3_shared_sha256"}}
+                compatible["world_state_sha256"] = scene_state.authority(plan)
+            if (saved != compatible or record["binding"] != compatible or record["binding_sha256"] != digest(compatible)
+                    or work.workflow_output_status(run, record)["first_error"]):
+                raise ValueError("H3 receipt or output changed since publication")
+            _verify_h3_scope(args.work, record)
+            return record
+        if saved is not None and saved != binding:
+            raise ValueError("H3 run is already bound to different inputs; start a new run for this shot revision")
+        visual.save(intent, binding)
+        native = run / "native.json"
+        if native.is_file():
+            result = visual.load(native)
+            raw = work.external_path(run, result["native"]["path"])
+            if result.get("binding_sha256") != binding_sha256 or sha256(raw) != result["native"]["sha256"]:
+                raise ValueError("Saved H3 native clip failed verification")
+        else:
+            resources = dependencies.require("h3_video", preferred=candidate, allow_large=args.allow_large,
+                                             optional_slots=slots,
+                                             _roots=dependencies.execution_roots(args.model_root, runtime=visual.RUNTIME))
+            if resources["id"] != candidate:
+                raise ValueError(f"Resolver did not select requested H3 backend: {candidate}")
+            if args.backend == "tela":
+                paths = iter(row["path"] for row in refs)
+                generation = replace(generation, first=next(paths) if generation.first else None,
+                                     last=next(paths) if generation.last else None, references=tuple(paths))
+                mode, options = generation.tela_options()
+                raw = image_first.fresh_attempt(run, "tela") / "native.mp4"
+                result = tela.render(mode, generation.prompt, raw, allow_large=args.allow_large,
+                                     resources=resources, timeout=args.timeout, **options)
+            else:
+                comfy_run = image_first.fresh_attempt(run, "comfy")
+                models = resources["files"]
+                custom = tela.checked_few_step_node(visual.RUNTIME) if variant == "ref2va" else None
+                if request.acceleration == "blockcache":
+                    custom = tela.checked_blockcache_node(visual.RUNTIME)
+                result = image_first.execute(args, comfy_run, models, refs,
+                                             lambda names: tela.comfy_workflow(generation, models, names,
+                                                                               video_audio=video_audio),
+                                             {"seed": request.seed}, resources=resources, custom_node=custom,
+                                             require_pins=True, kind="video")
+                raw = work.external_path(comfy_run, result["outputs"][0]["path"])
+            result["native"] = {"path": raw.relative_to(run).as_posix(), "sha256": sha256(raw)}
+            result["binding_sha256"] = binding_sha256
+            if any(sha256(Path(item["path"])) != item["sha256"] for item in refs):
+                raise ValueError("H3 reference changed during generation")
+            visual.save(native, result)
+
+        strategy = {"l2va": "tail", "fl2va": "anchors-exact"}.get(request.mode, "head")
+        video = run / "conformed.mp4"
+        conformed = tela.conform(raw, video, frames, strategy, output_size=size)
+        scope_qc = {}
+        if protection:
+            composited = run / "scoped.mp4"
+            anchors = tuple(index for key, index in (("first", 0), ("last", frames - 1)) if key in bound_refs)
+            scope_qc = scoped_visual.composite_motion(video, composited, protection["controls"], size,
+                                                      shot["production_strategy"], protection["authority"]["protected"],
+                                                      timeout=args.timeout, anchors=anchors)
+            video = composited
+        mix = None
+        if audio:
+            if sha256(Path(audio["path"])) != audio["sha256"]:
+                raise ValueError("H3 audio source changed before delivery mix")
+            mix_dir = run / "mix"
+            mixed = mix_dir / "video.mp4"
+            mix_receipt = mix_dir / "receipt.json"
+            if mix_receipt.is_file():
+                mix = visual.load(mix_receipt)
+                if (mix["inputs"]["audio"]["sha256"] != audio["sha256"]
+                        or mix["inputs"]["video"]["sha256"] != sha256(video)
+                        or mix["output"]["sha256"] != sha256(mixed)):
+                    raise ValueError("Saved H3 audio mix failed verification")
+            else:
+                mix = sound.mix_delivery(video, audio["path"], mix_dir)
+            video = mixed
+        if protection:
+            if audio and scoped_visual.motion_rgb_hashes(video, timeout=args.timeout) != scope_qc["frame_rgb_sha256"]:
+                raise ValueError("The H3 audio mix changed protected RGB pixels")
+            fresh = work.manifest(args.work)
+            current = object_continuity.current_plan(source, fresh)
+            if (current != plan or _h3_protection(args.work, fresh, current, shot, request.mode,
+                                                  protection["layer_ids"]) != protection):
+                raise ValueError("The protected H3 authority changed during generation")
+        checksum = sha256(video)
+        quality = {"max_black_seconds": 0.08}
+        if request.one_take:
+            quality["one_take"] = True
+        if request.audio != "none":
+            quality["delivery_audio"] = True
+        measured = review_cascade.technical_gate(
+            {"kind": "video", "path": str(video), "sha256": checksum, "expected": expected | quality}, spec)
+        measured["flicker"] = upscale._flicker(video, args.timeout)[1]
+        tail = run / "tail.png"
+        upscale._ffmpeg("-y", "-i", video, "-vf", f"select=eq(n\\,{frames - 1})", "-frames:v", 1, tail,
+                        timeout=args.timeout)
+        record = {**result, "kind": "h3-workflow-run", "purpose": visual.FORMAL_VISUAL,
+                  "binding": binding, "binding_sha256": binding_sha256, "conform": conformed, "mix": mix,
+                  "outputs": [{"path": video.relative_to(run).as_posix(), "sha256": checksum}],
+                  "tail": {"path": tail.name, "sha256": sha256(tail), "source_sha256": checksum},
+                  "technical_qc": {"pass": True, "metrics": measured}, "decision": {"state": "PENDING", "locks": {}}}
+        if protection:
+            record["scope_qc"] = scope_qc | {"video_sha256": checksum}
+        record["review_quality"] = quality
+        if scoped:
+            record["requires_scoped_compositing"] = True
+        visual.save(receipt, record)
+        return record
+
+
+def _verify_h3_scope(work_id, record):
+    from clapperboard import object_continuity
+
+    binding = record["binding"]
+    spec = work.manifest(work_id)
+    plan = object_continuity.current_plan(work.manifest_path(work_id).parent, spec)
+    shot = next((row for row in plan.get("shots", ()) if row["id"] == binding["shot"]), None)
+    if not _h3_matches_shot(binding, plan, shot):
+        raise ValueError("H3 candidate belongs to a previous scene authority")
+    saved = binding.get("prop_protection")
+    request = binding["request"]
+    protection = _h3_protection(work_id, spec, plan, shot, request["mode"], saved["layer_ids"] if saved else None,
+                                patch=request.get("scope") is not None)
+    if protection != saved:
+        raise ValueError("H3 candidate belongs to a previous protected prop authority")
+    if saved:
+        qc = record.get("scope_qc", {})
+        objects = qc.get("protected_objects", {})
+        if (qc.get("frames") != binding["frames"] or qc.get("video_sha256") != record["outputs"][0]["sha256"]
+                or len(qc.get("frame_rgb_sha256", ())) != binding["frames"]
+                or qc.get("output_changes_outside_scope") != 0
+                or set(objects) != set(saved["authority"]["protected"])
+                or any(row.get("output_changed_pixels") != 0 for row in objects.values())):
+            raise ValueError("H3 candidate has no complete protected pixel readback")
+
+
+_H3_PROP_REVIEW = ("Verify that the protected props retain their identities, count and timed state. "
+                   "Reject any duplicate, substitute or unauthorized change visible in the candidate.")
+
+
+def _h3_approval(work_id, run_id, record, checksum):
+    from clapperboard import director_receipts
+
+    decision = record.get("decision", {})
+    evidence = record.get("cascade")
+    if decision.get("state") != "ADOPT" or not evidence:
+        raise ValueError("H3 motion requires a tiered director ADOPT before reuse")
+    if record.get("binding", {}).get("prop_protection") and not evidence["signature"]["note"].endswith(_H3_PROP_REVIEW):
+        raise ValueError("Protected H3 needs the director's continuity review")
+    matches = [item for item in evidence["signature"]["candidates"] if item["id"] == run_id]
+    if matches != [{"id": run_id, "sha256": checksum}]:
+        raise ValueError("H3 review refers to different video bytes")
+    key = director_receipts.key(work_id, "review_cascade", evidence["signature"])
+    review = director_receipts.load(work_id, key)
+    report = review["report"] if review and review["task"] == "review_cascade" else {}
+    t2 = report.get("T2", {})
+    if (key != evidence["key"] or report.get("status") != "COMPLETE"
+            or t2.get("key") != decision.get("director_receipt")
+            or not any(row["id"] == run_id and row["status"] == "PASS" for row in report.get("T0", ()))
+            or not any(row["id"] == run_id and row["decision"] == "ADOPT" for row in report.get("decisions", ()))):
+        raise ValueError("H3 review evidence failed T0/T2 verification")
+    return decision
+
+
+def publish_h3(args):
+    from clapperboard import (image_first, object_continuity, operational_knowledge, scene_state, scoped_visual,
+                              shot_review, storyboard_renderer, upscale)
+    from clapperboard.produce import _lock_guard, sha256
+
+    path, record, video, checksum = _review_input(args.work, args.run_id, {"video"})
+    if record.get("kind") != "h3-workflow-run":
+        raise ValueError("Expected an H3 candidate receipt")
+    decision = _h3_approval(args.work, args.run_id, record, checksum)
+    binding = record["binding"]
+    shot_id = binding["shot"]
+    manifest = work.manifest_path(args.work)
+    spec = work.manifest(args.work)
+    plan = object_continuity.current_plan(manifest.parent.resolve(), spec)
+    authored = next((shot for shot in plan["shots"] if shot["id"] == shot_id), None)
+    if not _h3_matches_shot(binding, plan, authored):
+        raise ValueError("Reviewed H3 output does not match the active shot revision")
+    config = image_first.motion_configuration(args.work, spec)
+    if (("world_state_sha256" in binding and binding["world_state_sha256"] != scene_state.authority(plan))
+            or any(binding[key] != spec["locked"][key] for key in ("width", "height", "fps"))):
+        raise ValueError("Reviewed H3 output does not match the active scene and delivery canvas")
+    _, shot = shot_review._shot(config, shot_id)
+    shot_review.assert_unlocked(args.work, shot_id, shot.get("plan_sha256"))
+    authored = next(row for row in plan["shots"] if row["id"] == shot_id)
+    if "production_strategy" in authored:
+        shot["production_strategy"] = authored["production_strategy"]
+    protection = binding.get("prop_protection")
+    if protection:
+        from clapperboard import scene_plan
+
+        shot["plan_sha256"] = scene_plan.checksum(authored)
+        shot_review.assert_unlocked(args.work, shot_id, shot["plan_sha256"])
+        config["prop_constraints"] = {shot_id: protection["authority"]["scope"]}
+        all_objects = object_continuity.for_shot(plan)
+        config["plugins"]["renderer"]["object_continuity"] = all_objects
+        if state := storyboard_renderer.cross_shot_state_sha256(shot, all_objects):
+            shot["cross_shot_state_sha256"] = state
+    destination = work.run_dir(args.work, args.take)
+    generation = path.parent / "publication"
+    generation.mkdir(exist_ok=True)
+    receipt = generation / "receipt.json"
+    with operational_knowledge.records_guard(receipt):
+        if not receipt.is_file():
+            upscale._ffmpeg("-y", "-i", video, "-map", "0:v:0", "-frames:v", binding["frames"],
+                            "-start_number", 0, generation / "%04d.png", timeout=120)
+            if sha256(video) != checksum or visual.load(path) != record:
+                raise ValueError("H3 review evidence changed while extracting frames")
+            outputs = [{"path": f"{index:04d}.png", "sha256": sha256(generation / f"{index:04d}.png")}
+                       for index in range(binding["frames"])]
+            if protection:
+                readback = scoped_visual.motion_rgb_hashes(generation / "%04d.png", timeout=120)
+                if readback != record["scope_qc"]["frame_rgb_sha256"]:
+                    raise ValueError("Decoded H3 publication differs from the protected RGB proof")
+            visual.save(receipt, {"kind": "h3-motion", "work": args.work, "shot": shot_id,
+                                  "source_receipt_sha256": sha256(path), "video_sha256": checksum,
+                                  "director_receipt": decision["director_receipt"], "outputs": outputs,
+                                  **({"protected_run": args.run_id} if protection else {})})
+        result = visual.load(receipt)
+        if result["source_receipt_sha256"] != sha256(path):
+            raise ValueError("H3 publication is bound to a different review receipt")
+        with manifest.with_name(".director.guard").open("a+b") as guard:
+            _lock_guard(guard)
+            current = work.manifest(args.work)
+            if (current != spec or object_continuity.current_plan(manifest.parent.resolve(), current) != plan
+                    or sha256(path) != result["source_receipt_sha256"]):
+                raise ValueError("Work authority changed during H3 publication")
+            if destination.exists():
+                saved = shot_review.configuration(destination)
+                motion = image_first.motion_record(saved, shot_id)
+                if (motion is None or motion["receipt_sha256"] != sha256(receipt)
+                        or image_first.published_integrity(destination, saved, shot_id=shot_id)[1]["first_error"]):
+                    raise ValueError("Existing take differs from the reviewed H3 publication")
+            else:
+                image_first.publish_motion_take(destination, spec, config, result, generation)
+        saved = shot_review.configuration(destination)
+        if not shot_review.accepted(destination, saved, args.work, args.take, shot_id):
+            provider = decision["provenance"]
+            reviewer = provider["name"] if isinstance(provider, dict) else provider
+            shot_review.review(args.work, args.take, shot_id, reviewer, "adopt",
+                               f"{decision['note']} (director receipt {decision['director_receipt']})", respect_lock=True)
+    return {"work": args.work, "shot": shot_id, "take": args.take, "render": str(destination),
+            "director_receipt": decision["director_receipt"], "video": {"path": str(video), "sha256": checksum}}
+
+
+def verify_h3_motion(work_id, shot_id, receipt, frame_hashes):
+    """Reopen the exact adopted protected H3 source when publishing or assembling its frames."""
+    from clapperboard.produce import sha256
+
+    run_id = receipt["protected_run"]
+    path, record, _, checksum = _review_input(work_id, run_id, {"video"})
+    decision = _h3_approval(work_id, run_id, record, checksum)
+    pin = sha256(path)
+    if (record.get("kind") != "h3-workflow-run" or not record["binding"].get("prop_protection")
+            or record["binding"]["shot"] != shot_id or receipt["shot"] != shot_id or receipt["work"] != work_id
+            or receipt["source_receipt_sha256"] != pin or receipt["video_sha256"] != checksum
+            or receipt["director_receipt"] != decision["director_receipt"]
+            or len(frame_hashes) != record["binding"]["frames"]
+            or list(frame_hashes) != [row["sha256"] for row in receipt["outputs"]]):
+        raise ValueError("Protected H3 motion does not match the reviewed shot and pixels")
+    return path, pin
+
+
 def routes(capability=None):
     from clapperboard import dependencies
 
@@ -339,18 +759,18 @@ def _review_candidate(work_id, args, image, sha):
                               retry_command=retry, include_receipt=True, stage="shot_review")
 
 
-def _review_input(work_id, run_id, kinds):
+def _review_input(work_id, run_id, kinds, *, allow_uncomposited=False):
     run = _run_directory(work_id, run_id)
     receipt_path = work.external_path(run, "receipt.json")
     record = visual.load(receipt_path)
     binding = record.get("binding", {})
     kind = binding.get("kind")
     scoped = record.get("kind") == "scoped-image-repair"
-    if (record.get("kind") not in ("comfy-workflow-run", "scoped-image-repair") or binding.get("work") != work_id
+    if (record.get("kind") not in ("comfy-workflow-run", "scoped-image-repair", "h3-workflow-run") or binding.get("work") != work_id
             or kind not in kinds or binding.get("count") != 1 or record.get("usage") == "TEST_ONLY"
             or (not scoped and digest(binding) != record.get("binding_sha256"))):
         raise ValueError("Review requires a single eligible, work-bound output")
-    if record.get("requires_scoped_compositing"):
+    if record.get("requires_scoped_compositing") and not allow_uncomposited:
         raise ValueError("Composite the candidate with workflow repair before review")
     if scoped:
         from clapperboard.scoped_visual import verify_review_evidence
@@ -360,12 +780,48 @@ def _review_input(work_id, run_id, kinds):
         raise ValueError("A user workflow decision is already recorded")
     if status := work.workflow_output_status(run, record)["first_error"]:
         raise ValueError(f"Workflow output failed verification: {status}")
+    if record.get("kind") == "h3-workflow-run":
+        _verify_h3_scope(work_id, record)
     output = record["outputs"][0]
     media = work.external_path(run, output["path"])
     allowed = {"image": {".png", ".jpg", ".jpeg", ".webp"}, "video": {".mp4", ".mov", ".webm"}}
     if media.suffix.lower() not in allowed[kind]:
         raise ValueError("Workflow review requires supported visual media")
     return receipt_path, record, media, output["sha256"]
+
+
+def _stage_h3_patch(args, run):
+    from clapperboard import object_continuity, operational_knowledge, upscale
+    from clapperboard.produce import sha256
+
+    source, record, video, checksum = _review_input(args.work, args.h3_run, {"video"}, allow_uncomposited=True)
+    binding = record["binding"]
+    region = binding.get("request", {}).get("scope")
+    root = work.manifest_path(args.work).parent.resolve()
+    plan = object_continuity.current_plan(root, work.manifest(args.work))
+    shot = next((shot for shot in plan["shots"] if shot["id"] == args.shot), None)
+    if (record["kind"] != "h3-workflow-run" or not record.get("requires_scoped_compositing")
+            or not region or binding["shot"] != args.shot
+            or not _h3_matches_shot(binding, plan, shot)):
+        raise ValueError("Scoped motion requires an H3 patch of this shot and scene state")
+    frames = work.external_path(run.resolve(), "h3-candidate")
+    frames.mkdir(parents=True, exist_ok=True)
+    patch = {"region": region, "h3_run": args.h3_run, "video_sha256": checksum, "receipt_sha256": sha256(source)}
+    marker = frames / "input.json"
+    count = binding["frames"]
+    with operational_knowledge.records_guard(marker):
+        names = [frames / f"{i:04d}.png" for i in range(count)]
+        if marker.is_file():
+            previous = visual.load(marker)
+            if previous["patch"] != patch or previous["frames"] != [sha256(path) for path in names]:
+                raise ValueError("Saved H3 patch input changed")
+        else:
+            upscale._ffmpeg("-y", "-i", video, "-map", "0:v:0", "-frames:v", count, "-start_number", 0,
+                            frames / "%04d.png", timeout=120)
+            if sha256(video) != checksum or sha256(source) != patch["receipt_sha256"]:
+                raise ValueError("H3 patch evidence changed while decoding")
+            visual.save(marker, {"patch": patch, "frames": [sha256(path) for path in names]})
+    return frames, patch
 
 
 def _keyframe_binding(work_id, shot_id):
@@ -382,7 +838,7 @@ def _keyframe_binding(work_id, shot_id):
             "art_direction_sha256": art_direction.version_hash(art_direction.active(spec))}
 
 
-def _publish_review(work_id, run_id, snapshot, decision, report, kinds, *, keyframe=None):
+def _publish_review(work_id, run_id, snapshot, decision, report, kinds, *, keyframe=None, cascade=None):
     from clapperboard import art_direction
 
     receipt_path, record, _, _ = snapshot
@@ -409,13 +865,16 @@ def _publish_review(work_id, run_id, snapshot, decision, report, kinds, *, keyfr
         if keyframe is not None and update["state"] == "ADOPT" and "keyframe" not in record:
             record.update(keyframe=keyframe)
             changed = True
+        if record.get("kind") == "h3-workflow-run" and record.get("cascade") != cascade:
+            record["cascade"] = cascade
+            changed = True
         if changed:
             visual.save(receipt_path, record)
     return update
 
 
 def review_run(args):
-    from clapperboard import review_cascade
+    from clapperboard import art_direction, review_cascade
 
     work_id = args.work
     spec = work.manifest(work_id)
@@ -426,7 +885,9 @@ def review_run(args):
     resume = getattr(args, "resume_preflight", None)
     keyframe = _keyframe_binding(work_id, shot_id) if shot_id else None
     kinds = {"image"} if keyframe else {"image", "video"}
-    if len(runs) == 1 and not (keyframe or resume or getattr(args, "tiered", False)) and "review_budget" not in director_providers.selection(spec):
+    direction = art_direction.active(spec) or {}
+    tiered = keyframe or resume or getattr(args, "tiered", False) or direction.get("impossible_moment")
+    if len(runs) == 1 and not tiered and "review_budget" not in director_providers.selection(spec):
         snapshot = _review_input(work_id, runs[0], {"image"})
         _, _, image, checksum = snapshot
         review_cascade.technical_gate({"path": str(image), "sha256": checksum, "kind": "image"}, spec)
@@ -450,6 +911,13 @@ def review_run(args):
         expected = {key: binding[key] for key in ("width", "height", "frames", "fps", "seconds") if key in binding}
         expected.update(record.get("review_quality", {}))
         rows.append({"id": run_id, "path": str(path), "sha256": pin, "kind": binding["kind"], "expected": expected,
+                     "shot": binding.get("shot") or shot_id, "edit_frame": binding.get("frame"),
+                     "mode": binding["kind"],
+                     "control_signals": sorted(set(binding.get("inputs") or {}) |
+                                               ({"layer"} if binding.get("layer") else set())),
+                     "scene_pins": {key: binding[key] for key in (
+                         "world_state_sha256", "plan_file_sha256", "h3_shared_sha256", "shot_sha256")
+                                    if binding.get(key)},
                      "technical_qc": record.get("technical_qc", {}),
                      "scoped_qc": record.get("scope_qc", record.get("scoped_qc", {})),
                      "character_embedding_similarity": record.get("character_embedding_similarity"),
@@ -461,13 +929,47 @@ def review_run(args):
         retry.extend(("--run-id", run_id))
     if keyframe:
         retry.extend(("--keyframe-shot", shot_id))
-    result = review_cascade.review(work_id, spec, rows, args.note, top_k=top_k, timeout=args.timeout, retry=retry,
+    note = args.note
+    if any(snapshot[1]["binding"].get("prop_protection") for snapshot in snapshots.values()):
+        note = note[:4000 - len(_H3_PROP_REVIEW) - 2] + "\n\n" + _H3_PROP_REVIEW
+    result = review_cascade.review(work_id, spec, rows, note, top_k=top_k, timeout=args.timeout, retry=retry,
                                    **({"resume": resume} if resume is not None else {}))
     if result["status"] == "COMPLETE":
+        cascade = None
+        if any(snapshot[1]["kind"] == "h3-workflow-run" for snapshot in snapshots.values()):
+            cascade = {"key": result["key"], "signature": {"note": note, "top_k": top_k,
+                       "candidates": [{"id": row["id"], "sha256": row["sha256"]} for row in rows]}}
+        decisions = result["decisions"]
+        if keyframe is not None:
+            # D3 picks exactly one adopted keyframe; the other finalists stay unadopted candidates.
+            chosen = next((row for row in decisions if row["decision"] == "ADOPT"), None)
+            decisions = [chosen] if chosen else decisions
         result["published"] = [_publish_review(work_id, decision["id"], snapshots[decision["id"]], decision,
-                                               result["T2"], kinds, keyframe=keyframe)
-                               for decision in result["decisions"]]
+                                               result["T2"], kinds, keyframe=keyframe, cascade=cascade)
+                               for decision in decisions]
     return result
+
+
+def keyframe_candidates(args):
+    """D3: produce cheap keyframe candidates, then let T0/T1/T2 pick one against the specs."""
+    from clapperboard import failure_codes, image_first
+
+    spec = work.manifest(args.work)
+    image_first.require_picture_spec(args.work, spec)
+    failure_codes.require_redo_budget(args.work, args.shot)
+    version = args.version or workflow.current(args.work)
+    runs = []
+    for index in range(args.candidates):
+        run_id = f"{args.run_id}-{index + 1}"
+        candidate = Namespace(**vars(args) | {
+            "workflow_action": "run", "version": version, "run_id": run_id, "kind": "image", "count": 1,
+            "output": args.output, "seed": args.seed + index, "timeout": args.timeout, "cpu": args.cpu})
+        execute_version(candidate)
+        runs.append(run_id)
+    review = review_run(Namespace(
+        workflow_action="review", work=args.work, run_id=runs, tiered=True, keyframe_shot=args.shot,
+        resume_preflight=None, top_k=args.top_k or args.candidates, note=args.note, timeout=args.review_timeout))
+    return {"work": args.work, "shot": args.shot, "version": version, "candidates": runs, "review": review}
 
 
 def run_control(args):
@@ -532,11 +1034,33 @@ def _run_local(args, graph, run, inputs):
     return {"outputs": outputs, "cost": {"currency": "credits", "amount": 0}, **({"metrics": metrics} if metrics else {})}
 
 
+def _with_seed(graph, seed):
+    """Vary only integer seed inputs so candidate provenance stays exact per run."""
+    patched = json.loads(json.dumps(graph))
+    replaced = 0
+    for node in patched.values():
+        for name, value in node.get("inputs", {}).items():
+            if name == "seed" and type(value) is int:
+                node["inputs"][name] = seed
+                replaced += 1
+    if not replaced:
+        raise ValueError("The workflow has no integer seed input to vary")
+    return patched
+
+
 def execute_version(args):
-    from clapperboard import dependencies
+    from clapperboard import dependencies, image_first, theater_semantics
 
     spec = work.manifest(args.work)
     graph = workflow.load(args.work, args.version)
+    errors = workflow._shape_errors(graph)
+    if errors:
+        raise ValueError("Invalid workflow graph: " + "; ".join(errors))
+    if workflow._has_cycle(graph):
+        raise ValueError("Workflow graph contains a cycle")
+    seed = getattr(args, "seed", None)
+    if seed is not None:
+        graph = _with_seed(graph, seed)
     output_type = "SaveVideo" if args.kind == "video" else "SaveImage"
     if graph.get(args.output, {}).get("class_type") != output_type:
         raise ValueError(f"輸出節點須為 {output_type}")
@@ -548,9 +1072,11 @@ def execute_version(args):
                                         spec["production"].get("storyboard", "storyboard.json"))
         if args.shot not in {shot["id"] for shot in visual.load(storyboard)["shots"]}:
             raise ValueError("--shot 不在此作品分鏡")
+        image_first.require_picture_spec(args.work, spec)
     if args.target == "cloud":
         external_budget.require(spec, "comfy-cloud")
     layer_run = getattr(args, "layer_run", None)
+    theater_semantics.generation_props(args.work, args.shot, spec=spec, unscoped=not layer_run)
     layer_inputs = {}
     if layer_run:
         if not args.shot or args.kind != "image":
@@ -571,7 +1097,7 @@ def execute_version(args):
                          "sha256": visual.digest(path.read_bytes())} for name, path in inputs.items()}
     binding = {"work": args.work, "shot": args.shot, "target": args.target, "version": args.version,
                "output": args.output, "kind": args.kind, "count": args.count,
-               "inputs": input_pins}
+               "inputs": input_pins, **({"seed": seed} if seed is not None else {})}
     if layer_run:
         reachable, pending = set(), [args.output]
         while pending:
@@ -655,6 +1181,22 @@ def add_command(commands):
     native.add_argument("--python", type=Path)
     native.add_argument("--model-root", type=Path, default=visual.models_root())
     native.add_argument("--allow-large", action="store_true")
+    h3 = actions.add_parser("h3", help="Generate and conform an H3 video candidate for an authored shot")
+    h3.add_argument("work")
+    h3.add_argument("shot")
+    h3.add_argument("--request", type=Path, required=True,
+                    help="H3 request JSON; protected props require ordered prop_layers run IDs and bind their own images")
+    h3.add_argument("--run-id", required=True)
+    h3.add_argument("--backend", choices=("tela", "comfy"), default="tela")
+    h3.add_argument("--after", help="Use the verified tail of an adopted adjacent H3 shot")
+    h3.add_argument("--timeout", type=int, default=1800)
+    h3.add_argument("--python", type=Path)
+    h3.add_argument("--model-root", type=Path, default=visual.models_root())
+    h3.add_argument("--allow-large", action="store_true")
+    h3_publish = actions.add_parser("h3-publish", help="Publish a director-adopted H3 candidate through the shot renderer")
+    h3_publish.add_argument("work")
+    h3_publish.add_argument("take")
+    h3_publish.add_argument("--run-id", required=True)
     review = actions.add_parser("review", help="Review one workflow image or screen a batch of visual candidates")
     review.add_argument("work")
     review.add_argument("--run-id", required=True, action="append", help="Repeat for up to eight candidates")
@@ -664,11 +1206,34 @@ def add_command(commands):
     review.add_argument("--top-k", type=int, default=3, help="Number of high-confidence passes sent for final review")
     review.add_argument("--note", required=True)
     review.add_argument("--timeout", type=int, default=180)
+    keyframe = actions.add_parser(
+        "keyframe", help="先產多張低成本關鍵幀，再以 T0/T1/T2 依元素規格擇一",
+        description="每鏡先產 N 張候選（預設 3），以同一元素規格評分並採納一張，才進影片生成。")
+    keyframe.add_argument("work")
+    keyframe.add_argument("--shot", required=True)
+    keyframe.add_argument("--run-id", required=True, help="候選目錄前綴；實際為 前綴-1..N")
+    keyframe.add_argument("--version")
+    keyframe.add_argument("--output", required=True)
+    keyframe.add_argument("--input", action="append", default=[], metavar="名稱=作品來源相對路徑")
+    keyframe.add_argument("--layer-run")
+    keyframe.add_argument("--candidates", type=int, default=3, choices=range(2, 9))
+    keyframe.add_argument("--seed", type=int, default=1701)
+    keyframe.add_argument("--note", required=True)
+    keyframe.add_argument("--top-k", type=int, default=None,
+                          help="進 T2 比對的候選數（預設等於 --candidates）")
+    keyframe.add_argument("--timeout", type=int, default=900)
+    keyframe.add_argument("--review-timeout", type=int, default=180)
+    keyframe.add_argument("--python", type=Path)
+    keyframe.add_argument("--model-root", type=Path, default=visual.models_root())
+    keyframe.add_argument("--cpu", action="store_true")
+    keyframe.add_argument("--target", choices=("local", "cloud"), default="local")
     scoped = actions.add_parser("scoped-motion", help="Review and publish scoped motion over an adopted base shot")
     for field in ("work", "shot", "take"):
         scoped.add_argument(field)
     scoped.add_argument("--run-id", required=True)
-    scoped.add_argument("--frames", type=Path, required=True, help="Directory containing ordered 0000.png frames")
+    source = scoped.add_mutually_exclusive_group(required=True)
+    source.add_argument("--frames", type=Path, help="Directory containing ordered 0000.png frames")
+    source.add_argument("--h3-run", help="Composite a verified H3 patch over the adopted shot before review")
     scoped.add_argument("--mattes", type=Path, help="Optional ordered PNG mattes, intersected with the authored scope")
     scoped.add_argument("--detail-frame", action="append", default=[], metavar="FRAME,X,Y,W,H",
                         help="Evidence crop from the reviewed clip (up to three)")
@@ -717,6 +1282,7 @@ def add_command(commands):
             command.add_argument("--layer-run", help="Use verified @base and @edit-mask inputs for a scoped shot edit")
             command.add_argument("--input", action="append", default=[], metavar="名稱=作品來源相對路徑")
             command.add_argument("--count", type=int, choices=range(1, 17), default=1)
+            command.add_argument("--seed", type=int, help="Vary only the workflow's integer seed inputs")
             command.add_argument("--timeout", type=int, default=900)
             command.add_argument("--cpu", action="store_true")
             command.add_argument("--python", type=Path)
@@ -746,24 +1312,36 @@ def cli(args):
         return select_route(args)
     if action == "native":
         return execute_native(args)
+    if action == "h3":
+        return execute_h3(args)
+    if action == "h3-publish":
+        return publish_h3(args)
     if action == "review":
         return review_run(args)
+    if action == "keyframe":
+        return keyframe_candidates(args)
     if action == "scoped-motion":
         from clapperboard import scoped_visual
 
+        run = _run_directory(args.work, args.run_id)
+        if getattr(args, "h3_run", None):
+            frames, patch = _stage_h3_patch(args, run)
+            source_args = ["--h3-run", args.h3_run]
+        else:
+            frames, patch = args.frames, None
+            source_args = ["--frames", str(frames.resolve())]
         retry = [sys.executable, "-m", "clapperboard", "visual", "workflow", "scoped-motion",
-                 args.work, args.shot, args.take, "--run-id", args.run_id, "--frames", str(args.frames.resolve()),
+                 args.work, args.shot, args.take, "--run-id", args.run_id, *source_args,
                  "--base-take", args.base_take, "--base-shot", args.base_shot, "--base-first", str(args.base_first),
                  "--crop", *map(str, args.crop)]
         if args.mattes is not None:
             retry.extend(("--mattes", str(args.mattes.resolve())))
         details = [list(map(int, item.split(","))) for item in args.detail_frame]
         retry.extend(f"--detail-frame={','.join(map(str, detail))}" for detail in details)
-        return scoped_visual.admit_motion(args.work, args.shot, args.take,
-                                          _run_directory(args.work, args.run_id), args.frames,
+        return scoped_visual.admit_motion(args.work, args.shot, args.take, run, frames,
                                           base_take=args.base_take, base_shot=args.base_shot,
                                           base_first=args.base_first, crop=args.crop, mattes=args.mattes,
-                                          retry=retry, resume=args.resume_preflight, detail_frames=details)
+                                          retry=retry, resume=args.resume_preflight, detail_frames=details, patch=patch)
     if action in {"layers", "repair", "consistency"}:
         from clapperboard import scoped_visual
         from subprocess import SubprocessError

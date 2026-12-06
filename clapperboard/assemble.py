@@ -227,7 +227,7 @@ def prepare_shots(work_id: str, take: str, music: str | None, dialogue: str | No
                   audio_options: dict[str, dict] | None = None, duck: bool = False, sound_run: str | None = None,
                   subtitles: str | None = None, subtitle_soft: bool = False,
                   subtitle_burn: bool = False, subtitle_font: str | None = None):
-    from clapperboard import image_first, object_continuity, scene_state
+    from clapperboard import image_first, object_continuity, scene_state, theater_semantics
 
     base = _shot_source(work_id, take)
     _, config, base_evidence, _, base_shots, render = base
@@ -331,13 +331,31 @@ def prepare_shots(work_id: str, take: str, music: str | None, dialogue: str | No
             if shot_id not in shots:
                 raise produce.ProduceError(f"Shot {shot_id} is missing from {selected_take}")
             shot, frames, bounds = shots[shot_id]
+            protected_motion = None
+            prop_scope = source_config.get("prop_constraints", {}).get(shot_id)
+            current = theater_semantics.generation_props(work_id, shot_id, spec=spec).get(shot_id)
+            if prop_scope or current:
+                if (not current or theater_semantics.prop_scope_fingerprint(current)
+                        != (theater_semantics.prop_scope_fingerprint(prop_scope) if prop_scope else None)):
+                    raise produce.ProduceError(f"{shot_id}: source was made with a different prop authority")
+                if motion := image_first.motion_record(source_config, shot_id):
+                    from clapperboard import visual, workflow_commands
+
+                    motion_path = work.external_path(run, "image-first.receipt.json")
+                    if produce.sha256(motion_path) != motion["receipt_sha256"]:
+                        raise produce.ProduceError(f"{shot_id}: protected motion receipt changed")
+                    receipt = visual.load(motion_path)
+                    if receipt.get("kind") == "h3-motion" and receipt.get("protected_run"):
+                        path, checksum = workflow_commands.verify_h3_motion(work_id, shot_id, receipt, motion["frames"])
+                        evidence[path] = checksum
+                        protected_motion = {"receipt_sha256": checksum, "director_receipt": receipt["director_receipt"]}
             contract = object_continuity.for_shot(authority, shot_id)
             authored = authored_shots.get(shot_id, {})
             if (shot.get("object_continuity", {}) != contract
                     or shot.get("production_strategy") != authored.get("production_strategy")
-                    or contract and "image_first" in source_config):
+                    or contract and "image_first" in source_config and not protected_motion):
                 raise produce.ProduceError(f"{shot_id}: source does not match the current object continuity")
-            if scene_state.requires_scoped_generation(authored) and "image_first" in source_config:
+            if scene_state.requires_scoped_generation(authored) and "image_first" in source_config and not protected_motion:
                 from clapperboard import scoped_visual, visual
 
                 motion = image_first.motion_record(source_config, shot_id)
@@ -406,9 +424,14 @@ def prepare_shots(work_id: str, take: str, music: str | None, dialogue: str | No
                 hashes[relative] = sha
             else:
                 proof = {"shot": shot_id, "take": selected_take}
-                if contract:
-                    proof.update(verified_frames=len(frames), asset_versions={
-                        identity: item["asset_sha256"] for identity, item in contract.items()})
+                if contract or protected_motion:
+                    versions = {identity: item["asset_sha256"] for identity, item in contract.items()}
+                    if protected_motion:
+                        materials = {item["id"]: item for item in authority["materials"]}
+                        versions.update({item["id"]: object_continuity.asset_version(item, materials)
+                                         for item in authority["objects"] if item["id"] in prop_scope["objects"]})
+                        proof["protected_motion"] = protected_motion
+                    proof.update(verified_frames=len(frames), asset_versions=versions)
                 if key := vision_receipts.get(shot_id):
                     from clapperboard.scoped_visual import vision_evidence
 
@@ -416,7 +439,7 @@ def prepare_shots(work_id: str, take: str, music: str | None, dialogue: str | No
                         digest for filename, digest in hashes.items() if filename != "timeline.json"])
                     expected[path] = reviewed["receipt_sha256"]
                     proof["vision"] = reviewed
-                if contract or "vision" in proof:
+                if contract or protected_motion or "vision" in proof:
                     cut.setdefault("object_consistency", []).append(proof)
                     row["object_consistency"] = proof
                 clip = {"source": {"take": str(run), "frames_dir": "renderer-work/frames",
@@ -456,7 +479,20 @@ def deliver(work_id: str, cut: dict, expected: dict[Path, str]) -> dict:
     directory = work.ROOT / "runs" / "works" / work_id / "assembly" / version
     path = directory / "cut.json"
     data = json.dumps(cut, indent=2, ensure_ascii=False).encode("utf-8")
-    receipt_path = edit.assemble(path, cut_data=data)
+    takes = {Path(clip["source"]["take"]) for clip in cut["clips"]
+             if "take" in clip.get("source", {})}
+    measured = {f"{take.parent.name}/{stage}": cost
+                for take in sorted(takes) for stage, cost in work.take_cost(take).items()}
+    for evidence, checksum in expected.items():
+        if evidence.name != "receipt.json" or evidence.parent.parent.name != "director":
+            continue
+        raw = evidence.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != checksum:
+            raise produce.ProduceError("Director cost evidence changed before assembly")
+        report = json.loads(raw).get("report", {})
+        for i, attempt in enumerate(report.get("cost_attempts", ())):
+            measured[f"director/{evidence.parent.name}/{i + 1}"] = attempt
+    receipt_path = edit.assemble(path, cut_data=data, upstream_cost=measured)
     receipt = json.loads(receipt_path.read_bytes())
     produce.Run._index_delivery(receipt_path, expected)
     return {"cut": str(path), "receipt": str(receipt_path), "outputs": receipt["outputs"],

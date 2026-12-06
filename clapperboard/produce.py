@@ -143,6 +143,25 @@ def _lock_guard(guard) -> None:
         fcntl.flock(guard.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
+def production_cost(elapsed, *, qualified_seconds, reused_stages=()):
+    delivery = {"elapsed_seconds": round(sum(elapsed.values()), 3), "gpu_seconds": 0,
+                "peak_vram_mib": 0, "tokens": 0, "retries": 0}
+    unknown = dict.fromkeys(delivery)
+    return {
+        "stages": {name: {"elapsed_seconds": round(duration, 3), "gpu_seconds": 0,
+                           "peak_vram_mib": 0, "tokens": 0, "retries": 0,
+                           "reused": name in reused_stages} for name, duration in elapsed.items()},
+        "delivery": delivery,
+        "qualified_seconds": qualified_seconds,
+        "qualification": "delivery technical QC",
+        "delivery_per_qualified_second": (
+            {key: round(delivery[key] / qualified_seconds, 6)
+             for key in ("elapsed_seconds", "gpu_seconds", "tokens", "retries")} if qualified_seconds else None),
+        "production_per_qualified_second": unknown if qualified_seconds else None,
+    }
+
+
+
 class Run:
     def __init__(self, job_path: Path, run_dir: Path | None):
         self.job_path = job_path.resolve()
@@ -156,6 +175,8 @@ class Run:
         self.log = self.dir / "produce.log"
         self.state_path = self.dir / "state.json"
         self.state = {"stages": {}}
+        self.elapsed = {}
+        self.upstream_cost = {}
 
     # -- stage bookkeeping -------------------------------------------------
     def done(self, name: str, key: str, output: str) -> bool:
@@ -243,13 +264,9 @@ class Run:
             key_src.update(hold=fr["hold"], recipe="loop-trim-concat/1")
         if "plugins" in job:
             key_src["plugins"] = job["plugins"]
-        legacy_key = digest(key_src)
         key_src["locked"] = {name: value for name, value in locked.items() if name != "cover"}
-        key = digest(key_src)
+        key = self.stage_key(key_src, FFMPEG)
         if self.done("encode", key, out):
-            return "skipped"
-        if key != legacy_key and self.done("encode", legacy_key, out):
-            self.mark("encode", key, [out])
             return "skipped"
         tmp = self.dir / (out + ".part.mp4")
         x = job.get("x264", {"preset": "slow", "crf": 16})
@@ -284,13 +301,21 @@ class Run:
             return Path(cover["file"])
         return Path(frames["dir"]) / frames["pattern"].format(cover["frame"])
 
-    def _cover_key(self, v: dict) -> str:
+    @staticmethod
+    def stage_key(inputs, executable, *sources):
+        return digest({"inputs": inputs, "engine_sha256": sha256(Path(executable)) if executable else None,
+                       "implementation": {file.name: sha256(file)
+                                          for file in (Path(__file__), *map(Path, sources))}})
+
+    def _cover_key(self, v: dict, *, legacy=False) -> str:
         key_src = {"stage": "cover", "src": v["cover_sha256"], "locked": v["locked"]["cover"]}
         if self.job["cover"].get("passthrough"):
             key_src["passthrough"] = True
         if "plugins" in self.job:
             key_src["plugins"] = self.job["plugins"]
-        return digest(key_src)
+        if legacy:
+            return digest(key_src)
+        return self.stage_key(key_src, None if key_src.get("passthrough") else FFMPEG)
 
     def cover(self, v: dict) -> str:
         c = self.job.get("cover")
@@ -406,6 +431,20 @@ class Run:
             "user_acceptance": "PENDING",
             "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         }
+        if self.elapsed:
+            qualified = (self.frame_count() / v["locked"]["fps"]
+                         if job.get("final") and qc["pass"] else None)
+            rec["cost"] = production_cost(self.elapsed, qualified_seconds=qualified,
+                                          reused_stages=[key for key, state in stages.items() if state == "skipped"])
+            if self.upstream_cost:
+                rec["cost"]["upstream"] = self.upstream_cost
+                measured = [rec["cost"]["delivery"], *self.upstream_cost.values()]
+                if qualified:
+                    rec["cost"]["measured_per_qualified_second"] = {
+                        key: round(sum(row[key] for row in measured) / qualified, 6)
+                        for key in ("elapsed_seconds", "gpu_seconds", "tokens", "retries")
+                        if all(type(row.get(key)) in (int, float) for row in measured)
+                    }
         if "plugins" in job:
             rec["plugins"] = job["plugins"]
         if "director" in job:
@@ -469,7 +508,7 @@ class Run:
         elif same_inputs and self.job.get("cover"):
             # Older receipts record the cover input only in the completed cover stage.
             stage = self.state["stages"].get("cover", {})
-            same_inputs = stage.get("input_digest") == self._cover_key(v)
+            same_inputs = stage.get("input_digest") in (self._cover_key(v, legacy=True), self._cover_key(v))
         if not same_inputs:
             if accepted:
                 raise ProduceError(f"accepted delivery has different job or inputs: {path}; use a new --run")
@@ -523,12 +562,20 @@ class Run:
             try:
                 self.state = (json.loads(self.state_path.read_bytes())
                               if self.state_path.exists() else {"stages": {}})
+                started = time.monotonic()
                 v = self.verify()
+                self.elapsed = {"verify": time.monotonic() - started}
                 path = self.dir / "receipt.json"
                 if self._reusable_receipt(path, v):
                     return path
-                stages = {"verify": "done", "encode": self.encode(v), "cover": self.cover(v)}
+                stages = {"verify": "done"}
+                for stage in ("encode", "cover"):
+                    started = time.monotonic()
+                    stages[stage] = getattr(self, stage)(v)
+                    self.elapsed[stage] = time.monotonic() - started
+                started = time.monotonic()
                 qc = self.qc(v)
+                self.elapsed["qc"] = time.monotonic() - started
                 path = self.receipt(v, stages, qc)
                 if type(self).receipt is not Run.receipt:
                     self._archive_receipt(path)
@@ -582,6 +629,12 @@ def produce_work(work_id, take, stage, update, *, music=None):
             if work.renderer_name(work.manifest(work_id)) != plugins.STORYBOARD:
                 raise ProduceError(result.get("error") or "AI 導演尚未完成分鏡。")
     if start <= 2:
+        spec = work.manifest(work_id)
+        if spec.get("continuity_review_required"):
+            from clapperboard import theater_semantics
+
+            theater_semantics.prepare_props(work_id)
+            theater_semantics.generation_props(work_id, spec=spec)
         update("pilot" if start <= 1 else "review")
         image_first_take = image_first.prepare_production(work_id, take)
         if start <= 1 and not image_first_take:

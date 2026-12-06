@@ -1,12 +1,16 @@
-"""Opt-in, frame-independent upscaling for image-first delivery."""
+"""Opt-in spatial and temporal upscaling for delivery."""
+from contextlib import contextmanager
+from fractions import Fraction
 import json
+import re
 from pathlib import Path
 import shutil
 import subprocess
 import time
+from tempfile import TemporaryDirectory
 
 from clapperboard import visual
-from clapperboard.produce import FFMPEG, FFPROBE, sha256
+from clapperboard.produce import FFMPEG, FFPROBE, ProduceError, _lock_guard, digest, sha256
 
 
 REALESRGAN = "realesrgan-x2"
@@ -163,14 +167,67 @@ def _ffmpeg(*args, timeout):
     ).stdout
 
 
-def _video_probe(path, timeout):
+def _streams(path, timeout):
     result = subprocess.run(
         [str(FFPROBE), "-v", "error", "-count_frames", "-show_streams", "-of", "json", str(path)],
-        capture_output=True,
-        check=True,
-        timeout=timeout,
+        capture_output=True, check=True, timeout=timeout,
     )
-    return next(row for row in json.loads(result.stdout)["streams"] if row["codec_type"] == "video")
+    return json.loads(result.stdout)["streams"]
+
+
+def _video_probe(path, timeout):
+    video = next((row for row in _streams(path, timeout) if row["codec_type"] == "video"), None)
+    if video is None:
+        raise ValueError("No video stream in upscale input or output")
+    return video
+
+
+def _audio_evidence(path, timeout):
+    audio = [stream for stream in _streams(path, timeout) if stream["codec_type"] == "audio"]
+    if not audio:
+        return []
+    hashes = _ffmpeg("-i", path, "-map", "0:a", "-c:a", "copy", "-f", "streamhash", "-", timeout=timeout)
+    pins = hashes.decode("ascii").splitlines()
+    if len(pins) != len(audio) or any(int(row.get("nb_read_frames", 0)) <= 0 for row in audio):
+        raise ValueError("Audio track has no decodable samples")
+    return [{"packet_hash": pin, "codec": row["codec_name"], "channels": row["channels"],
+             "sample_rate": row["sample_rate"], "start": row["start_time"], "duration": row["duration"]}
+            for row, pin in zip(audio, pins, strict=True)]
+
+
+def _verify_audio(source, output, timeout):
+    actual = _audio_evidence(output, timeout)
+    if actual != source:
+        raise ValueError("Upscale did not retain the source audio packets and timing")
+    return actual
+
+
+def _reject_black(path, count, fps, timeout, *, sequence=False):
+    # Catch placeholder clips. Authored cuts may legitimately contain black frames.
+    result = subprocess.run(
+        [str(FFMPEG), "-nostdin", "-v", "info", "-xerror",
+         *map(str, ["-framerate", fps] if sequence else []), "-i", str(path),
+         "-map", "0:v:0", "-an", "-vf", f"blackdetect=d={(count - 1) / fps}:pix_th=0.10",
+         "-f", "null", "-"], capture_output=True, check=True, timeout=timeout,
+    )
+    if any(abs(float(start)) < 1e-7 and float(end) + 1e-6 >= (count - 1) / fps
+           for start, end in re.findall(rb"black_start:([-0-9.e+]+) black_end:([-0-9.e+]+)", result.stderr)):
+        last = _ffmpeg(*(["-framerate", fps] if sequence else []), "-i", path,
+                       "-vf", f"select=eq(n\\,{count - 1}),scale=32:18,format=gray",
+                       "-an", "-f", "rawvideo", "-", timeout=timeout)
+        if len(last) != 32 * 18 or sum(value <= 26 for value in last) >= 0.98 * len(last):
+            raise ValueError("Upscale media is entirely black")
+
+
+def _model_pins(result):
+    pins = {}
+    for slot, filename in result.get("files", {}).items():
+        actual = sha256(Path(filename))
+        record = result.get("model_artifacts", {}).get(slot, {})
+        if record.get("expected_sha256") and record["expected_sha256"] != actual:
+            raise ValueError(f"Upscale weight SHA-256 mismatch: {slot}")
+        pins[slot] = {"sha256": actual, "revision": record.get("upstream_revision")}
+    return pins
 
 
 def _flicker(path, timeout, *, fps=None):
@@ -195,12 +252,11 @@ def _flicker(path, timeout, *, fps=None):
 
 
 def upscale_clip(
-    source_dir_or_mp4, output_dir, *, method="auto", width, height, fps=24, seed=1701, timeout=1800, allow_large=False
+    source_dir_or_mp4, output_dir, *, method="auto", width, height, fps=24, seed=1701, timeout=1800, allow_large=False,
+    require_audio=False,
 ):
     from clapperboard import dependencies
 
-    started = time.monotonic()
-    metrics = {}
     if method not in METHODS:
         raise ValueError(f"Unsupported upscale method: {method}")
     if (
@@ -221,28 +277,122 @@ def upscale_clip(
     )
     method = result["id"]
     run = Path(output_dir).resolve()
-    run.mkdir(parents=True)
+    if run == source or run in source.parents:
+        raise ValueError("Upscale output must be separate from its source")
+    run.mkdir(parents=True, exist_ok=True)
+    with _locked_run(run):
+        return _upscale_locked(source, run, result, width, height, fps, seed, timeout, require_audio)
+
+
+@contextmanager
+def _locked_run(run):
+    with (run / ".lock.guard").open("a+b") as guard:
+        try:
+            _lock_guard(guard)
+        except OSError as exc:
+            raise ProduceError(f"Upscale run is locked: {run}") from exc
+        yield
+
+
+def _upscale_locked(source, run, result, width, height, fps, seed, timeout, require_audio):
+    started = time.monotonic()
+    metrics = {}
+    method = result["id"]
+    audio = []
+    if source.is_dir():
+        frames = sorted(path for path in source.iterdir()
+                        if path.is_file() and path.suffix.lower() in (".png", ".jpg", ".jpeg"))
+        if not frames or len({p.suffix.lower() for p in frames}) != 1:
+            raise ValueError("Use a non-empty frame directory with one image extension")
+        source_hashes = {path.name: sha256(path) for path in frames}
+        count = len(frames)
+    else:
+        source_hashes = {source.name: sha256(source)}
+        probe = _video_probe(source, timeout)
+        count = int(probe["nb_read_frames"])
+        if Fraction(probe["avg_frame_rate"]) != fps or Fraction(probe["start_time"]) != 0:
+            raise ValueError("MP4 upscale requires a zero-start source at the requested fps")
+        audio = _audio_evidence(source, timeout)
+    if count < 1:
+        raise ValueError("No complete input frames")
+    if require_audio and not audio:
+        raise ValueError("Upscale source is missing required audio")
+    models = _model_pins(result)
+    identity = {"source": source_hashes, "method": method, "dimensions": [width, height],
+                "fps": fps, "seed": seed, "weights": models, "implementation": sha256(Path(__file__)),
+                "ffmpeg": sha256(FFMPEG), "ffprobe": sha256(FFPROBE)}
+    if method != "lanczos":
+        from clapperboard import gpu
+
+        runtime = visual.RUNTIME
+        sources = [*runtime.glob("*.py"), *(p for folder in ("comfy", "comfy_extras", "comfy_execution", "comfy_api")
+                    for p in (runtime / folder).rglob("*.py"))]
+        python = visual.DEFAULT_PYTHON
+        engine = subprocess.run(
+            [str(python), "-I", "-B", "-c",
+             "from importlib.metadata import distributions; import json, sys;"
+             "print(json.dumps([sys.version, sorted((d.name, d.version) for d in distributions())]))"],
+            capture_output=True, check=True, timeout=min(timeout, 20),
+        )
+        identity["runtime"] = {
+            "python": sha256(python), "packages": json.loads(engine.stdout),
+            "comfy": digest({p.relative_to(runtime).as_posix(): sha256(p) for p in sources}),
+        }
+        identity["device"] = json.loads(json.dumps(gpu.device_fingerprint()))
+    binding = digest(identity)
+    intent = run / "binding.json"
+    receipt = run / "receipt.json"
+    output = run / "video.mp4"
+    if receipt.is_file():
+        prior = visual.load(receipt)
+        if (prior.get("schema") != "clapperboard-upscale/1" or prior.get("input_sha256") != binding
+                or method != "lanczos" and not identity.get("device")
+                or prior.get("output", {}).get("path") != str(output)
+                or not output.is_file() or sha256(output) != prior["output"].get("sha256")):
+            raise ValueError("Upscale receipt or artifact differs from the requested inputs; use a new output directory")
+        return prior | {"reused": True}
+    if intent.is_file():
+        if visual.load(intent) != identity:
+            raise ValueError("Upscale run is already bound to different inputs")
+    else:
+        if output.exists():
+            raise ValueError("Upscale output already exists without a binding")
+        visual.save(intent, identity)
+    with TemporaryDirectory(prefix=".upscale-", dir=run) as scratch:
+        staged = Path(scratch)
+        receipt = _produce_upscale(source, staged, result, width, height, fps, count, seed, timeout,
+                                   source_hashes, audio, started, metrics)
+        receipt["input_sha256"] = binding
+        receipt["identity"] = identity
+        receipt["output"]["path"] = str(output)
+        (staged / "video.mp4").replace(output)
+        visual.save(run / "receipt.json", receipt)
+        return receipt
+
+
+def _produce_upscale(source, run, result, width, height, fps, count, seed, timeout, source_hashes,
+                     audio, started, metrics):
+    from clapperboard import dependencies
+
+    method = result["id"]
     inputs = run / "input"
     inputs.mkdir()
     if source.is_dir():
-        frames = sorted(
-            path for path in source.iterdir() if path.is_file() and path.suffix.lower() in (".png", ".jpg", ".jpeg")
-        )
-        if not frames or len({p.suffix.lower() for p in frames}) != 1:
-            raise ValueError("Use a non-empty frame directory with one image extension")
-        suffix = frames[0].suffix.lower()
-        for i, path in enumerate(frames):
-            shutil.copyfile(path, inputs / f"frame-{i:08}{suffix}")
-        count = len(frames)
+        suffix = Path(next(iter(source_hashes))).suffix.lower()
+        for i, (name, checksum) in enumerate(source_hashes.items()):
+            target = inputs / f"frame-{i:08}{suffix}"
+            shutil.copyfile(source / name, target)
+            if sha256(target) != checksum:
+                raise ValueError("Upscale source frame changed during staging")
         original = inputs / f"frame-%08d{suffix}"
         capture = ["-framerate", fps, "-i", original]
-        source_hashes = {path.name: sha256(path) for path in frames}
     else:
-        count = int(_video_probe(source, timeout)["nb_read_frames"])
-        capture = ["-i", source]
-        source_hashes = {source.name: sha256(source)}
-    if count < 1:
-        raise ValueError("No complete input frames")
+        original = inputs / "original.mp4"
+        shutil.copyfile(source, original)
+        if sha256(original) != source_hashes[source.name]:
+            raise ValueError("Upscale source video changed during staging")
+        capture = ["-i", original]
+    _reject_black(original, count, fps, timeout, sequence=source.is_dir())
     if method == "lanczos":
         encode_input = capture
     else:
@@ -288,7 +438,7 @@ def upscale_clip(
     encode_audio = (
         ["-map", "0:a?"]
         if method == "lanczos" and source.is_file()
-        else (["-i", source, "-map", "0:v:0", "-map", "1:a?"] if source.is_file() else [])
+        else (["-i", original, "-map", "0:v:0", "-map", "1:a?"] if source.is_file() else [])
     )
     output = run / "video.mp4"
     _ffmpeg(
@@ -296,19 +446,15 @@ def upscale_clip(
         *encode_audio,
         *(["-map", "0:v:0"] if method == "lanczos" and source.is_file() else []),
         "-vf",
-        f"scale={width}:{height}:flags=lanczos,setpts=N/({fps}*TB)",
+        f"trim=end_frame={count},scale={width}:{height}:flags=lanczos,setpts=N/({fps}*TB)",
         "-c:v",
         "libx264",
         "-pix_fmt",
         "yuv420p",
         "-r",
         fps,
-        "-frames:v",
-        count,
-        "-t",
-        f"{count/fps:.9f}",
         "-c:a",
-        "aac",
+        "copy",
         "-movflags",
         "+faststart",
         output,
@@ -323,7 +469,9 @@ def upscale_clip(
         "yuv420p",
     ):
         raise ValueError("Upscale output failed frame count, dimensions or pixel format verification")
-    _, baseline = _flicker(original if source.is_dir() else source, timeout, fps=fps if source.is_dir() else None)
+    _reject_black(output, count, fps, timeout)
+    audio = _verify_audio(audio, output, timeout)
+    _, baseline = _flicker(original, timeout, fps=fps if source.is_dir() else None)
     receipt = {
         "schema": "clapperboard-upscale/1",
         "method": method,
@@ -332,6 +480,7 @@ def upscale_clip(
         "width": width,
         "height": height,
         "decoded": True,
+        "audio": audio,
         "mean_adjacent_luma_delta": flicker,
         "source_mean_adjacent_luma_delta": baseline,
         "source_sha256": source_hashes,
@@ -339,8 +488,112 @@ def upscale_clip(
         "resources": result,
         "metrics": {**metrics, "wall_seconds": round(time.monotonic() - started, 3)},
     }
-    visual.save(run / "receipt.json", receipt)
     return receipt
+
+
+def upscale_batch(source_dir, output_dir, *, merge=False, **options):
+    """Resume a sorted batch through individual verified clip receipts."""
+    source = Path(source_dir).resolve(strict=True)
+    run = Path(output_dir).resolve()
+    if not source.is_dir() or source == run or source in run.parents or run in source.parents:
+        raise ValueError("Batch requires separate input and output directories")
+    clips = sorted(path for path in source.iterdir() if path.is_file() and path.suffix.lower() == ".mp4")
+    if not clips:
+        raise ValueError("Batch has no MP4 clips")
+    run.mkdir(parents=True, exist_ok=True)
+    with _locked_run(run):
+        manifest = {"clips": [p.name for p in clips], "options": options, "merge": merge}
+        binding = run / "binding.json"
+        if binding.is_file():
+            if visual.load(binding) != manifest:
+                raise ValueError("Batch membership or settings changed; use a new output directory")
+        else:
+            if (run / "video.mp4").exists() or (run / "receipt.json").exists():
+                raise ValueError("Batch output already exists without a binding")
+            visual.save(binding, manifest)
+        rows = [upscale_clip(clip, run / f"clip-{i:04}", **options)
+                for i, clip in enumerate(clips, 1)]
+        record = {"schema": "clapperboard-upscale/1", "kind": "batch", "binding": manifest,
+                  "clips": [{"source": source.name, "input_sha256": row["input_sha256"],
+                             "output": row["output"], "frames": row["frames"]}
+                            for source, row in zip(clips, rows, strict=True)]}
+        receipt = run / "receipt.json"
+        if receipt.is_file():
+            prior = visual.load(receipt)
+            if {k: v for k, v in prior.items() if k != "output"} != record:
+                raise ValueError("Batch receipt differs from verified clips")
+            if merge:
+                output = run / "video.mp4"
+                if (prior.get("output", {}).get("path") != str(output)
+                        or not output.is_file() or sha256(output) != prior["output"].get("sha256")):
+                    raise ValueError("Merged batch artifact changed")
+            return prior | {"reused": True}
+        if merge:
+            record["output"] = _merge_batch(run, rows, options["fps"], options["timeout"])
+        visual.save(receipt, record)
+        return record
+
+
+def _merge_batch(run, rows, fps, timeout):
+    signatures = []
+    for row in rows:
+        streams = _streams(row["output"]["path"], timeout)
+        signatures.append([{k: track.get(k) for k in ("codec_name", "codec_type", "profile",
+                           "width", "height", "pix_fmt", "time_base", "sample_rate", "channels",
+                           "channel_layout")} for track in streams])
+        if any(abs(float(audio["duration"]) - row["frames"] / fps) > 1 / fps
+               or float(audio["start"]) != 0 for audio in row["audio"]):
+            raise ValueError("Batch merge requires clip-aligned audio; use edit to reconcile timing")
+    if any(signature != signatures[0] for signature in signatures[1:]):
+        raise ValueError("Batch merge requires matching stream layouts; use edit for mixed media")
+    listing = run / "clips.ffconcat"
+    visual.write(listing, ("ffconcat version 1.0\n" + "".join(
+        f"file clip-{i:04}/video.mp4\nduration {row['frames'] / fps:.9f}\n"
+        for i, row in enumerate(rows, 1))).encode("utf-8"))
+    temporary = run / "video.part.mp4"
+    output = run / "video.mp4"
+    args = ("-f", "concat", "-safe", "1", "-i", listing)
+    try:
+        # AAC priming packets overlap at concat boundaries. Copy the video and
+        # concatenate decoded, duration-trimmed tracks before a single AAC encode.
+        audio_args, maps = [], []
+        for track in range(len(rows[0]["audio"])):
+            trims = [f"[{i}:a:{track}]atrim=duration={row['frames'] / fps:.9f},asetpts=PTS-STARTPTS[a{i}_{track}]"
+                     for i, row in enumerate(rows, 1)]
+            inputs = "".join(f"[a{i}_{track}]" for i in range(1, len(rows) + 1))
+            audio_args.extend([*trims, f"{inputs}concat=n={len(rows)}:v=0:a=1[m{track}]"])
+            maps.extend(("-map", f"[m{track}]"))
+        if audio_args:
+            audio_inputs = [arg for row in rows for arg in ("-i", row["output"]["path"])]
+            audio = [*audio_inputs, "-filter_complex", ";".join(audio_args), *maps, "-c:a", "aac", "-b:a", "256k"]
+        else:
+            audio = []
+        _ffmpeg("-copyts", *args, *audio, "-map", "0:v:0", "-c:v", "copy", "-movflags", "+faststart",
+                "-y", temporary, timeout=timeout)
+        expected_video = _ffmpeg("-copyts", *args, "-map", "0:v:0", "-c:v", "copy", "-bsf:v", "h264_mp4toannexb", "-f", "streamhash",
+                                 "-", timeout=timeout)
+        actual_video = _ffmpeg("-i", temporary, "-map", "0:v:0", "-c:v", "copy", "-bsf:v", "h264_mp4toannexb", "-f", "streamhash",
+                               "-", timeout=timeout)
+        if actual_video != expected_video:
+            raise ValueError("Merged batch video packets differ from verified clips")
+        video = _video_probe(temporary, timeout)
+        count = sum(row["frames"] for row in rows)
+        if (int(video["nb_read_frames"]) != count or Fraction(video["start_time"]) != 0
+                or abs(float(video["duration"]) - count / fps) > 1 / fps):
+            raise ValueError("Merged batch frame count differs from verified clips")
+        _ffmpeg("-i", temporary, "-map", "0:v:0", "-map", "0:a?", "-f", "null", "-", timeout=timeout)
+        actual_audio = _audio_evidence(temporary, timeout)
+        if (len(actual_audio) != len(rows[0]["audio"])
+                or any(abs(float(row["duration"]) - count / fps) > 1 / fps
+                       or float(row["start"]) != 0 for row in actual_audio)):
+            raise ValueError("Merged batch audio tracks or duration differ from verified clips")
+        if any(sha256(Path(row["output"]["path"])) != row["output"]["sha256"] for row in rows):
+            raise ValueError("A batch clip changed during merge")
+        temporary.replace(output)
+        return {"path": str(output), "sha256": sha256(output), "audio": actual_audio,
+                "video_mode": "stream-copy", "audio_mode": "aac-concat" if actual_audio else "none"}
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def add_command(commands):
@@ -354,3 +607,6 @@ def add_command(commands):
     parser.add_argument("--seed", type=int, default=1701)
     parser.add_argument("--timeout", type=int, default=1800)
     parser.add_argument("--allow-large", action="store_true")
+    parser.add_argument("--require-audio", action="store_true", help="Reject inputs without a decodable audio track")
+    parser.add_argument("--batch", action="store_true", help="Process an MP4 directory in filename order")
+    parser.add_argument("--merge", action="store_true", help="Merge a verified batch into one MP4, copying the video")

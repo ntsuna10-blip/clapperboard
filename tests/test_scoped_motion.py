@@ -8,6 +8,17 @@ from clapperboard.produce import sha256
 
 
 class ScopedMotionTests(unittest.TestCase):
+    def test_motion_patch_intersects_the_director_scope_and_frame_matte(self):
+        strategy = {"allow": [{"region": [0, 0, 0.75, 1], "attributes": ["appearance"]}]}
+        base = bytes([3]) * 24
+        candidate = bytes([8]) * 24
+        mask = scoped_visual.motion_patch_mask(strategy, 4, 2, (1, 0, 4, 2))
+        alpha = bytes((255, 0, 255, 255, 255, 255, 0, 255))
+        intersection = bytes(allowed if covered else 0 for allowed, covered in zip(mask, alpha, strict=True))
+        patched, proof = scoped_visual.scene_state.composite(base, candidate, intersection)
+        self.assertEqual([patched[i * 3] for i in range(8)], [3, 3, 8, 3, 3, 8, 3, 3])
+        self.assertEqual(proof["output_changes_outside_scope"], 0)
+
     def test_only_shot_bound_t2_and_zero_outside_delta_are_admissible(self):
         binding = {"work": "film", "shot": "s6", "first": 240, "frames": 36}
         checksum = "a" * 64
@@ -82,6 +93,34 @@ class ScopedMotionTests(unittest.TestCase):
                 result, _, evidence = assemble.prepare_shots(work_id, "motion", None, None)
                 self.assertTrue(result["ready"], result)
                 self.assertIn(director_receipts.attempt_directory(work_id, review) / "receipt.json", evidence)
+                unrelated = {
+                    "shots": [authored, {"id": "closing", "start": 2, "end": 4}],
+                    "objects": [{"id": "portrait", "primitive": "cube", "material_id": "paper",
+                                 "location": [0, 0, 0], "rotation_deg": [0, 0, 0], "scale": [1, 1, 1]}],
+                    "materials": [{"id": "paper"}],
+                    "object_continuity": {"objects": [{"id": "portrait", "shots": ["closing"]}], "changes": []},
+                }
+                with patch.object(object_continuity, "current_plan", return_value=unrelated):
+                    retained, _, _ = assemble.prepare_shots(work_id, "motion", None, None)
+                    self.assertTrue(retained["ready"], retained)
+                    self.assertEqual(scoped_visual._motion_context(work_id, shot_id)[1]["shot_sha256"],
+                                     binding["shot_sha256"])
+                    config["plugins"]["renderer"]["protected_world_objects"] = ["portrait"]
+                    admitted = work.run_dir(work_id, "protected-world-motion")
+                    with self.assertRaisesRegex(ValueError, "without scoped proof"):
+                        image_first.publish_motion_take(admitted, spec, config, record | {"kind": "motion"}, run)
+                    image_first.publish_motion_take(admitted, spec, config, record, run)
+                    unrelated["object_continuity"]["changes"] = [{"id": "portrait", "frame": 1, "visible": False}]
+                    denied = work.run_dir(work_id, "conflicting-prop-motion")
+                    with self.assertRaisesRegex(ValueError, "conflicts with the current protected prop state"):
+                        image_first.publish_motion_take(denied, spec, config, record, run)
+                    self.assertFalse(denied.exists())
+                    blocked, _, _ = assemble.prepare_shots(work_id, "motion", None, None)
+                    self.assertFalse(blocked["ready"])
+                    unrelated["object_continuity"]["changes"] = []
+                    unrelated["object_continuity"]["objects"][0]["shots"] = [shot_id]
+                    blocked, _, _ = assemble.prepare_shots(work_id, "motion", None, None)
+                    self.assertFalse(blocked["ready"])
                 report["T0"][0]["metrics"]["outside_mask_delta"] = 1
                 director_receipts.save(work_id, review, "review_cascade", {"status": "COMPLETE"}, report)
                 blocked, _, _ = assemble.prepare_shots(work_id, "motion", None, None)

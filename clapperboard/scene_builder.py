@@ -27,7 +27,18 @@ BUILD = "scene.build.json"
 
 
 def asset_snapshot(directory, object_id, asset):
-    return directory / "assets" / (object_id + Path(asset["path"]).suffix.lower())
+    """One physical snapshot per content hash; older builds keep per-object copies."""
+    suffix = Path(asset["path"]).suffix.lower()
+    checksum = asset.get("sha256")
+    if checksum:
+        shared = directory / "assets" / ("sha256-" + checksum[:16] + suffix)
+        if shared.is_file():
+            return shared
+        legacy = directory / "assets" / (object_id + suffix)
+        if legacy.is_file():
+            return legacy
+        return shared
+    return directory / "assets" / (object_id + suffix)
 
 
 def validate_glb(path: Path) -> dict:
@@ -62,27 +73,40 @@ def build(plan: dict, locked: dict, directory: Path, blender: str, work_root: Pa
     object_continuity.verify_approvals(plan, work_root or directory)
     prior_assets = json.loads((pinned_assets / BUILD).read_bytes()).get("assets", {}) if pinned_assets else {}
     assets = {}
+    staged = {}
     for item in plan["objects"]:
         if "asset" in item:
             asset = item["asset"]
             target = asset_snapshot(directory, item["id"], asset)
             suffix = target.suffix
             if pinned_assets:
-                source = source_file(pinned_assets.resolve(), target.relative_to(directory).as_posix(), suffix)
+                relative = target.relative_to(directory).as_posix()
+                for candidate in (relative, f"assets/{item['id']}{suffix}"):
+                    try:
+                        source = source_file(pinned_assets.resolve(), candidate, suffix)
+                        break
+                    except (OSError, ValueError):
+                        continue
+                else:
+                    raise ValueError(f"Pinned asset snapshot is missing: {asset['path']}")
             else:
                 source = source_file((work_root or directory).resolve(), asset["path"], suffix)
-            target.parent.mkdir(exist_ok=True)
             checksum = sha256(source)
             if asset.get("sha256", checksum) != checksum:
                 raise ValueError(f"Asset checksum mismatch: {asset['path']}")
             assets[item["id"]] = {**asset, "sha256": checksum}
             if pinned_assets and assets[item["id"]] != prior_assets.get(item["id"]):
                 raise ValueError(f"Pinned asset mismatch: {item['id']}")
-            shutil.copyfile(source, target)
-            if sha256(target) != checksum:
-                raise ValueError(f"Asset changed during staging: {asset['path']}")
-            if suffix == ".glb":
-                validate_glb(target)
+            if target not in staged:
+                target.parent.mkdir(exist_ok=True)
+                shutil.copyfile(source, target)
+                if sha256(target) != checksum:
+                    raise ValueError(f"Asset changed during staging: {asset['path']}")
+                if suffix == ".glb":
+                    validate_glb(target)
+                staged[target] = checksum
+            elif staged[target] != checksum:
+                raise ValueError(f"Asset checksum collision: {asset['path']}")
     builder = Path(__file__).resolve()
     builder_hash = sha256(builder)
     identity = version(blender)
@@ -230,7 +254,7 @@ def _load_glb_asset(bpy, filepath, item):
     return collection
 
 
-def _append_asset(bpy, scene, item, directory):
+def _append_asset_collection(bpy, item, directory):
     asset = item["asset"]
     filepath = asset_snapshot(directory, item["id"], asset)
     if filepath.suffix == ".glb":
@@ -242,6 +266,10 @@ def _append_asset(bpy, scene, item, directory):
         and not image.packed_files for image in bpy.data.images
     ):
         raise ValueError(f"{asset['path']}: pack textures and make linked libraries local")
+    return collection
+
+
+def _instance_asset(bpy, scene, item, collection):
     instance = _data_object(bpy, scene, "Asset:" + item["id"], None)
     instance.instance_type, instance.instance_collection = "COLLECTION", collection
     instance.location, instance.scale = item["location"], item["scale"]
@@ -357,11 +385,19 @@ def _geometry(bpy, scene, plan, directory):
         "cone": bpy.ops.mesh.primitive_cone_add, "torus": bpy.ops.mesh.primitive_torus_add,
     }
     objects = {}
+    appended = {}
     for item in plan["objects"]:
         if "asset" in item:
-            objects[item["id"]] = _append_asset(bpy, scene, item, directory)
+            key = (item["asset"].get("sha256") or item["id"],
+                   item["asset"].get("collection") or item["asset"].get("object"))
+            collection = appended.get(key)
+            if collection is None or "rig" in item:
+                # Rigged props keep an independent copy so their armature state stays separate.
+                collection = _append_asset_collection(bpy, item, directory)
+                if "rig" not in item:
+                    appended[key] = collection
+            objects[item["id"]] = _instance_asset(bpy, scene, item, collection)
             if rig := item.get("rig"):
-                collection = objects[item["id"]].instance_collection
                 armatures = [obj for obj in collection.all_objects if obj.type == "ARMATURE" and (
                     obj.name == rig["armature"] or
                     obj.name.rsplit(".", 1)[0] == rig["armature"] and obj.name.rsplit(".", 1)[-1].isdigit())]

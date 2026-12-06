@@ -22,11 +22,13 @@ COMMANDS = {
     "delivery": ("delivery", "main", "List and review formal film deliveries"),
     "assemble": ("assemble", "main", "依分鏡組接採納的鏡頭"),
     "edit": ("edit", "main", "預覽或輸出剪輯與混音"),
+    "salvage": ("salvage", "main", "依失敗碼執行後製修復階梯（L0–L4）"),
     "comfyui": ("comfy_locate", "main", "搜尋本機已安裝的 ComfyUI 並寫入設定"),
     "ffmpeg": ("ffmpeg_command", "main", "安裝或檢查 FFmpeg"),
     "tela": ("tela", "main", "選配引擎 Tela（MiniMax-H3）：安裝、狀態與生成"),
     "dependencies": ("dependencies", "main", "選配引擎與模型：狀態、ComfyUI 一鍵安裝與模型下載"),
     "doctor": ("diagnose", "doctor", "唯讀檢查必要工具、索引與本機端點"),
+    "maintain": ("maintain", "main", "本機 Qwen4 維護：作業診斷與程式修補"),
     "diagnose": ("diagnose", "main", "診斷 Blender、渲染、顯示與 GPU"),
     "audit": ("audit", "main", "稽核作品與製片收據"),
 }

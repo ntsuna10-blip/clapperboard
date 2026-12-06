@@ -209,7 +209,7 @@ def director_record(spec: dict) -> dict:
 
 def external_plan(run: Path, spec: dict, action: str, t: dict, *, work_path: Path,
                   fresh: bool = False, base_cache: Path | None = None, retained: dict | None = None,
-                  frame_range=None):
+                  frame_range=None, prop_constraints=None):
     name = renderer_name(spec)
     stable_spec = render_spec(spec)
     ep = plugins.entry_point(name)
@@ -234,6 +234,13 @@ def external_plan(run: Path, spec: dict, action: str, t: dict, *, work_path: Pat
             raise ProduceError(f"Invalid storyboard renderer inputs: {exc}") from exc
         if "director_provenance" in spec:
             config["director_authored"] = spec["director_provenance"]
+        if prop_constraints:
+            config["prop_constraints"] = prop_constraints
+        output = renderer_work_dir(run)
+        try:
+            cache_only = storyboard_renderer.full_cache(action, output, config, base_cache, frame_range)
+        except (OSError, ValueError) as exc:
+            raise ProduceError(f"Invalid storyboard cache: {exc}") from exc
         if fresh:
             initialize_external(run, spec, config)
         elif previous != config:
@@ -245,7 +252,12 @@ def external_plan(run: Path, spec: dict, action: str, t: dict, *, work_path: Pat
             settings["base_cache"] = str(base_cache)
         if frame_range is not None:
             settings["frame_range"] = frame_range
-        return config, plugins.plan(planner, stable_spec, renderer_work_dir(run), action, settings)
+        plan = plugins.plan(planner, stable_spec, output, action, settings)
+        if cache_only:
+            args = plan.cmd[plan.cmd.index("--"):]
+            plan = plugins.Plan([sys.executable, "-B", str(Path(storyboard_renderer.__file__)),
+                                 *args, "--cache-only"], plan.cwd, plan.env, plan.progress_spec)
+        return config, plan
     planner, identity = plugins.load(ep)
     identity["options_sha256"] = digest(spec["production"].get("options", {}))
     config = {"plugins": {"renderer": identity}, "spec_sha256": digest(stable_spec)}
@@ -382,11 +394,13 @@ def contact_sheet(stills: list[Path], out: Path, log: Path) -> None:
     tmp.replace(out)
 
 
-def _render_uses_gpu(spec, config, tools, executable):
+def _render_uses_gpu(spec, config, tools, executable, *, pilot=False):
     renderer = renderer_name(spec)
     if renderer == plugins.STORYBOARD:
         identity = config["plugins"]["renderer"]
-        if identity.get("retained"):
+        if retained := identity.get("retained"):
+            if pilot and all(shot["id"] in retained["shots"] for shot in identity["shots"]):
+                return False
             from clapperboard import retained_shots
 
             return retained_shots.needs_gpu(identity)
@@ -398,10 +412,22 @@ def _render_uses_gpu(spec, config, tools, executable):
     return headless.is_blender(executable, tools.get("blender")) or "blender" in spec["production"].get("tools", ())
 
 
+def storyboard_frame_counts(log):
+    # Count the latest attempt only. Multiple earlier retries share the log.
+    frames = {"reused": 0, "rendered": 0}
+    with log.open("rb") as handle:
+        for line in handle:
+            if line.strip() == b"RENDER START":
+                frames = dict.fromkeys(frames, 0)
+            elif line.startswith((b"STAGE reused ", b"STAGE rendered ")):
+                frames[line.split()[1].decode("ascii")] += 1
+    return frames
+
+
 def pilot(work: str, take: str, assets_from: str | None = None,
           visual_receipt: Path | None = None, visual_receipt_sha256: str | None = None, *,
           retain_from: str | None = None, retain_shots=()) -> dict:
-    from clapperboard import art_direction
+    from clapperboard import art_direction, theater_semantics
     from clapperboard.gpu import gpu_lease
     from clapperboard.visual import adopted_reference
 
@@ -411,6 +437,7 @@ def pilot(work: str, take: str, assets_from: str | None = None,
     if (run / "image-first.receipt.json").is_file():
         raise ProduceError("This generated take already has a representative frame; use shot-review")
     spec = manifest(work)
+    props = theater_semantics.generation_props(work, spec=spec)
     direction = director_record(spec)
     art = art_direction.active(spec) if visual_receipt or (run / "render_config.visual.json").exists() else None
     procedural_formal = bool(art and art.get("procedural_formal"))
@@ -452,7 +479,7 @@ def pilot(work: str, take: str, assets_from: str | None = None,
         if assets_from and not storyboard:
             raise ProduceError("--assets-from is not supported for plugin renderers")
         base_cache = storyboard_cache(work, run, assets_from) if assets_from else None
-        config, plan = external_plan(run, spec, "pilot", t, fresh=fresh,
+        config, plan = external_plan(run, spec, "pilot", t, fresh=fresh, prop_constraints=props,
                                      work_path=manifest_path(work).parent.resolve(), base_cache=base_cache,
                                      retained=retained)
         external_path(output, "pilot")
@@ -471,8 +498,10 @@ def pilot(work: str, take: str, assets_from: str | None = None,
         plan = plugins.Plan(*entry(work, run, "pilot", t))
     if reference is not None and not reference_config.exists():
         write_json(reference_config, reference)
-    uses_gpu = _render_uses_gpu(spec, config, t, plan.cmd[0])
+    cache_only = storyboard and plan.cmd[0] == sys.executable and plan.cmd[-1] == "--cache-only"
+    uses_gpu = not cache_only and _render_uses_gpu(spec, config, t, plan.cmd[0], pilot=True)
     metrics = {}
+    started = time.monotonic()
     with gpu_lease("blender", metrics=metrics) if uses_gpu else nullcontext() as lease, open(log, "ab") as f:
         f.write(f"\nHEADLESS {headless.method()}\nRENDER START\n".encode("ascii"))
         f.flush()
@@ -480,8 +509,12 @@ def pilot(work: str, take: str, assets_from: str | None = None,
         options = dict(cwd=plan.cwd, env=headless.environment(plan.env), stdin=subprocess.DEVNULL,
                        stdout=f, stderr=subprocess.STDOUT, **headless.options())
         code = lease.popen(command, **options).wait() if lease else subprocess.run(command, **options).returncode
-    if metrics:
-        write_json(run / "pilot.resources.json", metrics)
+    metrics.setdefault("gpu_seconds", 0 if not uses_gpu else None)
+    metrics.setdefault("peak_vram_mib", 0 if not uses_gpu else None)
+    metrics.update(elapsed_seconds=round(time.monotonic() - started, 3), tokens=0, retries=0)
+    if storyboard:
+        metrics["frames"] = storyboard_frame_counts(log)
+    write_json(run / "pilot.resources.json", metrics)
     if code:
         raise ProduceError(f"試拍失敗 exit {code}，見 {log}")
     order = spec["production"].get("pilot_still_order", [])
@@ -516,7 +549,7 @@ def pilot(work: str, take: str, assets_from: str | None = None,
     if storyboard:
         write_json(job_path, job)
     return {"run": str(run), "assets_reused_from": reused, "stills": len(stills),
-            "contact_sheet": str(run / "pilot_contact.jpg"), "reel_receipt": str(receipt)}
+            "contact_sheet": str(run / "pilot_contact.jpg"), "reel_receipt": str(receipt), "resources": metrics}
 
 
 # -- detached render + status ------------------------------------------------
@@ -608,13 +641,14 @@ def prepare_frame_patch(work: str, take: str, base_take: str, frames: str, t: di
 
 
 def render(work: str, take: str, base_take: str | None = None, frames: str | None = None) -> dict:
-    from clapperboard import image_first
+    from clapperboard import image_first, theater_semantics
 
     if (image_first.batch_directory(work, take) / "request.json").is_file():
         if base_take or frames:
             raise ProduceError("Image-first render uses the locked storyboard timing")
         return image_first.render_batch(work, take)
     spec = manifest(work)
+    props = theater_semantics.generation_props(work, spec=spec)
     direction = director_record(spec)
     storyboard = renderer_name(spec) == plugins.STORYBOARD
     if not storyboard and (base_take is None) != (frames is None):
@@ -654,15 +688,32 @@ def render(work: str, take: str, base_take: str | None = None, frames: str | Non
     if external:
         if not (run / "pilot-reel.job.json").is_file():
             raise ProduceError("Run pilot successfully before render")
-        config, plan = external_plan(run, spec, "render", t,
-                                     work_path=manifest_path(work).parent.resolve(), base_cache=base_cache,
-                                     frame_range=frame_range)
         if storyboard:
             from clapperboard import pilot_visibility
 
-            verdicts = pilot_visibility.require(work, take, run, config, spec, t["blender"])
+            pinned = renderer_config(run, spec)
+            verify_storyboard(pinned)
+            verdicts = pilot_visibility.require(work, take, run, pinned, spec, t["blender"])
             if verdicts:
                 extra["pilot_visibility"] = verdicts
+        config, plan = external_plan(run, spec, "render", t, prop_constraints=props,
+                                     work_path=manifest_path(work).parent.resolve(), base_cache=base_cache,
+                                     frame_range=frame_range)
+        if storyboard and base_take is not None and frame_range is None and base_take != take:
+            # Reuse every frame whose authoritative state did not change; see storyboard_renderer.
+            try:
+                base_config = json.loads((run_dir(work, base_take) / "render_config.json").read_bytes())
+            except (OSError, ValueError):
+                base_config = None
+            span = storyboard_renderer.dirty_frame_span(base_config, config)
+            total = max(row["end_frame"] for row in config["plugins"]["renderer"]["shots"]) + 1
+            if span is not None and span != (0, total - 1):
+                frame_range, frames = span, f"{span[0]}-{span[1]}"
+                config, plan = external_plan(run, spec, "render", t, prop_constraints=props,
+                                             work_path=manifest_path(work).parent.resolve(), base_cache=base_cache,
+                                             frame_range=frame_range)
+        if storyboard and verdicts and config != pinned:
+            raise ProduceError("Render configuration changed since verified pilot visibility; rerun pilot")
         if frame_range is not None and patch is None:
             write_json(patch_path, {"from_take": base_take, "frames": frames})
         for directory in ("frames", "delivery", "review"):
@@ -675,7 +726,8 @@ def render(work: str, take: str, base_take: str | None = None, frames: str | Non
         extra["renderer"] = spec["production"].get("render_adapter", renderer_name(spec))
         plan = plugins.Plan(*entry(work, run, "render", t))
     cmd = render_cmd = headless.command(plan.cmd, blender=t.get("blender"))
-    uses_gpu = _render_uses_gpu(spec, config, t, plan.cmd[0])
+    cache_only = storyboard and plan.cmd[0] == sys.executable and plan.cmd[-1] == "--cache-only"
+    uses_gpu = not cache_only and _render_uses_gpu(spec, config, t, plan.cmd[0])
     if external or uses_gpu:
         result = f"render.result-{uuid4().hex}.json"
         bootstrap = ("import sys; sys.path.insert(0, sys.argv.pop(1)); "
@@ -755,7 +807,7 @@ def _receipt_status(run):
     workflows = []
     for path in sorted(run.glob("*receipt.json")):
         receipt = _record(run, path.name)
-        if receipt.get("kind") == "comfy-workflow-run":
+        if receipt.get("kind") in {"comfy-workflow-run", "h3-workflow-run"}:
             workflows.append(receipt)
         elif path.name == "receipt.json" and receipt.get("schema") == "clapperboard-receipt/1":
             result = integrity.delivery_status(run, receipt)
@@ -1010,6 +1062,22 @@ def approve(work: str, take: str) -> dict:
             "frame_manifest_sha256": decision["frame_manifest_sha256"], "cover_sha256": decision["cover_sha256"]}
 
 
+def take_cost(run):
+    """Read the measured stages of a take from its existing resource records."""
+    measured = {}
+    pilot = run / "pilot.resources.json"
+    if pilot.is_file():
+        measured["pilot"] = json.loads(pilot.read_bytes())
+    launch = run / "render.launch.json"
+    if launch.is_file() and (name := json.loads(launch.read_bytes()).get("result")):
+        result = external_path(run, name)
+        if result.is_file():
+            record = json.loads(result.read_bytes())
+            if record.get("exit_code") == 0 and isinstance(record.get("resources"), dict):
+                measured["render"] = record["resources"]
+    return measured
+
+
 def deliver(work: str, take: str) -> dict:
     """Encode the approved film through the single production entry: MP4 + cover + receipt."""
     run = run_dir(work, take)
@@ -1070,7 +1138,9 @@ def deliver(work: str, take: str) -> dict:
     destination = output_dir(spec, run, job, "delivery")
     check_existing_delivery(destination)
     write_json(job_path, job)
-    receipt = Run(job_path, destination).produce()
+    encoder = Run(job_path, destination)
+    encoder.upstream_cost = take_cost(run)
+    receipt = encoder.produce()
     rec = json.loads(receipt.read_text(encoding="utf-8"))
     Run._index_delivery(receipt, take=run)
     return {"receipt": str(receipt), "outputs": rec["outputs"], "technical_qc": rec["technical_qc"]["pass"],

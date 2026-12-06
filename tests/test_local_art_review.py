@@ -22,7 +22,10 @@ class LocalArtReviewTest(unittest.TestCase):
         self.result = {"fit": {"decision": "ADOPT", "reason": "Lights hold the right third."},
                        "character": {"decision": "REVISE", "reason": "Eye detail obscured.",
                                      "shot": "anchor", "region": "upper right eye",
-                                     "change": "Lift the eyelid catchlight."}}
+                                     "change": "Lift the eyelid catchlight.",
+                                     "failures": [{"code": "identity", "action": "add_identity_anchor",
+                                                   "element": "anchor", "shot": "anchor", "frame": 0,
+                                                   "input": "new character anchor receipt"}]}}
 
     @unittest.skipUnless(produce.FFMPEG.is_file() and produce.FFPROBE.is_file(), "FFmpeg and ffprobe required")
     def test_hash_checked_pictures_and_validated_review_use_only_local_provider(self):

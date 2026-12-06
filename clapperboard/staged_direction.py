@@ -44,10 +44,12 @@ def stage_request(legacy):
 def draft(spec, direction, packet, session, task):
     route, _ = session.stage_adapter("staged_direction", task, primary_only=True)
     session.stage_bindings["staged_direction", task] = route
-    with (local_art_review.BasaltBatch() if route["provider"] == director_providers.BASALT else nullcontext()) as batch:
+    provider = route["provider"]
+    endpoint = local_art_review.LocalBatch(provider=provider) if provider in director_providers.LOCAL_QWEN else nullcontext()
+    with endpoint as batch:
         plan, report = _draft(spec, direction, packet, session, task, batch)
     if batch and batch.server:
-        report["basalt_batch_resources"] = batch.server.get("resources", {})
+        report["strata_batch_resources" if route["provider"] == director_providers.STRATA else "basalt_batch_resources"] = batch.server.get("resources", {})
     return plan, report
 
 
@@ -80,6 +82,8 @@ def _draft(spec, direction, packet, session, task, batch):
         def retry_request(error):
             detail = str(error)
             repair_schema = schema
+            if stage == "geometry" and route["provider"] == director_providers.STRATA:
+                detail += " Every object scale component must be a JSON number from 0.05 to 100 inclusive."
             if stage.startswith("camera_") and "edit scope" in detail:
                 repair_schema = deepcopy(schema)
                 properties = repair_schema["properties"]
@@ -99,6 +103,8 @@ def _draft(spec, direction, packet, session, task, batch):
                 {"role": "user", "content": f"Correct this stage only. Validator: {detail[:700]}"}])
             request = stage_request(retry)
             request.update(schema_name=name, no_thinking=True, gpu_wait_seconds=session.timeout)
+            if route["provider"] == director_providers.STRATA:
+                request.update(no_thinking=False, strata_reasoning_effort="low")
             return request, repair_schema
 
         saved = director_receipts.load(work_id, key)
@@ -166,7 +172,8 @@ def _draft(spec, direction, packet, session, task, batch):
         return value
 
     edit = perform("timeline", "Write the story in consecutive visual beats. Choose a motivated viewpoint, "
-                   "distance and cut for each shot. Include sound cues when motivated. End is exclusive.",
+                   "distance and cut for each shot. Keep each description to one concise sentence under 250 characters. "
+                   "Include sound cues when motivated. End is exclusive.",
                    {"final_end_frame": total}, timing_rule, timeline)
     outline = edit["shots"]
     set_fields = {k: v for k, v in fields.items() if k not in {*fixed, "schema", "shots", "locks", *timing_rule["properties"]}}
@@ -208,7 +215,14 @@ def _draft(spec, direction, packet, session, task, batch):
 
     scale = objects_rule["items"]["properties"]["scale"]
     dimensions = _dimension_choices(scale["items"])
-    scale["items"] = {"type": "string", "enum": dimensions}
+    native_numbers = route["provider"] == director_providers.STRATA
+    if not native_numbers:
+        scale["items"] = {"type": "string", "enum": dimensions}
+    dimension_guidance = (
+        "Write all three scale components as JSON numbers from 0.05 to 100 inclusive. "
+        "For very thin parts use 0.05, for example [1.2, 0.05, 0.06]. "
+        if native_numbers else "Choose all three scale components as strings from the dimension list. "
+    )
 
     def geometry(value):
         # Translate only dimensions explicitly selected by the director; keep raw tokens in the stage receipt.
@@ -226,11 +240,12 @@ def _draft(spec, direction, packet, session, task, batch):
                       "Built-in solids extend one scale unit either side of their origins. Place visible details on the "
                       "surface and identify that parent by surface_of. Mark an opaque environmental shell "
                       "camera_space exterior, or visible_interior only for an intentionally visible interior. "
-                      "Keep sight lines clear. Choose all three scale components as strings from the "
-                      "dimension list. Start with one designed object per essential subject under its exact ID, "
+                      "Keep sight lines clear. " + dimension_guidance +
+                      "Start with one designed object per essential subject under its exact ID, "
                       "then add its visible parts and supporting scenery. Keep supporting repetitions sparse. "
                       "Use unique object IDs and only the authored material IDs. Omit unused fields.",
-                      {"timed_beats": outline, "essential_subjects": subjects, "allowed_scale_dimensions": dimensions,
+                      {"timed_beats": outline, "essential_subjects": subjects,
+                       **({} if native_numbers else {"allowed_scale_dimensions": dimensions}),
                        "materials": setting["materials"], "lights": setting["lights"]},
                       scene_plan._object({"objects": objects_rule}), geometry)
     setting.update(objects)

@@ -151,7 +151,8 @@ def project_subject(scene, shot):
     return bounds
 
 
-def render(plan_path, shot_id, output, width, height, mode="endpoints", frame_number=None, *, gpu_admitted=False):
+def render(plan_path, shot_id, output, width, height, mode="endpoints", frame_number=None, extra_protected="", *,
+           gpu_admitted=False):
     import bpy
 
     raw = plan_path.read_bytes()
@@ -198,7 +199,7 @@ def render(plan_path, shot_id, output, width, height, mode="endpoints", frame_nu
             raise ValueError("Layer frame is outside the selected shot")
         positions["layers"] = frame
         strategy = shot.get("production_strategy", {"allow": []})
-        protected = scene_state.persistent_ids(plan)
+        protected = scene_state.persistent_ids(plan, filter(None, extra_protected.split(",")))
         identities = scene_state.required_masks(strategy, protected)
         masks, depth = object_layers(bpy, scene, identities, output.resolve())
         receipt.update(world_state_sha256=scene_state.authority(plan), dimensions=[width, height],

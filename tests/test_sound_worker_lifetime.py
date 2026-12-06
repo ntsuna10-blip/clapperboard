@@ -22,7 +22,10 @@ def isolated_lease(root):
     def command(role, *args):
         return [sys._base_executable, __file__, "lease", role, *map(os.fspath, args)]
 
-    with patch.object(visual, "RUNTIME", root), patch.object(gpu_process, "_command", command):
+    checkout = str(Path(visual.__file__).resolve().parents[1])
+    with (patch.object(visual, "RUNTIME", root), patch.object(gpu_process, "_command", command),
+          # The supervisor runs this test file as a script, which never puts the checkout on sys.path.
+          patch.dict(os.environ, {"PYTHONPATH": checkout})):
         yield
 
 

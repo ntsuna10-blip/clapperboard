@@ -39,6 +39,8 @@ class PilotVisibilityGateTests(unittest.TestCase):
         self.identity = {"name": plugins.STORYBOARD, "scene_plan": {"path": str(plan), "sha256": sha256(plan)},
                          "shots": shots, "render_quality": {"effective_device": "CPU"}}
         self.config = {"plugins": {"renderer": self.identity}}
+        self.config["spec_sha256"] = digest(self.spec)
+        write_json(self.run / "render_config.json", self.config)
         for i in range(2):
             self.set_image(i, (120 + i, 50, 10))
         self.decisions = {"distant": "ADOPT", "near": "ADOPT"}
@@ -51,6 +53,8 @@ class PilotVisibilityGateTests(unittest.TestCase):
         self.session.perform.side_effect = self.vision
         self.mock(work, "tools", return_value={"blender": "blender"})
         self.mock(work, "external_plan", return_value=(self.config, plugins.Plan(["blender"], self.output)))
+        # Planning and input verification are covered by the real-render suite; these tests gate visibility.
+        self.mock(work, "verify_storyboard", return_value=self.config["plugins"])
         self.mock(work, "process_started", return_value=1)
         self.launch = self.mock(work.subprocess, "Popen")
         self.launch.return_value.pid = 123
@@ -148,6 +152,7 @@ class PilotVisibilityGateTests(unittest.TestCase):
     def test_review_of_changed_shots_cannot_release_unreviewed_retained_shot(self):
         origin = deepcopy(self.identity)
         self.identity["retained"] = {"shots": {"distant": {}}}
+        write_json(self.run / "render_config.json", self.config)
         self.mock(retained_shots, "shot_sources", return_value={"distant": origin})
         changed = self.review(shot_ids=["near"])
         self.assertTrue(changed["near"]["accepted"])

@@ -78,3 +78,9 @@ The optional observer loads physically installed safetensors from runtime/observ
 
 - Meta SAM 2.1 Hiera Tiny, SHA-256 48c14467e5cf9e51870511feb72c89688e82dd74523142c0538b663e193ac2a7. [Pinned model card](https://huggingface.co/facebook/sam2.1-hiera-tiny/blob/de431c4043854a71d8101e17995dfe596bf101a5/README.md)
 - IDEA Research Grounding DINO Tiny, SHA-256 1a2412ef99bd74bcd3c2a246fa1e48581f8889a1300c9051974741314fc042f3. [Pinned model card](https://huggingface.co/IDEA-Research/grounding-dino-tiny/blob/a2bb814dd30d776dcf7e30523b00659f4f141c71/README.md)
+
+## H3 video workflow options
+
+- The FL2VA-family graph reuses the existing [Comfy-Org/MiniMax-H3 weights](https://huggingface.co/Comfy-Org/MiniMax-H3/tree/4b53a35191437de05370da548e59aeabe2a5a09a). Its optional 8-step Turbo LoRA comes from the same revision under the MiniMax H3 Community License.
+- The Ref2VA graph reuses [H3-Tiny 17B FewStep](https://huggingface.co/H3-Tiny/MiniMax-H3-Tiny-ComfyUI/tree/d2fcb8e74751895630ffa54107b9f0cd0c952ee0), a derivative under the MiniMax H3 Community License.
+- The optional [H3 3D latent upscaler](https://huggingface.co/LBH-123-AI/Minimax_h3_latent_Upscaler/tree/85a0187096046badc0a71ab6bd6be182ab06c0f4) is published under Apache-2.0. The resolver pins its BF16 artifact by revision, byte count and SHA-256.

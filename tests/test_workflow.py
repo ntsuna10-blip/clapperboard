@@ -146,6 +146,20 @@ class WorkflowTests(unittest.TestCase):
         ], catalog)
         self.assertTrue(workflow.validate(edited, catalog)["valid"])
 
+    def test_autogrow_accepts_only_declared_reference_names_and_types(self):
+        template = {"input": {"required": {"ref_image": ["IMAGE", {}]}},
+                    "prefix": "ref_image_", "min": 1, "max": 2}
+        catalog = CATALOG | {"Reference": {"input": {"optional": {
+            "ref_images": ["COMFY_AUTOGROW_V3", {"template": template}],
+        }}, "output": ["IMAGE"]}}
+        graph = {"1": GRAPH["1"], "2": {"class_type": "Reference", "inputs": {
+            "ref_images.ref_image_0": ["1", 0]}}}
+        self.assertTrue(workflow.validate(graph, catalog)["valid"])
+        graph["2"]["inputs"]["ref_images.ref_image_2"] = ["1", 0]
+        self.assertFalse(workflow.validate(graph, catalog)["valid"])
+        graph["2"]["inputs"] = {"ref_images.ref_image_1": ["1", 0]}
+        self.assertFalse(workflow.validate(graph, catalog)["valid"])
+
     def test_stale_editor_cannot_move_the_active_head(self):
         base = workflow.save("film", GRAPH, object_info=CATALOG, expected_head=None)
         changed = workflow.apply(GRAPH, [{"op": "set", "id": "2", "input": "amount", "value": 0.5}], CATALOG)

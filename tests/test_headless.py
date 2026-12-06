@@ -47,7 +47,10 @@ class TestHeadless(unittest.TestCase):
             plugins.supervise("result.json", ".", "blender.exe", "scene.blend", gpu=False)
         self.assertEqual(run.call_args.args[0], ["blender.exe", "--background", "scene.blend"])
         self.assertEqual(run.call_args.kwargs["creationflags"], 0x08000000)
-        self.assertEqual(write.call_args.args[1], {"exit_code": 7})
+        record = write.call_args.args[1]
+        self.assertEqual(record["exit_code"], 7)
+        self.assertEqual((record["resources"]["gpu_seconds"], record["resources"]["peak_vram_mib"]), (0, 0))
+        self.assertIn("elapsed_seconds", record["resources"])
 
 
     def test_launch_only_change_preserves_pinned_storyboard_inputs(self):

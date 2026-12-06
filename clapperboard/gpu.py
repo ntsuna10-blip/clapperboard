@@ -21,6 +21,8 @@ REQUIREMENTS = {
     "blender": (1024, 2048),
     "mesh": (4096, 8192),
     "tela": (6144, 16384),  # MiniMax-H3 with layer streaming (official 6 GB VRAM profile).
+    "strata": (6144, 40960),
+    "llm": (6144, 40960),  # Maintenance-only Qwen Code sessions share the Strata profile.
     "basalt-endpoint": (128, 512),  # Incremental request to a loaded model.
 }
 DEFAULT_WAIT = 900

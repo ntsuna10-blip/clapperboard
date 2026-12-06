@@ -13,6 +13,7 @@ from clapperboard import (
     art_direction,
     director_providers,
     director_receipts,
+    failure_codes,
     geometry_visibility,
     headless,
     scene_plan,
@@ -604,7 +605,7 @@ def saved(work_id, manifest, evidence, spec, direction):
     return fitted, {"work": work_id, "status": "OK", "mode": "fitted_director_scene_plan", "intent_fit": reference}
 
 
-def review_schema(labels, shots=()):
+def review_schema(labels, shots=(), spec_ids=(), legacy=False):
     reason = scene_plan._string(500)
     decisions = {}
     for label in labels:
@@ -614,9 +615,39 @@ def review_schema(labels, shots=()):
             scene_plan._object({"decision": scene_plan._choice(("ADOPT",)), "reason": reason}),
             scene_plan._object({"decision": scene_plan._choice(("REVISE",)), "reason": reason,
                                 "shot": shot, "region": scene_plan._string(180),
-                                "change": scene_plan._string(600)}),
+                                "change": scene_plan._string(600), **({
+                                    "failures": failure_codes.schema(tuple(spec_ids), tuple(locations), 3)}
+                                    if not legacy else {})}),
         ]}
     return scene_plan._object(decisions)
+
+
+def theater_clearance(work_id, spec):
+    """Require a T2 ADOPT of the current Blender preview before diffusion (D2)."""
+    direction = art_direction.active(spec)
+    if not art_direction.element_specs(direction):
+        return None
+    wanted = art_direction.version_hash(direction)
+    manifest = work.manifest_path(work_id)
+    plan_path = (work.external_path(manifest.parent, spec["production"]["scene_plan"])
+                 if spec.get("production", {}).get("scene_plan") else None)
+    for receipt in director_receipts.for_tasks(work_id, "art_review"):
+        report = receipt.get("report") or {}
+        fit = (receipt.get("plan") or {}).get("fit") or {}
+        if report.get("art_direction_sha256") != wanted or fit.get("decision") != "ADOPT":
+            continue
+        take = report.get("take")
+        config = work.run_dir(work_id, take) / "render" / "render_config.json" if take else None
+        try:
+            renderer = visual.load(config)["plugins"]["renderer"]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if plan_path is not None and renderer.get("scene_plan", {}).get("sha256") != sha256(plan_path):
+            continue
+        return {"key": receipt["key"], "take": take, "fit": fit}
+    raise ProduceError(
+        "Blender 劇場預演尚未以 T2 採納目前的元素規格；先跑 pilot 與 art-direction review-fit，"
+        "空間錯誤在劇場修正，不進擴散模型")
 
 
 def _review_sheet(sheet, directory):
@@ -855,7 +886,7 @@ def _prior_local_fit(work_id, receipt_key):
     if not report.get("fit_sha256") or (report.get("provenance") or {}).get("name") != director_providers.BASALT:
         raise ProduceError("Expected a completed fitted Qwen4 review for this work")
     verdict = {"fit": record["plan"].get("fit")}
-    scene_plan._validate_shape(verdict, review_schema(("fit",)), "previous artistic review")
+    scene_plan._validate_shape(verdict, review_schema(("fit",), legacy=True), "previous artistic review")
     return {"key": receipt_key, "result_sha256": record["result_sha256"], "take": report["take"],
             "fit_sha256": report["fit_sha256"], "pilot_sha256": report["source_contact"]["sha256"],
             "verdict": verdict["fit"]}
@@ -882,6 +913,7 @@ def review(work_id, take, *, candidate_set="anchor-candidates", previous_review=
     direction = art_direction.active(spec) if local else None
     if local and (direction is None or fit_receipt.get("art_direction_sha256") != art_direction.version_hash(direction)):
         raise ValueError("Intent fit was not prepared against the active artistic direction")
+    specs = art_direction.element_specs(art_direction.active(spec))
     sheet = (work.run_dir(work_id, take) / "pilot_contact.jpg").resolve()
     if local:
         renderer = visual.load(sheet.with_name("render_config.json"))["plugins"]["renderer"]
@@ -908,12 +940,20 @@ def review(work_id, take, *, candidate_set="anchor-candidates", previous_review=
         "retain the intended composition, movement and lighting. Judge each anchor candidate against its brief. "
         "Return the structured decision only after viewing every image. Each reason cites concrete visible evidence. "
         "For REVISE select exactly one primary shot ID from shots (copy it exactly), or use anchor for an asset-wide defect. In region describe where the defect appears, and in change give a concrete, executable adjustment that preserves timing and the adopted direction. "
-        "If any image is unavailable, do not give a decision."
+        "If any image is unavailable, do not give a decision. "
+        "Every REVISE also needs a failures list: one code from " + ", ".join(failure_codes.CODES) +
+        ", the spec element or anchor it affects, its timeline frame and one input change from the allowed "
+        "action list. Rewording the prompt is not a valid correction. "
+        "plan_mdl gives the compressed plan signature and its structural or spec violations; when quality is "
+        "equal, prefer the plan with fewer violations and the smaller signature."
     )
     adjustments = _adjustment_summary(fit_receipt["adjustments"])
     body = {"title": spec["title"], "take": take, "shots": [shot["id"] for shot in plan["shots"]],
             "adjustments": adjustments, "anchors": candidates,
             "images": list(images)}
+    if specs:
+        body["element_specs"] = specs
+    body["plan_mdl"] = scene_plan.mdl_scores([plan], specs)[0]
     rubric = []
     if local:
         from clapperboard import context_compile
@@ -940,7 +980,8 @@ def review(work_id, take, *, candidate_set="anchor-candidates", previous_review=
             "with specific visible evidence and identify its shot and region. If the comparison is inconclusive, "
             "state the uncertainty and avoid prescribing a parameter reversal based on assumptions."
         )
-    schema = review_schema(("fit", *candidates), body["shots"])
+    elements = [*(row["id"] for row in specs), "anchor"] if specs else []
+    schema = review_schema(("fit", *candidates), body["shots"], elements)
     instruction_hash = visual.digest(instruction.encode("utf-8"))
     transport = ("basalt-inline-base64/3" if local else "print/work-resources/normalized-paths/retry-once"
                  if antigravity else "provider-inline-images")
@@ -986,6 +1027,10 @@ def review(work_id, take, *, candidate_set="anchor-candidates", previous_review=
                     allowed.add("anchor")
                 if verdict["shot"] not in allowed or not all(verdict[key].strip() for key in ("region", "change")):
                     raise ValueError(f"{label}: review must identify one valid shot, a region, and a concrete change")
+                failures = failure_codes.validate(
+                    verdict["failures"], spec_ids=elements, shot_ids=allowed, frames=plan["total_frames"])
+                verdict["failures"] = failures
+        return value
 
     try:
         result = session.perform("art_review", request, schema, stage="art_review", validate=validate)
@@ -1012,4 +1057,39 @@ def review(work_id, take, *, candidate_set="anchor-candidates", previous_review=
                  if prior is not None else {}),
               **({"provenance": session.last_provider, "verified_review_rubric": rubric} if local else {})}
     director_receipts.save(work_id, key, "art_review", result, report)
+    _remember_preview(work_id, plan, result, session, key)
     return report | {"result": result}
+
+
+def _remember_preview(work_id, plan, result, session, receipt_key):
+    """Record the theater preview verdict so later planning sees the same failure history (D5)."""
+    from clapperboard import operational_knowledge
+
+    fit = result.get("fit") or {}
+    if fit.get("decision") not in ("ADOPT", "REVISE"):
+        return
+    identity = session.last_provider or {}
+    provider = identity.get("provider") if isinstance(identity.get("provider"), dict) else identity
+    name = provider.get("name") or "unknown"
+    model = provider.get("model") or provider.get("version")
+    failures = fit.get("failures") or []
+    shot_id = fit.get("shot")
+    shots = [row for row in plan.get("shots", []) if shot_id in (None, row["id"])]
+    try:
+        usage = identity.get("usage") or {}
+        resources = identity.get("resources") or {}
+        cost = {"tokens": usage.get("total_tokens") or 0,
+                "gpu_seconds": resources.get("gpu_seconds") or 0}
+        watched = session.receipt()
+        if isinstance(watched.get("usage"), dict):
+            cost["tokens"] = watched["usage"].get("total_tokens") or cost["tokens"]
+        operational_knowledge.record_experience(
+            work_id=work_id, model=f"{name}/{model}" if model else name, mode="theater",
+            shot_type=scene_plan.shot_type(shots[0]) if len(shots) == 1 else "all",
+            control_signals=["blender-pilot"], outcome=fit["decision"],
+            failure_codes=[row["code"] for row in failures],
+            fix_actions=[row["action"] for row in failures], cost=cost, receipt=receipt_key)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        import logging
+
+        logging.getLogger(__name__).warning("Could not record theater experience for %s: %s", work_id, exc)

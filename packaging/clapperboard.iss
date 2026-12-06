@@ -1,4 +1,4 @@
-﻿#define AppVer "3.2.2"
+﻿#define AppVer "3.2.3"
 #if !FileExists("stage\python\analysis\numpy\__init__.py") || !FileExists("stage\python\analysis\PIL\__init__.py")
   #error Stage the pinned image-analysis wheels as described in packaging/README.md before building Setup.
 #endif

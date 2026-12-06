@@ -65,8 +65,13 @@ def environment(env: dict | None = None) -> dict:
 _RENDER_SOURCE_UPGRADES = {
     "storyboard_renderer.py": (
         # Unaffected takes retain their original pins. Affected shots require a new state pin.
-        "3557ea87d2c8dfde75f1d96eae22dd0366ab5697b90e525fd4e0999bd187d080",
-        ("3eb23299aa05dae76d64efce1c0da3dfe2171d19617aed8c327f5f6ef3d10d40",
+        "7262fd2f6fcda3ba151f5c7dd8c192956e79eabf347722b9d67912f5a2b0f8d6",
+        ("478468c6cfd7377d075ca990fea8020851fd854119439ffbc6a24deed3eea0f9",
+         "0a76df1197259f9113997d76262a7f5c099997e8e512ce26c6d7cbcda7c7f29d",
+         "acdb428e5e1ea88944d6b3119f96c24048593a9233277c2a5673eae507eb0aca",
+         "3557ea87d2c8dfde75f1d96eae22dd0366ab5697b90e525fd4e0999bd187d080",
+         "ec832764cd547223311232994fda4b5a4948ed95cabd8dc73526a9ee0ee00876",
+         "3eb23299aa05dae76d64efce1c0da3dfe2171d19617aed8c327f5f6ef3d10d40",
          "d761fe352270c116e9b4b58948e996a786f655cbd51c5a5e8825afc5f9617bde",
          "ae5869a78f74f6046fa4476d9c2a4b1f6258c41d5d525f8e9fef33217948df5c",
          "9f18a6c7f0cbee4c2e3db8e2dd11c591ecb62be229f6609e0792b6ae64ed470f",
@@ -93,8 +98,12 @@ _RENDER_SOURCE_UPGRADES = {
          "9d36c10b9a3d4ca8c78d95351915d6981633b359c5dea44325c4713740df37ba"),
     ),
     "render_quality.py": (
-        "c97b72bb55de5b3cfa06a1c70ec0ee27f99bd28a14774d672db066ef8747a537",
-        ("4e443706fefbe3d7aedbaac3c496f12caee4bb72f5207f44962a61eac9a2f6ee",
+        "784ef561daa0fc6d55a1a4c7226518d3d41d8790a95bdf8bce8a57b2acaee202",
+        ("27b59bcd272eeebfdf23a7829f71f4b54969b7e60a45a218ca62734b3161532a",
+         "784ef561daa0fc6d55a1a4c7226518d3d41d8790a95bdf8bce8a57b2acaee202",
+         "c97b72bb55de5b3cfa06a1c70ec0ee27f99bd28a14774d672db066ef8747a537",
+         "d2613b9d5c5a772f5b7b72494eff02c935519ca5303b5289f2b4f76b449bb6ac",
+         "4e443706fefbe3d7aedbaac3c496f12caee4bb72f5207f44962a61eac9a2f6ee",
          "9d41ecfcbdac564272e93b2981b9216367731d38fd869ecb808ec5b8214dc53d",
          "8e0159699da8c75c518270c51512566ce38611c56a79aa0e4af59536de1538b4",
          "c9399910ec7157b896d26f8dbf6231c8e9f1f5f9d3855b009ebe71a88b47eb40",

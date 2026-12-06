@@ -393,7 +393,9 @@ def doctor_repairs(checks: dict) -> list[str]:
         hints.append("如需遮罩比對或可見性量測，在拍板的 Python 環境安裝選配套件 "
                      "python -m pip install -e '.[analysis]'。")
     endpoint = checks["model_endpoint"]
-    if not endpoint["available"]:
+    if not endpoint["available"] and endpoint.get("provider") == "local-qwen4-strata":
+        hints.append("補齊 Strata 的已驗證執行環境與設定，再執行 clapperboard doctor。")
+    elif not endpoint["available"]:
         hints.append("如需本機模型端點，先執行 clapperboard ai-review preflight --verify-model-hash。"
                      "READY 後在 serve_cwd 執行 serve_command，再執行 clapperboard doctor。")
     return hints
@@ -608,6 +610,15 @@ def doctor(argv: list[str] | None = None) -> int:
     checks: dict = {}
 
     def model_endpoint():
+        from clapperboard import strata_runtime
+
+        if not (a.endpoint or os.environ.get(ENDPOINT_ENV)) and (
+            strata_runtime.selected_provider(tools=a.tools) == strata_runtime.NAME
+        ):
+            missing = strata_runtime.missing_paths()
+            return {"provider": strata_runtime.NAME, "model": strata_runtime.MODEL,
+                    "available": not missing, "endpoint": "Strata (managed loopback)",
+                    "startup": "on_demand_shared_gpu_queue", "missing": missing}
         model = checks["models"].get("basalt_weight")
         return probe_model_endpoint(a.endpoint, a.timeout, model_path=Path(model) if model else None)
 

@@ -185,3 +185,25 @@ class OperationalKnowledgeTests(unittest.TestCase):
                 self.assertEqual(len(visual.read_records(index)), 1)
                 self.assertEqual(knowledge.find_repairs('Windows PID', commit='4488796')[0]['id'], one['id'])
                 self.assertEqual(knowledge.find_repairs('Windows PID', commit='ae51626'), [])
+
+    def test_capability_list_exposes_rollback_lifecycle(self):
+        from contextlib import redirect_stdout
+        import io
+        import json
+
+        from clapperboard import operational_knowledge as knowledge
+
+        fields = dict(level="TOOL_VERIFIED", conditions="test", sources=[{"kind": "fixture"}])
+        retired = knowledge.record("capability", "old", "rollback evidence", **fields,
+                                  runtime_lifecycle={"status": "retired", "successor": "capability:new"})
+        current = knowledge.record("capability", "new", "active evidence", **fields)
+        output = io.StringIO()
+        with (patch.object(knowledge, "rows", return_value=[retired, current]),
+              patch.object(knowledge, "_verify_source", return_value=True),
+              patch("clapperboard.dependencies.hardware", return_value={}),
+              patch("clapperboard.dependencies.resolve_record", return_value={}),
+              redirect_stdout(output)):
+            self.assertEqual(knowledge.main("capability", ["list"]), 0)
+        stale, active = json.loads(output.getvalue())
+        self.assertEqual(stale["runtime_lifecycle"]["status"], "retired")
+        self.assertNotIn("runtime_lifecycle", active)

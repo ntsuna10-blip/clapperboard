@@ -104,7 +104,7 @@ class ProductionKnowledgeTests(unittest.TestCase):
             "b": {"receipt": str(other), "sha256": produce.sha256(other)}}})
         review = self.write("runs/works/movie/take/render/review/shots/a.json", {})
         with patch.object(assemble.edit, "assemble", return_value=path):
-            result = assemble.deliver("movie", {}, {p: produce.sha256(p) for p in (motion, review)})
+            result = assemble.deliver("movie", {"clips": []}, {p: produce.sha256(p) for p in (motion, review)})
         self.assertTrue(result["technical_qc"])
         self.assertEqual({row["id"] for row in knowledge.rows("capability")},
                          {"capability:ffmpeg-delivery", "capability:chosen"})

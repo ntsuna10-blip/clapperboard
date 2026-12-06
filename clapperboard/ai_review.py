@@ -871,13 +871,16 @@ def run_ai_review(
     if out.name.lower() == "visual_review.json":
         raise ProduceError("拒絕寫入 visual_review.json：人工審核檔僅能由使用者修改")
 
-    from clapperboard import director_providers, director_receipts, work
+    from clapperboard import director_providers, director_receipts, strata_runtime, work
 
     try:
         manifest = work.manifest_path(validated["work"])
     except ProduceError:
         manifest = None  # An unregistered legacy input may use its explicit standalone endpoint.
     spec = work.manifest(validated["work"]) if endpoint is None and manifest is not None and manifest.is_file() else None
+    if (spec is None and endpoint is None and model == DEFAULT_MODEL_ALIAS
+            and strata_runtime.selected_provider() == strata_runtime.NAME):
+        spec = {"work_id": validated["work"], "director": {"provider": strata_runtime.NAME}}
     selected = (director_providers.Session(spec).route("shot_review") if spec is not None
                 else {"provider": director_providers.HTTP, "reason": "explicit_review_endpoint" if endpoint
                       else "standalone_review_endpoint"})

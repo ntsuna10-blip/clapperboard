@@ -185,13 +185,25 @@ class StoryboardRendererTests(unittest.TestCase):
             self.assertIn("STAGE reused red 6", pilot_log)
             self.assertNotIn("STAGE rendered red", pilot_log)
             self.assertIn("STAGE rendered blue 30", pilot_log)
+            started = time.monotonic()
             log = self.render(second, "--from-take", "take-001", "--frames", "12-23")
+            selective_seconds = time.monotonic() - started
             self.assertEqual([line for line in log.splitlines() if line.startswith("STAGE rendered")],
                              [f"STAGE rendered blue {frame}" for frame in range(25, 37) if frame != 30])
             self.assertEqual(log.count("STAGE reused red"), 12)
             revised_output = revised_run / "renderer-work"
             self.assertEqual([produce.sha256(revised_output / "frames" / f"{n:04}.png") for n in range(12)], frames[:12])
+            same_pixels = [produce.sha256(path) for path in sorted((revised_output / "frames").glob("*.png"))]
+            started = time.monotonic()
             log = self.render(second)
+            repeat_seconds = time.monotonic() - started
+            replay_launch = json.loads((revised_run / "render.launch.json").read_bytes())
+            self.assertIn("--cache-only", replay_launch["cmd"])
+            self.assertEqual(same_pixels, [produce.sha256(path) for path in
+                             sorted((revised_output / "frames").glob("*.png"))])
+            self.assertEqual(record["cost"]["qualified_seconds"], 1)
+            print(f"W1 real 1s clip: selective 13/24 hits in {selective_seconds:.3f}s, "
+                  f"repeat 24/24 hits in {repeat_seconds:.3f}s with exact frame hashes and no render")
             self.assertEqual(log.count("STAGE reused"), 24)
             self.assertNotIn("STAGE rendered", log)
             revised_config = json.loads((revised_run / "render_config.json").read_bytes())

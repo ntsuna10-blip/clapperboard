@@ -57,6 +57,48 @@ class TestArtDirection(unittest.TestCase):
             scene_plan._validate_shape(dual, art_direction.DIRECTION, "art_direction")
         self.assertNotIn("art_direction", work.manifest("lantern"))
 
+    def test_quality_fields_are_adopted_and_exposed(self):
+        moment = {"moment": "The flame crosses the water surface", "plot_turn": "The lantern finally answers",
+                  "state_event": "hero~12"}
+        content = lantern_direction() | {
+            "impossible_moment": [moment], "signature_detail": "A hairline crack in the rim light"}
+        with self.assertRaisesRegex(ValueError, "theater state event"):
+            art_direction.adopt("lantern", content, "Director", "Editor")
+        from clapperboard import context_compile, director_receipts, visual
+        from test_scene_plan import sample_plan
+
+        manifest = work.manifest_path("lantern")
+        spec = work.manifest("lantern")
+        plan = sample_plan()
+        event = {"id": "hero", "frame": 12, "visible": False}
+        event_digest = scene_plan.checksum(event)
+        key = director_receipts.key("lantern", "art_review", event)
+        director_receipts.save("lantern", key, "art_review", {"continuity": {"decision": "ADOPT"}},
+                               {"object_change_sha256": event_digest})
+        receipt = director_receipts.attempt_directory("lantern", key) / "receipt.json"
+        event["approval"] = {"key": key, "sha256": produce.sha256(receipt)}
+        plan["object_continuity"] = {"objects": [{"id": "hero", "shots": ["shot_1", "shot_2"]}], "changes": [event]}
+        visual.save(manifest.with_name("scene_plan.json"), plan)
+        visual.save(manifest, spec | {"locked": spec["locked"] | {"frames": 24},
+                                     "production": spec["production"] | {"scene_plan": "scene_plan.json"}})
+        approved = self.adopt(content)
+        revealed = art_direction.context(approved)["adopted_art_direction"]
+        self.assertEqual(revealed["impossible_moment"], [moment])
+        self.assertEqual(revealed["signature_detail"], "A hairline crack in the rim light")
+        self.assertEqual(art_direction.quality_moments("lantern", work.manifest("lantern"), approved),
+                         {"shot_2": [moment | {"frame": 12, "state_event_sha256": scene_plan.checksum(event)}]})
+        packet = context_compile.compile_context("lantern", "shot_2", "review")
+        self.assertEqual(packet["context"]["adopted_art_direction"]["impossible_moment"], [moment])
+
+    def test_impossible_moments_must_be_one_or_two_distinct(self):
+        moment = {"moment": "Same trick", "plot_turn": "Turn", "state_event": "event"}
+        duplicate = lantern_direction() | {"impossible_moment": [moment, moment]}
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            art_direction.validate_content(duplicate, work.manifest("lantern"))
+        stacked = lantern_direction() | {"impossible_moment": [moment] * 3}
+        with self.assertRaises(ValueError):
+            scene_plan._validate_shape(stacked, art_direction.DIRECTION, "art_direction")
+
     def test_adopted_version_prompt_revise_and_leaf_locks(self):
         content = lantern_direction()
         approved = self.adopt(content)

@@ -49,6 +49,11 @@
 - LS5 是第一方前作／歷史來源。拍板 Git 的 `6b103669669fb12c40cb9fc4faa4ffe534e3e6df` 在 `check_model_source` 明記沿用 LS5 供應鏈守門規則。拍板本身實作模型檔標頭及發行者與衍生標記檢查。現有拍板端證據能支持歷史規則沿用，未建立 LS5 repo 的固定版本、是否有程式碼逐字搬移、該部分權利歸屬或 LS5 的一般再授權。可列為第一方沿革，無憑據的程式改作或權利判定留待確認。 [拍板守門程式](../clapperboard/visual.py#L776) · [專案規則](../AGENTS.md#L7)
 - 本機另有可追溯的歷史物件來源。Basalt 執行檔的來源收據鎖定上游 `640211b1c008d2a745a0ba62aba7d2d900fcd646`，本機二進位與 CUDA 部件當初來自 LS5 的本機目錄，Basalt 與 CUDA 部件彼此依各自條款。產品計畫及 `c851afd` 記錄 Comfy 虛擬環境原先經 `ls5-torch.pth` 取用 242 個套件，後複製為獨立檔案，停用 `.pth` 並把舊連結移入隔離。既有靜態探針掃描 42,690 個候選檔案，Krea2 重播、Blender、Basalt、FFmpeg 探針皆記載沒有 LS5 執行路徑。知識索引仍有舊安裝參考。獨立性限測得的路徑及狀態，歷史複製時間和授權分別保留。 Basalt 來源（本機 `runtime/basalt-640211b/SOURCE.json` 第 1 行） · [產品計畫](../PRODUCT_PLAN.md#L18) · 靜態證據（本機 `runs/ls5-independence/static-probe.json` 第 1 行） · [舊安裝參考](../knowledge/INDEX.md#L109)
 
+## BSAI 資產與世界評估
+
+- [xm6018924／BSAI-ComfyUI-H3-Film-Factory](https://github.com/xm6018924/BSAI-ComfyUI-H3-Film-Factory/tree/a23c9e1352c224249bcebe9439d2184fd8df6742)（[MIT](https://github.com/xm6018924/BSAI-ComfyUI-H3-Film-Factory/blob/a23c9e1352c224249bcebe9439d2184fd8df6742/LICENSE)）。審查檔名與提示詞圖號的素材選取，以及參考圖面板偵測。拍板保留既有具版本雜湊與採納證據的劇場路徑。取用方式為比較研究。
+- [xm6018924／BSAI_ComfyUI_Nodes](https://github.com/xm6018924/BSAI_ComfyUI_Nodes/tree/2760b32827b036d38157a34c1aa6d233797a835f)（README 宣告 Apache-2.0）。審查多參考 latent 與拼圖節點，維持 ComfyUI 原生 H3 介面。取用方式為比較研究。
+
 ## 持久劇場設計參考
 
 以下皆列為 **inspiration**。拍板重用作品契約、版本化引用與製片收據來實作。上游套件、程式碼及模型分別由其權利人維護，本次發行樹只記錄來源。

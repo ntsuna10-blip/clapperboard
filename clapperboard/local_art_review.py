@@ -1,4 +1,4 @@
-"""Pinned local Basalt director and its inline vision transport."""
+"""Pinned local Qwen4 directors and their shared inline vision transport."""
 from contextlib import contextmanager, ExitStack
 import hashlib
 import json
@@ -12,7 +12,7 @@ import time
 from tempfile import TemporaryDirectory
 from urllib.request import Request, build_opener, ProxyHandler
 
-from clapperboard import ai_review, context_metrics, gpu, gpu_process, headless
+from clapperboard import ai_review, context_metrics, gpu, gpu_process, headless, strata_runtime
 from clapperboard.produce import FFMPEG, FFPROBE, ProduceError, digest, sha256
 
 REVIEW_SEED = 42
@@ -150,13 +150,14 @@ def _basalt(directory, provenance, *, gpu_wait_seconds=gpu.PATIENT, prefix_cache
         ) if name in resources}
 
 
-class BasaltBatch:
+class LocalBatch:
     """A staged draft keeps one private local server and lease for its uncached calls."""
 
-    def __init__(self, *, prefix_cache=True):
+    def __init__(self, *, prefix_cache=True, provider=None):
         self.stack = ExitStack()
         self.server = {}
         self.prefix_cache = prefix_cache
+        self.provider = provider
         self.token = None
 
     def __enter__(self):
@@ -169,10 +170,15 @@ class BasaltBatch:
 
     def connect(self, directory, provenance, wait):
         if self.token is None:
-            self.token = self.stack.enter_context(_basalt(directory, self.server, gpu_wait_seconds=wait,
-                                                          prefix_cache=self.prefix_cache))
+            context = (strata_runtime.server(directory, self.server, gpu_wait_seconds=wait)
+                       if self.provider == strata_runtime.NAME else
+                       _basalt(directory, self.server, gpu_wait_seconds=wait, prefix_cache=self.prefix_cache))
+            self.token = self.stack.enter_context(context)
         provenance.update({key: value for key, value in self.server.items() if key != "resources"})
         return self.token
+
+
+BasaltBatch = LocalBatch
 
 
 def plan(task, context, schema, options):
@@ -202,6 +208,8 @@ def plan(task, context, schema, options):
                       input_mode="video_frames" if any("time" in item for item in sent.values())
                       else "images" if sent else "text")
     provenance["request_profile"] = context_metrics.request_profile(messages, transmitted_schema, original_schema=schema)
+    if transmitted_schema and provenance.get("name") == strata_runtime.NAME:
+        provenance["request_profile"]["schema"].update(mode="server_prompt_and_validation", prompt_tokens=None)
     sampling = {"seed": REVIEW_SEED} if task == "art_review" else {}
     if sampling:
         provenance["sampling"] = {"temperature": 0, **sampling}
@@ -213,7 +221,8 @@ def plan(task, context, schema, options):
             return director_providers.openai_plan(task, context, transmitted_schema, {
                 "endpoint": provenance["endpoint"], "model": provenance["model"],
                 "timeout": options["timeout"], "require_model": True,
-                "response_provenance": provenance, "api_key": token, **sampling})
+                "response_provenance": provenance, "api_key": token,
+                "strata_schema": provenance.get("name") == strata_runtime.NAME, **sampling})
         finally:
             provenance["inference_wall_seconds"] = round(time.monotonic() - started, 3)
 
@@ -222,8 +231,9 @@ def plan(task, context, schema, options):
         context["session_id"] = "clapperboard-staged"
         result = invoke(batch.connect(options["progress_dir"], provenance, wait))
     else:
-        with TemporaryDirectory(prefix="clapperboard-basalt-") as temporary:
-            with _basalt(options.get("progress_dir") or Path(temporary), provenance, gpu_wait_seconds=wait) as token:
+        with TemporaryDirectory(prefix="clapperboard-qwen4-") as temporary:
+            endpoint = strata_runtime.server if provenance.get("name") == strata_runtime.NAME else _basalt
+            with endpoint(options.get("progress_dir") or Path(temporary), provenance, gpu_wait_seconds=wait) as token:
                 result = invoke(token)
     provenance["sent_images"] = sent
     return result

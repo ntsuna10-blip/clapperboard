@@ -18,14 +18,14 @@ Studio 支援逐鏡審閱、採納、組接、音軌與字幕。導演與執行�
 
 ## 目前狀態
 
-此原始碼版本為 `3.2.1`，新增素材歸檔、工作流索引與無作品時的 Studio 首頁。`3.2.2` 已通過 Windows Sandbox 乾淨安裝、升級及反安裝驗證。使用者已驗收《最後一台販賣機》、《紅燈籠》v2 與《返航》。變更、已知限制與舊版接收者聲明見 [CHANGELOG](CHANGELOG.md)。
+此原始碼版本為 `3.2.1`，新增素材歸檔、工作流索引與無作品時的 Studio 首頁。`3.2.0` 已通過 Windows Sandbox 乾淨安裝、升級及反安裝驗證。使用者已驗收《最後一台販賣機》、《紅燈籠》v2 與《返航》。變更、已知限制與舊版接收者聲明見 [CHANGELOG](CHANGELOG.md)。
 
 ## 下載
 
-目前提供已發布的 `3.2.2`。新版套件發布後可在 [Releases](https://github.com/ntsuna10-blip/clapperboard/releases) 取得。
+目前提供已發布的 `3.2.3`。新版套件發布後可在 [Releases](https://github.com/ntsuna10-blip/clapperboard/releases) 取得。
 
-- Windows x64 安裝包：[Clapperboard-3.2.2-Setup.exe](https://github.com/ntsuna10-blip/clapperboard/releases/download/v3.2.2/Clapperboard-3.2.2-Setup.exe)（含 Python 執行環境；安裝時可選擇下載 FFmpeg；需要 Blender 時可由 Studio 首次引導安裝）
-- Python 套件與原始碼：[v3.2.2 Release](https://github.com/ntsuna10-blip/clapperboard/releases/tag/v3.2.2)・[SHA256SUMS.txt](https://github.com/ntsuna10-blip/clapperboard/releases/download/v3.2.2/SHA256SUMS.txt)
+- Windows x64 安裝包：[Clapperboard-3.2.3-Setup.exe](https://github.com/ntsuna10-blip/clapperboard/releases/download/v3.2.3/Clapperboard-3.2.3-Setup.exe)（含 Python 執行環境；安裝時可選擇下載 FFmpeg；需要 Blender 時可由 Studio 首次引導安裝）
+- Python 套件與原始碼：[v3.2.3 Release](https://github.com/ntsuna10-blip/clapperboard/releases/tag/v3.2.3)・[SHA256SUMS.txt](https://github.com/ntsuna10-blip/clapperboard/releases/download/v3.2.3/SHA256SUMS.txt)
 
 ## 在 Windows 安裝
 

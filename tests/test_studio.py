@@ -17,7 +17,7 @@ from unittest.mock import Mock, patch
 
 import clapperboard
 
-from clapperboard import art_direction, assemble, diagnose, director_receipts, image_first, pilot_visibility, plan_fit, produce, scene_plan, shot_review, storyboard_renderer, studio, theater, visual, work
+from clapperboard import art_direction, assemble, diagnose, director_receipts, image_first, pilot_visibility, plan_fit, produce, scene_plan, shot_review, storyboard_renderer, strata_runtime, studio, theater, visual, work
 
 
 def png(color: bytes) -> bytes:
@@ -250,7 +250,7 @@ class TestStudioHome(unittest.TestCase):
         deliver.assert_called_once_with("film", {"cut": 1}, {"pins": 2})
 
     def test_missing_analysis_reports_exact_native_pilot_prerequisite(self):
-        with (patch.object(work, "manifest"), patch.object(work, "run_dir"),
+        with (patch.object(work, "manifest", return_value={}), patch.object(work, "run_dir"),
               patch.object(work, "renderer_config", return_value={"plugins": {"renderer": {}}}),
               patch.object(image_first, "prepare_production", return_value=False),
               patch.object(pilot_visibility, "required", return_value=True),
@@ -264,6 +264,7 @@ class TestStudioHome(unittest.TestCase):
 
     def test_generated_take_uses_existing_render_and_pins_motion_review(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(work, "ROOT", Path(folder)):
+            work.new("film", "The test fixture film", "1", "320x180", 24)
             key = director_receipts.key("film", "candidate_review_t2", {"shot": "opening"})
             director_receipts.save("film", key, "candidate_review_t2", {"decision": "ADOPT"}, {"scope": "test"})
             path = director_receipts.attempt_directory("film", key) / "receipt.json"
@@ -403,7 +404,8 @@ class TestStudio(unittest.TestCase):
             "stage": "camera_2", "failure": "invalid coverage <45%",
         })
 
-        page = studio.page(self.work_id, {}, "fixture-token")
+        with patch.object(strata_runtime, "selected_provider", return_value=director_providers.BASALT):
+            page = studio.page(self.work_id, {}, "fixture-token")
         self.assertIn("分鏡待續", page)
         self.assertIn("camera_2", page)
         self.assertIn("invalid coverage &lt;45%", page)
@@ -1141,7 +1143,8 @@ class TestStudio(unittest.TestCase):
 
         for task in director_providers.BASALT_DELEGATABLE:
             director_providers.set_delegate(self.work_id, task, director_providers.BASALT)
-        body, _ = self.get("/")
+        with patch.object(strata_runtime, "selected_provider", return_value=director_providers.BASALT):
+            body, _ = self.get("/")
         self.assertIn(b'<option value="antigravity" selected>', body)
         self.assertNotIn(b'name="mode"', body)
         self.assertRegex(body, rb'<label>scene_plan<select name="provider">'

@@ -9,6 +9,112 @@ from clapperboard import tela
 
 
 class TelaPromptTest(unittest.TestCase):
+    def test_blockcache_uses_the_existing_fl2va_model_and_cpu_cache(self):
+        request = tela.H3Request("t2va", "depart", acceleration="blockcache")
+        models = {key: f"{key}.safetensors" for key in ("checkpoint", "clip", "video_vae", "audio_vae")}
+        graph, _ = tela.comfy_workflow(request, models, [])
+        cache_id, cache = next((key, node["inputs"]) for key, node in graph.items()
+                               if node["class_type"] == "MiniMaxH3BlockCacheT8")
+        self.assertEqual(cache["cache_device"], "cpu")
+        self.assertEqual(graph[cache["model"][0]]["class_type"], "UNETLoader")
+        guider = next(node["inputs"] for node in graph.values() if node["class_type"] == "BasicGuider")
+        self.assertEqual(guider["model"], [cache_id, 0])
+
+    def test_blockcache_requires_a_matching_prefetch_api(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            runtime = Path(temporary)
+            (runtime / "comfy").mkdir()
+            source = runtime / "comfy" / "model_prefetch.py"
+            source.write_text("GRAPH_MODULES = ()\n"
+                              "def cleanup_prefetched_modules(module, comfy_modules):\n    pass\n")
+            self.assertTrue(tela.blockcache_compatible(runtime))
+            source.write_text("def cleanup_prefetched_modules(comfy_modules):\n    pass\n")
+            self.assertTrue(tela.blockcache_compatible(runtime))
+            source.write_text("def cleanup_prefetched_modules(module, comfy_modules):\n    pass\n")
+            self.assertFalse(tela.blockcache_compatible(runtime))
+            source.write_text("GRAPH_MODULES = ()\n"
+                              "def cleanup_prefetched_modules(comfy_modules):\n    pass\n")
+            self.assertFalse(tela.blockcache_compatible(runtime))
+
+    def test_ref2va_wires_the_reference_video_soundtrack_to_the_same_video(self):
+        request = tela.H3Request("ref2va", "two dancers", references=("clip.mp4",), frames=48,
+                                 width=640, height=384, audio="generate", seed=9)
+        models = {key: f"{key}.safetensors" for key in ("checkpoint", "clip", "video_vae", "audio_vae")}
+        graph, _ = tela.comfy_workflow(request, models, ["clip.mp4"], video_audio=(0,))
+        node = next(node["inputs"] for node in graph.values() if node["class_type"] == "MiniMaxH3ReferenceToVideo")
+        source = graph[node["ref_videos.ref_video_0"][0]]
+        self.assertEqual(source["class_type"], "GetVideoComponents")
+        self.assertEqual(node["ref_video_audios.ref_video_audio_0"], [node["ref_videos.ref_video_0"][0], 1])
+        silent, _ = tela.comfy_workflow(request, models, ["clip.mp4"])
+        self.assertNotIn("ref_video_audios.ref_video_audio_0",
+                         next(node["inputs"] for node in silent.values()
+                              if node["class_type"] == "MiniMaxH3ReferenceToVideo"))
+
+    def test_h3_last_frame_uses_the_shared_fl2va_checkpoint(self):
+        request = tela.H3Request("l2va", "arrive at the station", last="last.png", frames=48,
+                                 width=640, height=384, audio="generate", seed=17)
+        mode, options = request.tela_options()
+        self.assertEqual(mode, "l2v")
+        self.assertEqual(options["frames"], tela.native_frames(48))
+        self.assertEqual(options["last"], "last.png")
+        self.assertIsNone(options["first"])
+        self.assertEqual(options["extra"], ("--audio", "generate"))
+        argv = tela.command(mode, request.prompt, "out.mp4", **options)
+        self.assertIn(Path(tela.FL2VA["checkpoint"]).name, argv)
+        self.assertNotIn("--first-frame", argv)
+
+    def test_h3_request_rejects_unsupported_backend_options_without_dropping_them(self):
+        with self.assertRaisesRegex(ValueError, "requires.*last"):
+            tela.H3Request("l2va", "arrive")
+        for inputs, message in [
+            ({"references": ("a.png",), "scope": (0, 0, 64, 64)}, "scope"),
+            ({"references": ("a.png",), "acceleration": "blockcache"}, "blockcache"),
+        ]:
+            with self.subTest(inputs=inputs), self.assertRaisesRegex(ValueError, message):
+                tela.H3Request("ref2va", "arrive", **inputs).tela_options()
+
+    def test_h3_tela_preserves_ordered_references(self):
+        request = tela.H3Request("ref2va", "depart", references=("a.png", "b.wav"))
+        mode, options = request.tela_options()
+        argv = tela.command(mode, request.prompt, "out.mp4", **options)
+        self.assertEqual([argv[i + 1] for i, value in enumerate(argv) if value == "--ref"], ["a.png", "b.wav"])
+
+    def test_comfy_h3_graph_uses_last_anchor_and_optional_generated_audio(self):
+        request = tela.H3Request("l2va", "arrive at the station", last="last.png", audio="generate")
+        models = {key: f"{key}.safetensors" for key in ("checkpoint", "clip", "video_vae", "audio_vae")}
+        graph, output = tela.comfy_workflow(request, models, ["last.png"])
+        by_class = {node["class_type"]: node["inputs"] for node in graph.values()}
+        self.assertIn("last_frame", by_class["MiniMaxH3ImageToVideo"])
+        self.assertNotIn("first_frame", by_class["MiniMaxH3ImageToVideo"])
+        self.assertEqual(by_class["CLIPLoader"]["type"], "minimax")
+        self.assertIn("audio", by_class["CreateVideo"])
+        self.assertEqual(graph[output]["class_type"], "SaveVideo")
+
+    def test_comfy_h3_ref_graph_keeps_input_order_by_media_type(self):
+        request = tela.H3Request("ref2va", "depart", references=("a.png", "b.wav", "c.png"))
+        models = {key: f"{key}.safetensors" for key in ("checkpoint", "clip", "video_vae", "audio_vae")}
+        models["checkpoint"] = tela.H3_TINY_CHECKPOINT
+        graph, _ = tela.comfy_workflow(request, models, ["a.png", "b.wav", "c.png"])
+        by_class = {node["class_type"]: node["inputs"] for node in graph.values()}
+        self.assertEqual(by_class["H3TinyFewStepLoader"]["unet_name"], tela.H3_TINY_CHECKPOINT)
+        self.assertEqual(by_class["H3TinyFewStepSigmas"]["steps"], 6)
+        conditional = next(node["inputs"] for node in graph.values()
+                           if node["class_type"] == "MiniMaxH3ReferenceToVideo")
+        self.assertEqual(graph[conditional["ref_images.ref_image_1"][0]]["inputs"]["image"], "c.png")
+        self.assertEqual(graph[conditional["ref_audios.ref_audio_0"][0]]["inputs"]["audio"], "b.wav")
+
+    def test_comfy_h3_picture_refinement_does_not_replace_generated_audio(self):
+        request = tela.H3Request("t2va", "depart", audio="generate", upscale_to=(1280, 768),
+                                 acceleration="turbo-8step", refine_denoise=0.2)
+        models = {key: f"{key}.safetensors" for key in
+                  ("checkpoint", "clip", "video_vae", "audio_vae", "turbo", "latent_upscaler")}
+        graph, _ = tela.comfy_workflow(request, models, [])
+        sampled = [key for key, node in graph.items() if node["class_type"] == "SamplerCustomAdvanced"]
+        picture = next(node for node in graph.values() if node["class_type"] == "VAEDecode")
+        audio = next(node for node in graph.values() if node["class_type"] == "VAEDecodeAudio")
+        self.assertEqual(picture["inputs"]["samples"], [sampled[1], 0])
+        self.assertEqual(audio["inputs"]["samples"], [sampled[0], 0])
+
     def test_native_frames_follow_h3_grid(self):
         self.assertEqual(tela.native_frames(48), 107)
         self.assertEqual((tela.native_frames(200) - 5) % 17, 0)
@@ -62,6 +168,8 @@ class TelaPromptTest(unittest.TestCase):
         kept = tela.conform_indices(121, 48)
         self.assertEqual((kept[0], kept[-1], len(kept)), (0, 120, 48))
         self.assertEqual(tela.conform_indices(107, 48), list(range(48)))
+        exact = tela.conform_indices(107, 48, "anchors-exact")
+        self.assertEqual((exact[0], exact[-1], len(exact)), (0, 106, 48))
         with self.assertRaises(ValueError):
             tela.conform_indices(50, 60)
         self.assertEqual(tela.conform_indices(121, 48, "head"), list(range(48)))

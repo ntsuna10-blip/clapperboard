@@ -18,6 +18,7 @@ HEAD_SCHEMA = "clapperboard-comfy-workflow-head/1"
 RECIPE_SCHEMA = "clapperboard-comfy-workflow-recipe/1"
 _NOT_SPECIFIED = object()
 _DYNAMIC_COMBO = "COMFY_DYNAMICCOMBO_V3"
+_AUTOGROW = "COMFY_AUTOGROW_V3"
 
 OPERATIONS = {
     "add": ({"op", "id", "class_type"}, {"inputs"}),
@@ -80,6 +81,31 @@ def _dynamic_options(rules):
             if isinstance(option, dict) and isinstance(option.get("key"), str) and "inputs" in option}
 
 
+def _autogrow_fields(rules, prefix):
+    if not isinstance(rules, dict) or not isinstance(template := rules.get("template"), dict):
+        raise ValueError("target object_info has an invalid Autogrow template")
+    groups = template.get("input")
+    minimum = template.get("min")
+    if (not isinstance(groups, dict) or type(minimum) is not int
+            or any(not isinstance(groups.get(key, {}), dict) for key in ("required", "optional"))):
+        raise ValueError("target object_info has an invalid Autogrow template input")
+    required = groups.get("required", {})
+    definitions = required | groups.get("optional", {})
+    if len(definitions) != 1:
+        raise ValueError("Autogrow requires one target template input")
+    names = template.get("names")
+    if names is None:
+        stem, maximum = template.get("prefix"), template.get("max")
+        if not isinstance(stem, str) or type(maximum) is not int or not 1 <= maximum <= 100:
+            raise ValueError("target object_info has an invalid Autogrow prefix")
+        names = [f"{stem}{index}" for index in range(maximum)]
+    if (not isinstance(names, list) or not 0 <= minimum <= len(names) <= 100
+            or not all(_name(name) for name in names) or len(names) != len(set(names))):
+        raise ValueError("target object_info has invalid Autogrow names or bounds")
+    fields = {prefix + name: next(iter(definitions.values())) for name in names}
+    return fields, set(list(fields)[:minimum]) if required else set()
+
+
 def _schema_fields(groups, inputs, prefix="", depth=0):
     if not isinstance(groups, dict) or depth > 32:
         raise ValueError("target object_info has an invalid input schema")
@@ -90,6 +116,11 @@ def _schema_fields(groups, inputs, prefix="", depth=0):
             raise ValueError("target object_info has invalid input groups")
         for name, field in definitions.items():
             full_name = prefix + name
+            if isinstance(field, (list, tuple)) and len(field) >= 2 and field[0] == _AUTOGROW:
+                children, nested = _autogrow_fields(field[1], full_name + ".")
+                fields.update(children)
+                required.update(nested)
+                continue
             fields[full_name] = field
             if group == "required":
                 required.add(full_name)

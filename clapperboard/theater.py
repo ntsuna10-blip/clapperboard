@@ -298,6 +298,9 @@ def prompt_state(work_id, spec, source, shots):
         state["critical_facts"] = facts
     if references := {ref: rows[ref]["reference_views"] for ref in summary["facts"] if "reference_views" in rows[ref]}:
         state["prop_reference_views"] = references
+    for shot in shots:
+        if scope := theater_semantics.prop_scope(work_id, shot["id"], source_path=source[0]):
+            state.setdefault("adopted_props", {})[shot["id"]] = scope
     return state, {"snapshot_sha256": data["sha256"], "working_set_sha256": summary["sha256"],
                    "diff": difference(prior, data)}
 
@@ -638,6 +641,10 @@ OPERATIONS = {
     "compare": "Compare alternative rehearsal drafts on the same authority",
     "affected": "Find dependent working sets from a snapshot difference",
     "migrate": "Map one historical snapshot to the stable source fingerprint",
+    "prop-adopt": "Record a persistent prop batch with its primary director T2 review",
+    "prop-prepare": "Extract continuity props from the active film and review their assets and event timing",
+    "prop-gate": "Verify production assets, timed controls and adopted prop authority before generation",
+    "prop-scope": "Read and verify adopted prop constraints for a single shot",
 }
 
 
@@ -683,6 +690,17 @@ def dispatch(argv):
         parser.add_argument("target")
         parser.add_argument("--base", required=True, help="Expected current snapshot SHA-256")
         parser.add_argument("--take", required=True, help="Accepted take of the saved scene bundle")
+    elif operation == "prop-adopt":
+        parser.add_argument("draft_file", type=Path)
+        parser.add_argument("review_key")
+    elif operation == "prop-prepare":
+        parser.add_argument("--timeout", type=int, default=180)
+        parser.add_argument("--extract-only", action="store_true")
+    elif operation == "prop-gate":
+        parser.add_argument("--shot")
+    elif operation == "prop-scope":
+        parser.add_argument("shot")
+        parser.set_defaults(verify=True)
     args = vars(parser.parse_args(argv[1:]))
     if "work" in args:
         args["work_id"] = args.pop("work")
@@ -690,7 +708,9 @@ def dispatch(argv):
               "propose": propose, "commit": commit, "restore": restore,
               "understand": theater_semantics.understand, "rehearse": theater_semantics.rehearse,
               "compare": theater_semantics.compare, "affected": theater_semantics.affected,
-              "migrate": migrate}[operation]
+              "migrate": migrate, "prop-adopt": theater_semantics.adopt_props,
+              "prop-scope": theater_semantics.prop_scope, "prop-prepare": theater_semantics.prepare_props,
+              "prop-gate": theater_semantics.generation_props}[operation]
     try:
         if "draft_files" in args:
             drafts = [visual.load(path) for path in args.pop("draft_files")]

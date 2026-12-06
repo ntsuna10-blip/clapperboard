@@ -179,7 +179,7 @@ def _model(request, fixed, validate, default, endpoint, timeout, *, spec, allow_
             messages.append({"role": "user", "content": f"Invalid response: {error}. Return corrected JSON."})
     if not session.allow_fallback:
         identity = session.last_provider or {}
-        if identity.get("name") == director_providers.BASALT:
+        if identity.get("name") in director_providers.LOCAL_QWEN:
             failure = director_providers.ProviderUnavailable(error, reason="invalid_response")
             failure.context_provenance = {**(session.context_provenance or {}),
                                           "provider": identity, "failure": error[:500]}
@@ -243,8 +243,8 @@ def draft(spec, records, endpoint, timeout, *, allow_fallback=False, packet=None
     if packet is not None and not art_recovery and "director" in spec:
         session = director_providers.Session(spec, endpoint, timeout, allow_fallback=allow_fallback)
         if (director_providers.stage_provider(spec, "staged_direction", task=_plan_task(spec), primary_only=True)["provider"]
-                == director_providers.BASALT
-                and session.current["provider"] == director_providers.BASALT and not session.allow_fallback):
+                in director_providers.LOCAL_QWEN
+                and session.current["provider"] in director_providers.LOCAL_QWEN and not session.allow_fallback):
             from clapperboard import staged_direction
 
             return staged_direction.draft(spec, direction, packet, session, _plan_task(spec))
@@ -431,6 +431,8 @@ def _publish(path, snapshot, spec, plan, report, records, previous=None):
             }}
             if "world_state_sha256" in built:
                 spec["production"]["world_state_sha256"] = built["world_state_sha256"]
+            if report.get("mode") == "model":
+                spec["continuity_review_required"] = True
             # Pin the spec in the same bundle so a later edit does not invalidate earlier receipts.
             if "director" in plan:
                 spec["director_provenance"] = {
@@ -661,8 +663,10 @@ def direct(work_id, endpoint=None, timeout=30, library=None, *, shot=None, note=
             inputs["context_sha256"] = packet["sha256"]
         signature = director_receipts.key(work_id, task, inputs)
         published = _published_request(path, spec, signature)
-        if published is not None and director_receipts.reuse(work_id, published["request_key"]) is not None:
-            return {**published, "cache_reused": True}
+        if published is not None:
+            if director_receipts.reuse(work_id, published["request_key"]) is None:
+                raise ProduceError("Published direction receipt is unavailable; check this work's runs directory")
+            return _prepare_direct_props(work_id, spec, {**published, "cache_reused": True}, endpoint, timeout)
         retry = [sys.executable, "-m", "clapperboard", "direct"]
         if recovery:
             retry += ["--art-recovery", str(art_recovery.resolve())]
@@ -766,4 +770,17 @@ def direct(work_id, endpoint=None, timeout=30, library=None, *, shot=None, note=
     if cached:
         director_receipts.reuse(work_id, model_key)
         result = {**result, "cache_reused": True}
-    return result
+    return _prepare_direct_props(work_id, spec, result, endpoint, timeout)
+
+
+def _prepare_direct_props(work_id, spec, result, endpoint, timeout):
+    if not spec.get("continuity_review_required"):
+        return result
+    from clapperboard import theater_semantics
+
+    try:
+        preparation = theater_semantics.prepare_props(
+            work_id, endpoint=endpoint, timeout=max(timeout, 180), director_active=True)
+    except (ProduceError, OSError, ValueError) as exc:
+        preparation = {"status": "PENDING", "reason": str(exc)}
+    return result | {"prop_preparation": preparation}

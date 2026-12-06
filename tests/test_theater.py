@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from clapperboard import (context_compile, context_refs, delivery, director_providers, director_receipts,
-                         object_continuity, plugins, scene_builder, scene_plan, storyboard_renderer, story_events,
+                         object_continuity, plugins, scene_builder, scene_plan, shot_review, storyboard_renderer, story_events,
                          theater, theater_semantics, visual, work)
 from clapperboard.produce import ProduceError, sha256, write_json
 from test_scene_plan import sample_plan
@@ -92,6 +92,156 @@ class TheaterOperationsTests(unittest.TestCase):
         plan["revision"] = 2
         plan["shots"][1]["description"] = "A modest change to the view"
         return plan
+
+    def test_prop_adoption_preserves_reviewed_events_and_checks_shot_evidence(self):
+        spec = work.manifest(self.name)
+        plan_path = self.path.parent / self.original["scene_plan"]
+        media = self.path.with_name("proof.png")
+        media.write_bytes(b"reference")
+        hashes = {path.name: {"path": str(path), "sha256": sha256(path)} for path in (media, self.path, plan_path)}
+        hero = next(row for row in self.plan["objects"] if row["id"] == "hero")
+        draft = self.path.with_name("props.json")
+        write_json(draft, {"work": self.name, "baseline": hashes["work.json"], "scene_plan": hashes[plan_path.name],
+                           "timing": {row["id"]: [row["start"], row["end"]] for row in self.plan["shots"]},
+                           "sources": {"portrait": hashes[media.name]}, "groups": [{
+                               "id": "hero", "parent": hero.get("parent"), "shots": ["shot_1", "shot_2"],
+                               "anchor": {"world_location": hero["location"]}, "references": ["portrait"],
+                           }], "events": [{"id": "exit", "object": "hero", "shot": "shot_1", "frame": 1,
+                                          "state": "offscreen_retain_identity"},
+                                         {"id": "unproven", "object": "hero", "shot": "shot_2", "frame": 12,
+                                          "state": "changed"}]})
+        provider = director_providers.selection(spec)["provider"]
+        report = {"tier": "T2", "route": {"provider": provider}, "draft_sha256": sha256(draft),
+                  "provider": {"name": provider, "sent_images": {"evidence": {"source_sha256": sha256(media)}}},
+                  "evidence": {"evidence": hashes[media.name]}}
+        decisions = {"groups": [{"id": "hero", "decision": "ADOPT", "note": "identity"}],
+                     "events": [{"id": "exit", "decision": "ADOPT", "note": "offscreen"},
+                                {"id": "unproven", "decision": "REVISE", "note": "unseen"}]}
+        key = director_receipts.key(self.name, theater_semantics.PROP_REVIEW, report)
+        director_receipts.save(self.name, key, theater_semantics.PROP_REVIEW, decisions, report)
+        accepted = theater_semantics.adopt_props(self.name, draft, key)
+        self.assertEqual(theater_semantics.adopt_props(self.name, draft, key), accepted)
+        scope = theater_semantics.prop_scope(self.name, "shot_2")
+        self.assertEqual(scope["review_key"], key)
+        self.assertEqual(scope["prior_events"]["hero"]["state"], "offscreen_retain_identity")
+        self.assertEqual(scope["events"], [])
+        self.assertEqual(scope["pending"]["events"], ["unproven"])
+        with self.assertRaisesRegex(ProduceError, "unproven"):
+            theater_semantics.prop_scope(self.name, "shot_2", verify=True)
+        self.assertEqual(sha256(self.path), hashes["work.json"]["sha256"])
+        media.write_bytes(b"different")
+        with self.assertRaisesRegex(ProduceError, "evidence changed"):
+            theater_semantics.prop_scope(self.name, "shot_1", verify=True)
+        review_path = director_receipts.attempt_directory(self.name, key) / "receipt.json"
+        review_path.unlink()
+        with self.assertRaisesRegex(ProduceError, "T2 receipt is missing"):
+            theater_semantics.prop_scope(self.name, "shot_1", verify=True)
+
+    def test_automatic_prop_migration_adopts_identity_but_blocks_proxy_before_pilot(self):
+        provider = director_providers.selection(work.manifest(self.name))["provider"]
+        media = self.path.with_name("evidence.png")
+        media.write_bytes(b"adopted reference bytes")
+        proof = {"path": str(media), "sha256": sha256(media)}
+        take = work.run_dir(self.name, "adopted")
+        take.mkdir(parents=True)
+        write_json(take / "render_config.json", {})
+        inventory = {"groups": [{"id": "hero", "name": "a traveling object", "reason": "recurring",
+                                  "quantity": 1, "shots": ["shot_1", "shot_2"]}], "events": []}
+        with patch.object(shot_review, "configuration", return_value={}), \
+             patch.object(shot_review, "accepted", return_value={"status": "ADOPTED"}), \
+             patch.object(shot_review, "evidence", return_value=(proof, media)), \
+             patch.object(director_providers, "Session") as factory:
+            session = factory.return_value
+            session.current = {"provider": provider}
+            session.receipt_selection.return_value = {"provider": provider}
+            session.receipt.return_value = {"provider": {"name": provider}}
+            session.route.return_value = {"provider": provider}
+            session.last_provider = {"name": provider}
+            session.timeout = 60
+
+            def perform(task, request, schema, *, validate, **options):
+                if task == "direct":
+                    self.assertIn("shot_2", request["messages"][1]["content"])
+                    return validate(inventory)
+                self.assertEqual(options["tier"], "T2")
+                self.assertEqual(request["review_images"], {"shot-shot_1": proof, "shot-shot_2": proof})
+                session.last_provider["sent_images"] = {name: {"source_sha256": proof["sha256"]}
+                                                        for name in request["review_images"]}
+                return validate({"groups": [{"id": "hero", "decision": "ADOPT", "note": "stable appearance"}],
+                                 "events": []})
+
+            session.perform.side_effect = perform
+            report = theater_semantics.prepare_props(self.name, timeout=60)
+            self.assertEqual(theater_semantics.prepare_props(self.name, timeout=60), report)
+            self.assertEqual(session.perform.call_count, 2)
+            self.assertEqual(report["groups"], 1)
+            self.assertEqual(theater_semantics.prop_scope(self.name, "shot_1", verify=True)["extraction"],
+                             report["extraction"])
+            with patch.object(work, "tools") as tools:
+                with self.assertRaisesRegex(ProduceError, "production mesh.*hero"):
+                    work.pilot(self.name, "blocked")
+                tools.assert_not_called()
+
+            plan_path = self.path.parent / self.original["scene_plan"]
+            asset = {"path": "hero.blend", "sha256": visual.digest(b"approved mesh")}
+            mesh = scene_builder.asset_snapshot(plan_path.parent, "hero", asset)
+            mesh.parent.mkdir(parents=True)
+            mesh.write_bytes(b"approved mesh")
+            hero = next(row for row in self.plan["objects"] if row["id"] == "hero")
+            hero["asset"] = asset
+            write_json(plan_path, self.plan)
+            with self.assertRaisesRegex(ProduceError, "active scene"):
+                theater_semantics.generation_props(self.name, "shot_1")
+            current = theater_semantics.prepare_props(self.name, timeout=60)
+            self.assertEqual(theater_semantics.generation_props(self.name, "shot_1")["shot_1"]["authority_key"],
+                             current["authority"])
+            spec = work.manifest(self.name)
+            strategy = {"mode": "hybrid", "allow": [{"region": [0, 0, 1, 1], "attributes": ["appearance"]}]}
+            versions = []
+            for shot in self.plan["shots"]:
+                bound = theater_semantics.h3_prop_authority(
+                    self.name, spec, self.plan, shot | {"production_strategy": strategy}, mode="fl2va")
+                self.assertEqual(bound["scope"]["authority_key"], current["authority"])
+                versions.append(bound["objects"]["hero"]["asset_version"])
+            self.assertEqual(versions[0], versions[1])
+            with self.assertRaisesRegex(ValueError, "T2-approved reference view"):
+                theater_semantics.h3_prop_authority(self.name, spec, self.plan,
+                    self.plan["shots"][0] | {"production_strategy": strategy}, mode="ref2va")
+            with self.assertRaisesRegex(ProduceError, "layer-scoped generation"):
+                theater_semantics.generation_props(self.name, "shot_1", unscoped=True)
+        self.assertFalse(work.run_dir(self.name, "blocked").exists())
+
+    def test_screenplay_only_prop_blocks_its_shots_without_creating_a_proxy(self):
+        script = self.path.with_name("screenplay.txt")
+        script.write_text("The courier hands over a brass compass.", encoding="utf-8")
+        spec = work.manifest(self.name)
+        plan = {key: value for key, value in self.plan.items() if key != "object_continuity"}
+        write_json(self.path, spec | {"production": spec["production"] | self.bundle("screenplay", plan),
+                                     "sources": [{"role": "screenplay", "path": script.name,
+                                                  "sha256": sha256(script)}]})
+        provider = director_providers.selection(spec)["provider"]
+        with patch.object(director_providers, "Session") as factory:
+            session = factory.return_value
+            session.receipt_selection.return_value = {"provider": provider}
+            session.last_provider = {"name": provider}
+            def perform(task, request, schema, *, validate, **kwargs):
+                self.assertIn("brass compass", request["messages"][1]["content"])
+                return validate({"groups": [], "events": [], "unbound": [
+                    {"name": "brass compass", "shots": ["shot_2"], "reason": "held"}]})
+            session.perform.side_effect = perform
+            draft = theater_semantics.prepare_props(self.name)
+        self.assertEqual(draft["status"], "AWAITING_PROP_BINDING")
+        self.assertEqual(theater_semantics.generation_props(self.name, "shot_1"), {})
+        with self.assertRaisesRegex(ProduceError, "shot_2.*brass compass"):
+            theater_semantics.generation_props(self.name, "shot_2")
+        with patch.object(work, "tools", side_effect=AssertionError("Continuity T0 must run before renderer setup")):
+            for entry in (work.pilot, work.render):
+                with self.subTest(entry=entry.__name__), self.assertRaisesRegex(ProduceError, "brass compass"):
+                    entry(self.name, "blocked-screenplay")
+        self.assertFalse(work.run_dir(self.name, "blocked-screenplay").exists())
+        script.write_text("A revised story.", encoding="utf-8")
+        with self.assertRaisesRegex(ProduceError, "Screenplay source changed"):
+            theater_semantics.generation_props(self.name, "shot_2")
 
     def test_snapshot_is_stable_under_provider_selection_and_context_compilation(self):
         first = theater.snapshot(self.name, save=True)

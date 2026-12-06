@@ -5,21 +5,39 @@ import json
 import os
 import re
 import shutil
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MODELS_ENV = "CLAPPERBOARD_MODELS"
 BLENDER_ENV = "CLAPPERBOARD_BLENDER"
 FFMPEG_DIR_ENV = "CLAPPERBOARD_FFMPEG_DIR"
+TEST_SETTINGS_ENV = "CLAPPERBOARD_TEST_SETTINGS"
 FFMPEG_BIN_RELATIVE = Path("runtime/ffmpeg/bin")
+DEFAULT_CONFIG = ROOT / "config" / "tools.json"
+
+
+def _in_test_run() -> bool:
+    """Unittest discovery imports every test module, so tests never read this machine's overlay."""
+    return "unittest" in sys.modules
+
+
+def _local_settings(config: Path) -> Path | None:
+    """The untracked machine-local overlay, or a temporary stand-in during tests."""
+    if override := os.environ.get(TEST_SETTINGS_ENV):
+        return Path(override)
+    if config == DEFAULT_CONFIG and _in_test_run():
+        return None
+    local = config.with_name("tools.local.json")
+    return local if local.is_file() else None
 
 
 def settings(tools: Path | None = None, root: Path = ROOT) -> dict:
     """Tracked defaults overlaid by the untracked machine-local config/tools.local.json."""
     config = tools or root / "config" / "tools.json"
     merged = json.loads(config.read_bytes()) if config.is_file() else {}
-    local = config.with_name("tools.local.json")
-    if local.is_file():
+    local = _local_settings(config)
+    if local is not None and local.is_file():
         merged |= json.loads(local.read_bytes())
     return merged
 

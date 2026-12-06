@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,6 +16,7 @@ from clapperboard.produce import ProduceError, _lock_guard, sha256, write_json
 
 FIELDS = ("theme", "visual_language", "color_script", "camera_style", "lighting_motivation",
           "emotional_arc", "locks")
+QUALITY = ("impossible_moment", "signature_detail")
 TEXT = scene_plan._string(600)
 SHA256 = scene_plan._string(64, r"^[0-9a-f]{64}$")
 ARC_POSITIONS = {"shot": scene_plan._ID, "frame": scene_plan._FRAME}
@@ -34,19 +36,51 @@ AUDIENCE_BRIEF = scene_plan._object(
         {}, rounds=scene_plan._array(scene_plan._string(3, r"^R(?:0[1-9]|[1-5][0-9]|60)$"), 0, 60),
         authorized_feedback=TEXT)]},
 )
+IMPOSSIBLE_MOMENT = scene_plan._object({
+    "moment": TEXT, "plot_turn": TEXT,
+    "state_event": scene_plan._string(128, r"^[a-z0-9_]+(?:~[a-z0-9_]+)*$"),
+})
+REGION = scene_plan._object({"x": scene_plan._number(0, 1), "y": scene_plan._number(0, 1),
+                             "width": scene_plan._number(0, 1), "height": scene_plan._number(0, 1)})
+LAB = scene_plan._object({"l": scene_plan._array(scene_plan._number(0, 100), 2, 2),
+                          "a": scene_plan._array(scene_plan._number(-128, 127), 2, 2),
+                          "b": scene_plan._array(scene_plan._number(-128, 127), 2, 2)})
+COLOR_CARD = scene_plan._object({}, hex=scene_plan._array(scene_plan._string(7, r"^#[0-9A-Fa-f]{6}$"), 1, 8),
+                                lab=LAB, region=REGION)
+LIGHT_SPEC = scene_plan._object({"source": TEXT, "direction": TEXT},
+                                temperature_k=scene_plan._array(scene_plan._number(1000, 20000), 2, 2))
+COMPOSITION_SPEC = scene_plan._object({}, rule=scene_plan._string(120),
+                                      screen_offset=scene_plan._array(scene_plan._number(-0.5, 0.5), 2, 2),
+                                      subject_height=scene_plan._array(scene_plan._number(0, 100), 2, 2))
+SPEC_REFERENCE = scene_plan._object({"receipt": TEXT, "sha256": SHA256}, crop=ANCHOR["properties"]["crop"])
+ELEMENT_SPEC = scene_plan._object({
+    "id": scene_plan._string(48, r"^[a-z0-9_]+$"),
+    "kind": scene_plan._choice(("material", "light", "prop", "composition")),
+    "element": TEXT,
+}, reference=SPEC_REFERENCE, surface=TEXT, color=COLOR_CARD, light=LIGHT_SPEC,
+   prop=scene_plan._string(48, r"^[a-z0-9_]+$"), composition=COMPOSITION_SPEC,
+   shot=scene_plan._string(48, r"^[a-z0-9_]+$"))
+ELEMENT_SPECS = scene_plan._array(ELEMENT_SPEC, 1, 24)
 DIRECTION = scene_plan._object({
     "theme": TEXT, "visual_language": TEXT,
     "color_script": scene_plan._PLAN["properties"]["color_script"],
     "camera_style": TEXT, "lighting_motivation": TEXT,
     "emotional_arc": scene_plan._array(ARC, 1, 24), "locks": scene_plan._LOCKS,
 }, questions=scene_plan._array(TEXT, 0, 12), procedural_formal=scene_plan._BOOL, anchors=scene_plan._array(ANCHOR, 1, 24),
-   audience_brief=AUDIENCE_BRIEF)
+   audience_brief=AUDIENCE_BRIEF, impossible_moment=scene_plan._array(IMPOSSIBLE_MOMENT, 1, 2),
+   signature_detail=TEXT, element_specs=ELEMENT_SPECS)
 SOURCE = scene_plan._object({"proposed_by": TEXT, "adopted_by": TEXT, "adopted_at": TEXT, "sha256": SHA256})
 ADOPTED = scene_plan._object({key: DIRECTION["properties"][key] for key in FIELDS} | {
     "status": scene_plan._choice(("ADOPTED",)), "source": SOURCE,
 }, questions=DIRECTION["properties"]["questions"], procedural_formal=scene_plan._BOOL,
     anchors=DIRECTION["properties"]["anchors"], audience_brief=AUDIENCE_BRIEF,
+    impossible_moment=DIRECTION["properties"]["impossible_moment"],
+    signature_detail=DIRECTION["properties"]["signature_detail"],
+    element_specs=ELEMENT_SPECS,
     supersedes=scene_plan._object({"path": TEXT, "sha256": SHA256}))
+GAP_REFERENCE = "缺參考圖"
+GAP_COLOR = "缺 Lab/hex 色彩範圍"
+GAP_SURFACE = "缺表面質感詞"
 
 
 def direction_hash(direction):
@@ -61,6 +95,191 @@ def validate_content(direction, spec):
             raise ValueError("Each emotional arc beat needs exactly one shot or timeline frame")
         if "frame" in beat and beat["frame"] >= spec["locked"]["frames"]:
             raise ValueError("Emotional arc frame is outside the locked timeline")
+    moments = direction.get("impossible_moment", [])
+    if (len({row["moment"].strip() for row in moments}) != len(moments)
+            or len({row["state_event"] for row in moments}) != len(moments)):
+        raise ValueError("Impossible moments must be distinct")
+    if any(not row[field].strip() for row in moments for field in ("moment", "plot_turn")):
+        raise ValueError("Each impossible moment needs a visible action and plot turn")
+    if "impossible_moment" in direction or "signature_detail" in direction:
+        if not 1 <= len(moments) <= 2 or not direction.get("signature_detail", "").strip():
+            raise ValueError("Use one or two impossible moments and one signature detail")
+    validate_specs(direction)
+
+
+def element_specs(direction):
+    return list((direction or {}).get("element_specs") or [])
+
+
+def spec_ids(direction):
+    return [row["id"] for row in element_specs(direction)]
+
+
+def specs_for(direction, shot=None):
+    return [row for row in element_specs(direction) if not shot or row.get("shot") in (None, shot)]
+
+
+def _ranges(value):
+    return value[0] <= value[1]
+
+
+def validate_specs(direction):
+    """Structural checks only; missing content is reported by spec_gaps and blocks generation."""
+    seen = set()
+    for row in element_specs(direction):
+        identity = row["id"]
+        if identity in seen:
+            raise ValueError(f"Duplicate element spec id: {identity}")
+        seen.add(identity)
+        for name, rule in (("lab", (row.get("color") or {}).get("lab")),
+                           ("temperature_k", (row.get("light") or {}).get("temperature_k")),
+                           ("subject_height", (row.get("composition") or {}).get("subject_height"))):
+            if rule is None:
+                continue
+            keys = ("l", "a", "b") if name == "lab" else (None,)
+            for key in keys:
+                pair = rule[key] if key else rule
+                if not _ranges(pair):
+                    raise ValueError(f"{identity}: {name} needs an ordered inclusive range")
+        if region := (row.get("color") or {}).get("region"):
+            if region["x"] + region["width"] > 1 or region["y"] + region["height"] > 1:
+                raise ValueError(f"{identity}: colour region must stay inside the frame")
+
+
+def spec_gaps(direction):
+    """What still blocks generation: every gap names the spec and the missing contract."""
+    gaps = []
+    for row in element_specs(direction):
+        identity, kind = row["id"], row["kind"]
+        color = row.get("color") or {}
+        if kind == "material":
+            if "reference" not in row:
+                gaps.append(f"{identity}: {GAP_REFERENCE}")
+            if not (color.get("hex") or color.get("lab")):
+                gaps.append(f"{identity}: {GAP_COLOR}")
+            if not row.get("surface"):
+                gaps.append(f"{identity}: {GAP_SURFACE}")
+        elif kind == "light":
+            light = row.get("light") or {}
+            if not (light.get("source") and light.get("direction")):
+                gaps.append(f"{identity}: 缺光源與光向")
+        elif kind == "prop":
+            if not row.get("prop"):
+                gaps.append(f"{identity}: 缺道具物件 ID")
+            if "reference" not in row:
+                gaps.append(f"{identity}: {GAP_REFERENCE}")
+        elif kind == "composition" and not (row.get("composition") or {}).get("rule"):
+            gaps.append(f"{identity}: 缺構圖規則")
+    return gaps
+
+
+def require_generation_spec(spec, shot=None):
+    """Gate generation on a complete spec set; legacy directions without specs stay ungated."""
+    direction = active(spec)
+    if not element_specs(direction):
+        return ()
+    gaps = spec_gaps(direction)
+    if gaps:
+        raise ProduceError("Art direction element specs are incomplete; generation blocked: " + "; ".join(gaps))
+    return specs_for(direction, shot)
+
+
+def _spec_references(direction, work_directory):
+    for row in element_specs(direction):
+        if "reference" not in row:
+            continue
+        reference = row["reference"]
+        visual.adopted_reference(work_directory / reference["receipt"], reference["sha256"])
+
+
+def lab_from_rgb(red, green, blue):
+    def linear(value):
+        value /= 255
+        return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+
+    rr, gg, bb = (linear(value) for value in (red, green, blue))
+    x = rr * 0.4124564 + gg * 0.3575761 + bb * 0.1804375
+    y = rr * 0.2126729 + gg * 0.7151522 + bb * 0.0721750
+    z = rr * 0.0193339 + gg * 0.1191920 + bb * 0.9503041
+    xn, yn, zn = x / 0.95047, y / 1.0, z / 1.08883
+
+    def f(value):
+        return value ** (1 / 3) if value > 0.008856 else 7.787 * value + 16 / 116
+
+    fx, fy, fz = f(xn), f(yn), f(zn)
+    return [round(116 * fy - 16, 3), round(500 * (fx - fy), 3), round(200 * (fy - fz), 3)]
+
+
+def lab_from_hex(value):
+    return lab_from_rgb(int(value[1:3], 16), int(value[3:5], 16), int(value[5:7], 16))
+
+
+def _inside(lab, target):
+    return all(target[name][0] <= value <= target[name][1] for name, value in zip(("l", "a", "b"), lab))
+
+
+def _delta_e(lab, other):
+    return math.sqrt(sum((left - right) ** 2 for left, right in zip(lab, other)))
+
+
+def measure(image, specs):
+    """Measure the document's colour and brightness contract from real pixels."""
+    from PIL import Image, ImageStat
+
+    with Image.open(image) as handle:
+        frame = handle.convert("RGB")
+        width, height = frame.size
+        brightness = lab_from_rgb(*ImageStat.Stat(frame).mean)[0]
+        elements = []
+        for row in specs:
+            if row["kind"] != "material":
+                continue
+            color = row.get("color") or {}
+            region = color.get("region")
+            if region:
+                box = (round(region["x"] * width), round(region["y"] * height),
+                       max(1, round((region["x"] + region["width"]) * width)),
+                       max(1, round((region["y"] + region["height"]) * height)))
+                average = ImageStat.Stat(frame.crop(box)).mean
+            else:
+                average = ImageStat.Stat(frame).mean
+            lab = lab_from_rgb(*average)
+            target = None
+            within = None
+            if color.get("lab"):
+                target = [round(sum(color["lab"][name]) / 2, 3) for name in ("l", "a", "b")]
+                within = _inside(lab, color["lab"])
+            elif color.get("hex"):
+                target = lab_from_hex(color["hex"][0])
+                within = _delta_e(lab, target) <= 18
+            elements.append({"id": row["id"], "lab": lab, "target_lab": target,
+                             "delta_e": round(_delta_e(lab, target), 3) if target else None,
+                             "within": within, **({"region": region} if region else {})})
+    return {"brightness_l": brightness, "elements": elements}
+
+
+def quality_moments(work_id, spec, direction, *, plan=None):
+    """Resolve structured state events and their exact edit frames."""
+    if not direction or not direction.get("impossible_moment"):
+        return {}
+    from clapperboard import object_continuity, theater_semantics
+
+    if plan is None:
+        plan = object_continuity.current_plan(work.manifest_path(work_id).parent.resolve(), spec)
+    events = {theater_semantics._event_id(row["id"], row): row
+              for row in plan.get("object_continuity", {}).get("changes", ())}
+    moments = {}
+    for moment in direction["impossible_moment"]:
+        event = moment["state_event"]
+        if event not in events:
+            raise ValueError(f"Unknown theater state event: {event}")
+        frame = events[event]["frame"]
+        shot = next((row for row in plan["shots"] if row["start"] <= frame < row["end"]), None)
+        if shot is None:
+            raise ValueError(f"Theater state event is outside the edit timeline: {event}")
+        moments.setdefault(shot["id"], []).append(moment | {"frame": frame,
+                                                           "state_event_sha256": scene_plan.checksum(events[event])})
+    return moments
 
 
 def active(spec):
@@ -94,6 +313,11 @@ def context(direction, shot=None):
     result = {key: direction[key] for key in FIELDS}
     if "anchors" in direction:
         result["anchors"] = direction["anchors"]
+    for key in QUALITY:
+        if key in direction:
+            result[key] = direction[key]
+    if "element_specs" in direction:
+        result["element_specs"] = direction["element_specs"]
     if "audience_brief" in direction:
         result["audience_brief"] = audience_brief(direction)
     if shot:
@@ -137,7 +361,9 @@ def adopt(work_id, content, proposed_by, adopted_by, *, only_if_missing=False):
         _lock_guard(guard)
         spec = work.manifest(work_id)
         validate_content(content, spec)
+        quality_moments(work_id, spec, content)
         anchor_references(content, path.parent)
+        _spec_references(content, path.parent)
         named_beats = {beat["shot"] for beat in content["emotional_arc"] if "shot" in beat}
         if named_beats:
             _, shots = _storyboard(path, spec["production"])
@@ -256,7 +482,8 @@ def brief(work_id, shot_id=None, *, audience_query=None):
     if shot_id and not shots:
         raise ProduceError(f"Unknown shot: {shot_id}")
     return {"work": work_id, "intent": packet["context"]["intent"], "fps": fps,
-            "art_direction": direction, "open_questions": packet["context"]["open_questions"],
+            "art_direction": direction, "spec_gaps": spec_gaps(direction),
+            "open_questions": packet["context"]["open_questions"],
             "audience_brief": audience_brief(direction),
             **({"audience_research": visual.audience_matches(audience_query)} if audience_query else {}),
             "compiled_context": context_compile.provenance(packet), "context_text": packet["text"],
@@ -319,6 +546,14 @@ def advise(work_id, action, note="", *, timeout=ART_TIMEOUT_SECONDS, resume=None
             raise ValueError("接續必須使用相同試拍")
         take = saved_take
     instruction += " Treat research and candidate examples as advice, with artistic choices subject to adoption."
+    if action != "review":
+        instruction += (" When structured theater state events exist, name one or two impossible moments as "
+                        "moment, plot_turn and state_event using their existing event IDs, plus one signature_detail. "
+                        "When no state events exist, leave both fields unset. Never invent an event ID.")
+        instruction += (" Express every key material, light source, prop identity and composition rule as "
+                        "element_specs: material needs a reference receipt, a hex or Lab range and surface words; "
+                        "light needs source and direction; prop needs its object ID and a reference; composition "
+                        "needs its rule.")
     packet = context_compile.compile_context(work_id, task="review" if action == "review" else "art", spec=spec,
                                              query=f"{spec['premise']} {note}" if note else None)
     if action == "propose" and not packet["context"].get("plan_ref"):
@@ -349,6 +584,7 @@ def advise(work_id, action, note="", *, timeout=ART_TIMEOUT_SECONDS, resume=None
         scene_plan._validate_shape(result, schema, task)
         if action == "propose":
             validate_content(result, spec)
+            quality_moments(work_id, spec, result)
             if result["locks"] != (direction["locks"] if direction else {}):
                 raise ValueError("Keep the adopted creative locks unchanged")
         return result
@@ -400,6 +636,13 @@ def main(command, argv):
             action = actions.add_parser("adopt", description=f"採納美術方向 JSON。必填欄位為 {required}。",
                                         epilog=("emotional_arc 的每個節拍須含 emotion，並指定 shot 或 frame。"
                                                 "locks 可設定 palette、lighting_setup、framing、timing。"
+                                                "impossible_moment 為 1–2 個，每項含 moment、plot_turn、state_event"
+                                                "（既有劇場狀態事件 ID，例如 hero~12）；"
+                                                "signature_detail 為一個貫穿全片的私人細節。"
+                                                "element_specs 每項須含 id、kind、element：材質需 reference、"
+                                                "color（hex 或 Lab 範圍）與 surface 質感詞；光源需 light.source 與 "
+                                                "light.direction；道具需 prop 物件 ID 與 reference；構圖需 composition.rule。"
+                                                "缺項會阻止進入生成，art-brief 會列出 spec_gaps。"
                                                 "anchors 每項須含 kind、receipt、sha256。receipt 可用絕對路徑或作品相對路徑。"
                                                 "audience_brief 可含 audience、"
                                                 "promise、story、emotion、art、format、reuse、evidence。"

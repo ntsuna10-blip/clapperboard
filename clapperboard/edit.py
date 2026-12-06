@@ -342,7 +342,7 @@ class EditRun(produce.Run):
                 "cover_sha256": produce.sha256(video) if video.is_file() else None}
 
     def encode(self, v: dict) -> str:
-        key = self.job["edit_digest"]
+        key = self.stage_key(self.job["edit_digest"], produce.FFMPEG, __file__, subtitle_io.__file__)
         out = self.job["outputs"]["video"]
         sub = self.job.get("subtitles")
         if self.done("encode", key, out) and self._encoded_outputs_done():
@@ -591,7 +591,7 @@ def reuse_published(directory: Path, data: bytes, clips: list[Clip],
     raise produce.ProduceError(f"published edit revision is incomplete or has changed: {directory}")
 
 
-def assemble(cut_path: Path, *, cut_data: bytes | None = None) -> Path:
+def assemble(cut_path: Path, *, cut_data: bytes | None = None, upstream_cost=None) -> Path:
     """Deliver a cut, optionally publishing a new cut and its outputs together."""
     cut_path = cut_path.resolve()
     raw = cut_path.read_bytes() if cut_data is None else cut_data
@@ -797,8 +797,10 @@ def assemble(cut_path: Path, *, cut_data: bytes | None = None) -> Path:
         job_path = write_job(staged_run, job_bytes)
         if cut_data is not None:
             (revision / cut_path.name).write_bytes(raw)
-        EditRun(job_path, staged_run, staged_clips, files, hashes, locked, directory,
-                staged_audio, staged_subtitle, staged_artwork).produce()
+        encoder = EditRun(job_path, staged_run, staged_clips, files, hashes, locked, directory,
+                          staged_audio, staged_subtitle, staged_artwork)
+        encoder.upstream_cost = upstream_cost or {}
+        encoder.produce()
         verify_expected(actual | extra, {path: produce.sha256(path) for path in actual | extra})
         if (cut_data is None or cut_path.exists()) and cut_path.read_bytes() != raw:
             raise produce.ProduceError("cut changed during encoding; rerun the cut")

@@ -96,6 +96,26 @@ class TestDoctorProbes(unittest.TestCase):
                 self.assertEqual(tool_paths.models_root(tools, root), root / "local-models")
                 self.assertEqual(tool_paths.blender_path(tools, root), root / "tools/blender.exe")
 
+    def test_test_runs_do_not_read_the_machine_local_overlay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / "config/tools.json"
+            config.parent.mkdir()
+            config.write_text('{"models":"tracked-models"}', encoding="utf-8")
+            local = config.with_name("tools.local.json")
+            local.write_text('{"local_qwen4_provider":"local-qwen4-strata"}', encoding="utf-8")
+            stand_in = root / "test-settings.json"
+            stand_in.write_text('{"models":"test-models"}', encoding="utf-8")
+            with (patch.dict(os.environ, clear=True),
+                  patch.object(tool_paths, "DEFAULT_CONFIG", config)):
+                with patch.object(tool_paths, "_in_test_run", return_value=True):
+                    self.assertIsNone(tool_paths._local_settings(config))
+                    self.assertEqual(tool_paths.settings(config), {"models": "tracked-models"})
+                with patch.object(tool_paths, "_in_test_run", return_value=False):
+                    self.assertEqual(tool_paths._local_settings(config), local)
+                with patch.dict(os.environ, {tool_paths.TEST_SETTINGS_ENV: str(stand_in)}):
+                    self.assertEqual(tool_paths.settings(config), {"models": "test-models"})
+
     def test_weight_checks_verify_known_hash_and_do_not_claim_unpinned_weight_is_verified(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

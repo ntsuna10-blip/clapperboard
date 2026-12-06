@@ -9,7 +9,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
-from clapperboard import mesh, plugins, produce, work
+from clapperboard import gpu, mesh, plugins, produce, work
 
 
 MODULE = """\
@@ -75,7 +75,7 @@ class TestRendererPlugins(unittest.TestCase):
             patch.object(mesh, "system_guard", side_effect=lambda: lock.open("a+b")),
             patch.object(plugins.subprocess, "run") as launch,
             patch("sys.stderr"),
-            mesh.gpu_lease(),
+            gpu.gpu_lease("blender"),
         ):
             plugins.supervise(str(result), str(self.root), "blender", timeout=0)
             launch.assert_not_called()

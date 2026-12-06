@@ -125,7 +125,10 @@ def supervise(result: str, cwd: str, *cmd: str, gpu=None, timeout=900) -> None:
     def queued(reason):
         write_json(Path(result), {"state": "QUEUED", "resources": reason})
 
+    import time
+
     metrics = {}
+    started = time.monotonic()
     try:
         if gpu is None:
             gpu = headless.is_blender(cmd[0])
@@ -143,6 +146,8 @@ def supervise(result: str, cwd: str, *cmd: str, gpu=None, timeout=900) -> None:
         record = {"error": str(exc)}
         if isinstance(exc, GPUQueueTimeout):
             record["state"] = "QUEUED"
-    if metrics:
-        record["resources"] = metrics
+    metrics.setdefault("gpu_seconds", 0 if not gpu else None)
+    metrics.setdefault("peak_vram_mib", 0 if not gpu else None)
+    metrics.update(elapsed_seconds=round(time.monotonic() - started, 3), tokens=0, retries=0)
+    record["resources"] = metrics
     write_json(Path(result), record)

@@ -9,6 +9,8 @@ import errno
 from functools import lru_cache
 import json
 import logging
+import lzma
+import math
 import os
 from pathlib import Path
 import re
@@ -236,26 +238,173 @@ def _save_rows(index, known):
     visual.write(index, "".join(visual.stable_json(known[key]) + "\n" for key in sorted(known)).encode("utf-8"))
 
 
+NCD_THRESHOLD = 0.25
+RANKER = "bm25"  # Real-corpus hold-out decides; see runs/agent-state/director-no-rework-compression.json.
+_SUB_SENTINEL = object()
+
+
+def _record_text(row):
+    return "\n".join(value for value in
+                     (row.get("prompt", ""), row.get("negative", ""), row.get("symptom", ""),
+                      row.get("conditions", ""), row.get("cause", ""))
+                     if value).strip()
+
+
+def ncd(left, right):
+    """Normalised compression distance with lzma; 0 is equal, 1 is unrelated."""
+    if not left or not right:
+        return 1.0
+    x, y, xy = (lzma.compress(value.encode("utf-8")) for value in (left, right, left + right))
+    return (len(xy) - min(len(x), len(y))) / max(len(x), len(y))
+
+
+def _record_bucket(row):
+    kind = row["id"].split(":")[0]
+    if kind != "repair":
+        # Capability and lesson IDs are authoritative names; never merge them automatically.
+        return (kind, row["id"])
+    return (kind, row.get("component") or "", row.get("cause_status") or "")
+
+
+def near_duplicate_groups(rows, threshold=NCD_THRESHOLD):
+    """Group near-identical rules; same bucket only, so different causes never merge."""
+    assigned, groups = set(), []
+    for index, row in enumerate(rows):
+        if row["id"] in assigned:
+            continue
+        bucket, group = _record_bucket(row), [row]
+        for other in rows[index + 1:]:
+            if other["id"] in assigned or _record_bucket(other) != bucket:
+                continue
+            if ncd(_record_text(row), _record_text(other)) <= threshold:
+                group.append(other)
+                assigned.add(other["id"])
+        assigned.add(row["id"])
+        groups.append(group)
+    return groups
+
+
+def collapse_duplicates(rows, threshold=NCD_THRESHOLD):
+    """One rule with occurrence count and the full source list (I1)."""
+    groups = [group for group in near_duplicate_groups(rows, threshold) if len(group) > 1]
+    if not groups:
+        return [dict(row) for row in rows]
+    merged, covered = [], set()
+    for group in groups:
+        head = dict(group[0])
+        head["occurrences"] = len(group)
+        head["merged_ids"] = [row["id"] for row in group]
+        head["sources"] = [source for row in group for source in row.get("sources", [])]
+        merged.append(head)
+        covered.update(row["id"] for row in group)
+    return merged + [dict(row) for row in rows if row["id"] not in covered]
+
+
+def _common(values):
+    first = values[0]
+    if isinstance(first, dict) and all(isinstance(value, dict) for value in values):
+        result = {}
+        for key in first:
+            if all(key in value for value in values):
+                child = _common([value[key] for value in values])
+                if child is not _SUB_SENTINEL:
+                    result[key] = child
+        return result
+    if all(value == first for value in values):
+        import copy
+
+        return copy.deepcopy(first)
+    return _SUB_SENTINEL
+
+
+def _diff(base, other, path=()):
+    if isinstance(base, dict) and isinstance(other, dict):
+        changes = []
+        for key in sorted(set(base) | set(other)):
+            if key not in base:
+                changes.append({"path": [*path, key], "value": other[key]})
+            elif key not in other:
+                changes.append({"path": [*path, key], "remove": True})
+            else:
+                changes.extend(_diff(base[key], other[key], (*path, key)))
+        return changes
+    if isinstance(base, list) and isinstance(other, list) and len(base) == len(other):
+        changes = []
+        for index, (left, right) in enumerate(zip(base, other)):
+            changes.extend(_diff(left, right, (*path, index)))
+        return changes
+    return [] if base == other else [{"path": list(path), "value": other}]
+
+
+def _apply(base, changes):
+    import copy
+
+    result = copy.deepcopy(base)
+    for change in changes:
+        path, key = change["path"], change["path"][-1]
+        target = result
+        for step in path[:-1]:
+            target = target[step]
+        if change.get("remove"):
+            if isinstance(target, dict):
+                target.pop(key, None)
+            else:
+                target[key] = None
+        else:
+            target[key] = change["value"]
+    return result
+
+
+def distill_recipe(items, *, ids=()):
+    """Common skeleton plus per-case differences; reconstruction is checked lossless (I2)."""
+    if not items:
+        return None
+    recipe = _common(items)
+    if recipe is _SUB_SENTINEL:
+        return None
+    cases = []
+    for index, item in enumerate(items):
+        changes = _diff(recipe, item)
+        cases.append({"id": ids[index] if index < len(ids) else index, "diff": changes,
+                      "bytes": len(visual.stable_json(changes).encode("utf-8"))})
+    lossless = all(_apply(recipe, case["diff"]) == item for case, item in zip(cases, items))
+    recipe_bytes = len(visual.stable_json(recipe).encode("utf-8"))
+    return {"recipe": recipe, "cases": cases, "lossless": lossless, "recipe_bytes": recipe_bytes,
+            "case_bytes": sum(case["bytes"] for case in cases),
+            "original_bytes": sum(len(visual.stable_json(item).encode("utf-8")) for item in items)}
+
+
+def _rank_bm25(records, query, limit):
+    index = {row["id"]: row for row in records}
+    corpus = [row | {"tags": [*(row.get("tags") or []), row["id"].replace(":", " ").replace("-", " "),
+                             row.get("symptom", ""), row.get("conditions", ""), row.get("cause", "")],
+                     "facets": row.get("facets") or {}, "models": row.get("models") or []} for row in records]
+    return [(index[match["id"]], match["score"]) for match in visual.search(corpus, query, None, None, limit)]
+
+
+def _rank_ncd(records, query, limit):
+    scored = [(row, 1 - ncd(query, _record_text(row))) for row in records]
+    return sorted(scored, key=lambda pair: pair[1], reverse=True)[:limit]
+
+
+def _rank(records, query, limit):
+    return _rank_ncd(records, query, limit) if RANKER == "ncd" else _rank_bm25(records, query, limit)
+
+
 def find_repairs(query="", *, commit=None, cause=None, name=None, capability=None):
     revision = commit_id(commit) if commit else None
     matches = [row for row in rows("repair") if (not revision or row["commit"] == revision)
                and (not cause or row["cause_status"] == cause) and (not name or row["id"] == f"repair:{name}")
                and (not capability or capability in row.get("capabilities", []))]
+    matches = collapse_duplicates(matches)
     if not query:
         return [verify(row) for row in matches]
     return [verify(row) | {"score": score} for row, score in _rank(matches, query, 10)]
 
 
-def _rank(records, query, limit):
-    index = {row["id"]: row for row in records}
-    corpus = [row | {"tags": [*row["tags"], row["id"].replace(":", " ").replace("-", " "),
-                             row.get("symptom", ""), row.get("conditions", ""), row.get("cause", "")]} for row in records]
-    return [(index[match["id"]], match["score"]) for match in visual.search(corpus, query, None, None, limit)]
-
-
 def context_entries(task, query, *, work_id=None):
     for kind in ("capability", "repair"):
-        applicable = [row for row in rows(kind) if task in row.get("tasks", [])]
+        applicable = collapse_duplicates([row for row in rows(kind) if task in row.get("tasks", [])])
         ranked = [row for row, _ in _rank(applicable, f"{task} {query}", len(applicable))]
         if kind == "repair":
             recent = sorted((row for row in applicable if row.get("component")
@@ -318,6 +467,165 @@ def _add_observation(component, symptom, advice, work_id):
         known[item["id"]] = item
         _save_rows(index, known)
         return item
+
+
+def experience_key(model, mode, shot_type, control_signals, failure, fixes, outcome, details=None):
+    material = [model, mode, shot_type, control_signals, failure, fixes, outcome]
+    if details is not None:
+        material.append(details)
+    return scene_plan.checksum(material)[:16]
+
+
+USABLE_OUTCOMES = ("ADOPT", "ADOPTED", "REPAIRED")
+
+
+def _runtime_index():
+    """Runtime evidence follows the active project root, not the import-time constant."""
+    from clapperboard import work
+
+    return Path(work.ROOT) / "runs" / "operational" / "records.jsonl"
+
+
+def _local_source(event):
+    from clapperboard import work
+
+    base = Path(work.ROOT).resolve()
+    return {"kind": "file", "path": event.resolve().relative_to(base).as_posix(), "sha256": sha256(event)}
+
+
+def record_experience(*, work_id, model, mode, shot_type, outcome, control_signals=(), failure_codes=(),
+                      fix_actions=(), cost=None, details=None, evidence=None, receipt=None):
+    """Append one adopted or revised generation to the existing operational index.
+
+    Repeated identical outcomes aggregate into one row so a single failure is never a conclusion.
+    ``details`` carries caller-owned evidence such as a repair ladder level and also keeps
+    otherwise identical rows separate.
+    """
+    if os.getenv("CLAPPERBOARD_AUTO_KNOWLEDGE") == "0":
+        return None
+    control = sorted(str(value) for value in control_signals)
+    failures = sorted(str(value) for value in failure_codes)
+    fixes = sorted(str(value) for value in fix_actions)
+    if details is not None:
+        if not isinstance(details, dict):
+            raise ValueError("experience details must be an object")
+        try:
+            json.dumps(details, ensure_ascii=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("experience details must be JSON-serialisable") from exc
+    key = experience_key(model, mode, shot_type, control, failures, fixes, outcome, details)
+    index = _runtime_index()
+    index.parent.mkdir(parents=True, exist_ok=True)
+    observed = {"model": model, "mode": mode, "shot_type": shot_type, "control_signals": control,
+                "failure_codes": failures, "fix_actions": fixes, "outcome": outcome,
+                "cost": {name: value for name, value in (cost or {}).items()
+                         if type(value) in (int, float) and math.isfinite(value)},
+                "work": work_id if isinstance(work_id, str) and re.fullmatch(NAME, work_id) else None,
+                "observed_at": datetime.now(timezone.utc).isoformat()}
+    if details is not None:
+        observed["details"] = details
+    if evidence is not None:
+        observed["evidence"] = str(Path(evidence).resolve())
+    if receipt is not None:
+        observed["receipt"] = receipt
+    with records_guard(index):
+        known = {row["id"]: row for row in visual.read_records(index)}
+        previous = known.get(f"repair:experience-{key}")
+        count = (previous or {}).get("observations", 0) + 1
+        totals = dict((previous or {}).get("cost", {}))
+        for name, value in observed["cost"].items():
+            totals[name] = round(totals.get(name, 0) + value, 3)
+        event = index.with_name(f"experience-{key}.json")
+        visual.save(event, observed | {"observations": count, "cost": totals})
+        summary = (f"{model} {mode} {shot_type} -> {outcome}; "
+                   f"failures {', '.join(failures) or 'none'}; fixes {', '.join(fixes) or 'none'}")
+        item = record("repair", f"experience-{key}", summary, sources=[_local_source(event)],
+                      commit=None, cause="UNKNOWN", cause_status="UNKNOWN", symptom=summary,
+                      conditions=f"director-experience {mode} {shot_type}", result=outcome,
+                      tasks=["direct", "revise", "review"], observations=count,
+                      **{name: value for name, value in observed.items() if name != "cost"}, cost=totals)
+        known[item["id"]] = item
+        _save_rows(index, known)
+        return item
+
+
+def _experience_rows(model=None, shot_type=None, outcome=None):
+    found = {}
+    for path in dict.fromkeys((_runtime_index(), RUNTIME_INDEX)):
+        for row in visual.read_records(path):
+            if str(row["id"]).startswith("repair:experience-") and "mode" in row:
+                found[row["id"]] = row
+    result = []
+    for row in found.values():
+        if model and row.get("model") != model:
+            continue
+        if shot_type and row.get("shot_type") != shot_type:
+            continue
+        if outcome and row.get("outcome") != outcome:
+            continue
+        result.append(row)
+    return sorted(result, key=lambda row: (row.get("outcome") in USABLE_OUTCOMES, row.get("observations", 0),
+                                           row.get("observed_at", "")), reverse=True)
+
+
+def _verified_experience(row):
+    from clapperboard import work
+
+    base = Path(work.ROOT).resolve()
+    fresh = True
+    for source in row.get("sources", []):
+        path = (base / source["path"]).resolve()
+        fresh = fresh and path.is_relative_to(base) and path.is_file() and sha256(path) == source["sha256"]
+    return fresh
+
+
+def experience(model=None, shot_type=None, *, outcome=None, limit=6):
+    """Same-model, same-shot-type accepted recipes and known failures, verified against their evidence."""
+    result = []
+    for row in _experience_rows(model, shot_type, outcome)[:limit]:
+        fresh = _verified_experience(row)
+        fields = ("model", "mode", "shot_type", "outcome", "control_signals", "failure_codes",
+                  "fix_actions", "observations", "cost")
+        result.append({"ref": f"{row['id']}@{scene_plan.checksum(row)}",
+                       "status": "OK" if fresh else "STALE", **{name: row.get(name) for name in fields},
+                       "details": row.get("details") or {}})
+    return result
+
+
+def experience_for_shots(shot_types, *, limit=4):
+    seen, result = set(), []
+    for shot_type in dict.fromkeys(value for value in shot_types if value):
+        for row in experience(shot_type=shot_type, limit=limit):
+            if row["ref"] not in seen:
+                seen.add(row["ref"])
+                result.append(row)
+    return result[:limit]
+
+
+def experience_recipes(shot_types=(), *, limit=4):
+    """I2: one adopted recipe per model and shot type, with each case stored as a difference only."""
+    wanted = [value for value in dict.fromkeys(shot_types) if value]
+    rows = [row for row in _experience_rows() if row.get("outcome") in USABLE_OUTCOMES
+            and (not wanted or row.get("shot_type") in wanted)]
+    groups = {}
+    for row in rows:
+        groups.setdefault((row.get("model"), row.get("shot_type")), []).append(row)
+    recipes = []
+    for (model, shot_type), group in sorted(groups.items(), key=lambda pair: str(pair[0])):
+        if len(group) < 2:
+            continue
+        items = [{name: row.get(name) for name in
+                  ("mode", "shot_type", "control_signals", "outcome", "failure_codes", "fix_actions",
+                   "cost", "details")}
+                 for row in group]
+        distilled = distill_recipe(items, ids=[row["id"] for row in group])
+        if not distilled or not distilled["lossless"]:
+            continue
+        recipes.append({"model": model, "shot_type": shot_type, "occurrences": len(group),
+                        "refs": [f"{row['id']}@{scene_plan.checksum(row)}" for row in group],
+                        **{name: distilled[name] for name in
+                           ("recipe", "cases", "lossless", "recipe_bytes", "case_bytes", "original_bytes")}})
+    return recipes[:limit]
 
 
 def note_failure(component, error, *, work_id=None, fallback=None):
@@ -506,12 +814,25 @@ def with_resolver(row, *, hw=None, _roots=None):
     return {**row, "resolver": dependencies.resolve_record(row, hw=hw, _roots=_roots)}
 
 
+def capability_readiness(row):
+    """Return the deterministic readiness of a verified capability without changing it."""
+    resolver = row.get("resolver") or {}
+    resolvers = {name: {"status": value.get("status"), "ready": bool(value.get("ready")),
+                        "blockers": value.get("blockers", [])}
+                 for name, value in resolver.items()}
+    ready = row["status"] == "OK" and not row["stale_sources"] and (not resolvers or any(
+        item["ready"] for item in resolvers.values()))
+    return {"id": row["id"], "ready": ready, "status": row["status"],
+            "stale_sources": row["stale_sources"], "resolvers": resolvers}
+
+
 def main(noun, argv):
     parser = argparse.ArgumentParser(prog=f"clapperboard {noun}")
     commands = parser.add_subparsers(dest="action", required=True)
     if noun == "capability":
         commands.add_parser("list")
         commands.add_parser("show").add_argument("name")
+        commands.add_parser("ensure").add_argument("name")
     else:
         find = commands.add_parser("find")
         find.add_argument("query", nargs="?", default="")
@@ -538,10 +859,19 @@ def main(noun, argv):
                 for row in rows(noun)
                 if args.action == "list" or row["id"] == f"capability:{args.name}"
             ]
-            if args.action == "show" and not found:
+            if args.action != "list" and not found:
                 raise ValueError(f"Unknown capability: {args.name}")
-            result = [{key: row[key] for key in ("id", "level", "status", "prompt", "conditions", "sources", "stale_sources", "resolver")}
-                      for row in found] if args.action == "list" else found[0]
+            if args.action == "list":
+                fields = ("id", "level", "status", "prompt", "conditions", "sources", "stale_sources", "resolver",
+                          "runtime_lifecycle")
+                result = [{key: row[key] for key in fields if key in row} for row in found]
+            elif args.action == "ensure":
+                result = capability_readiness(found[0])
+                if not result["ready"]:
+                    print(json.dumps(result, ensure_ascii=False, indent=2))
+                    return 1
+            else:
+                result = found[0]
         else:
             options = vars(args).copy()
             result = (add_repair if options.pop("action") == "add" else find_repairs)(**options)

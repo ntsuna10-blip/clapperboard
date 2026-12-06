@@ -1,7 +1,6 @@
 """Resolve and apply Blender storyboard render quality before hashing the take."""
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -39,6 +38,7 @@ def enable_device(bpy, backend, *, rtx_only=False):
 
 def _cache_path(blender, identity, requested):
     from clapperboard import gpu, mesh
+    from clapperboard.integrity import digest, sha256
     # Custom Blender distributions can report a version without a source revision.
     if not isinstance(identity, str) or not re.fullmatch(r"[0-9a-fA-F]{7,64}", identity) or not identity.strip("0"):
         return None
@@ -46,8 +46,9 @@ def _cache_path(blender, identity, requested):
     if fingerprint is None:
         return None
     executable = os.path.normcase(str(Path(shutil.which(blender) or blender).resolve()))
-    key = json.dumps([1, executable, identity, requested, fingerprint], sort_keys=True).encode("utf-8")
-    return mesh.shared_root() / "runs" / "cycles-probe-cache" / (hashlib.sha256(key).hexdigest() + ".json")
+    key = digest({"implementation": sha256(Path(__file__)), "engine": [executable, identity],
+                  "requested": requested, "fingerprint": fingerprint})
+    return mesh.shared_root() / "runs" / "cycles-probe-cache" / (key + ".json")
 
 
 def _cached_device(path, candidates):

@@ -864,7 +864,7 @@ def check_model_source(path):
 
 
 def generate(args):
-    from clapperboard import dependencies, external_budget, work
+    from clapperboard import dependencies, external_budget, theater_semantics, work
 
     brief = load(args.brief)
     if brief["model"] != "krea2":
@@ -877,6 +877,8 @@ def generate(args):
         raise ValueError("seed 須介於 0 與 2**64 - 1")
     work_id = getattr(args, "work", None)
     spec = work.manifest(work_id) if work_id else None
+    if work_id:
+        theater_semantics.generation_props(work_id, spec=spec, unscoped=True)
     cloud = external_budget.visual_backend(spec or {}) == "comfy-cloud"
     if not cloud and not (RUNTIME / "main.py").is_file():
         raise ValueError(f"找不到 ComfyUI：{RUNTIME}")
@@ -1115,9 +1117,12 @@ def cli(argv=None):
         elif args.command in ("wan-vace", "ltx25"):
             result = image_first.run_native_video(args)
         elif args.command == "upscale":
-            result = upscale.upscale_clip(args.source, args.output, method=args.method, width=args.width,
-                                          height=args.height, fps=args.fps, seed=args.seed, timeout=args.timeout,
-                                          allow_large=args.allow_large)
+            if args.merge and not args.batch:
+                raise ValueError("--merge requires --batch")
+            options = dict(method=args.method, width=args.width, height=args.height, fps=args.fps,
+                           seed=args.seed, timeout=args.timeout, allow_large=args.allow_large, require_audio=args.require_audio)
+            result = (upscale.upscale_batch(args.source, args.output, merge=args.merge, **options)
+                      if args.batch else upscale.upscale_clip(args.source, args.output, **options))
         elif args.command == "workflow":
             result = workflow_commands.cli(args)
         elif args.command == "cloud":

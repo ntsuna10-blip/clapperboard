@@ -14,7 +14,7 @@ if __package__:
     from clapperboard import headless, object_continuity
 else:
     # Blender runs this trusted script by filename.
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent.parent)]
     import headless
     import object_continuity
 
@@ -168,7 +168,7 @@ def built_scene_source(directory, production, scene, storyboard, data, shots, lo
 
 
 def configuration(spec: dict, directory: Path, blender: str, identity: dict,
-                  *, pinned: dict | None = None) -> dict:
+                  *, pinned: dict | None = None, resolve_device=True) -> dict:
     from clapperboard import art_direction, plugins, render_quality
     from clapperboard.produce import digest, sha256
     from clapperboard.scene_plan import audio_intent, transition
@@ -194,7 +194,7 @@ def configuration(spec: dict, directory: Path, blender: str, identity: dict,
                                        pinned=pinned)
         if source.get("art_direction_sha256") != art_direction.version_hash(art_direction.active(spec)):
             raise ValueError("Work art direction changed; run direct --refresh-art before starting a new take")
-    if scene_plan or "render_quality" in spec:
+    if resolve_device and (scene_plan or "render_quality" in spec):
         authored = render_quality.settings(spec.get("render_quality", {})) | scene_plan.get("render_quality", {})
         helper_hash = headless.render_source_hash(
             Path(render_quality.__file__), (pinned or {}).get("render_quality_sha256"))
@@ -203,6 +203,12 @@ def configuration(spec: dict, directory: Path, blender: str, identity: dict,
         source["render_quality_sha256"] = helper_hash
         shared["render_quality"] = source["render_quality"]
         shared["render_quality_sha256"] = helper_hash
+    if source.get("render_quality", {}).get("effective_device") in ("CUDA", "OPTIX", "EEVEE"):
+        from clapperboard import gpu
+
+        if pinned is None or "cache_device" in pinned:
+            source["cache_device"] = json.loads(json.dumps(gpu.device_fingerprint()))
+            shared["device"] = source["cache_device"]
     for shot in shots:
         shot["cache_key"] = digest({"shared": shared, "shot": shot})
     provenance = identity | source | {
@@ -255,6 +261,12 @@ def verify_inputs(identity: dict) -> None:
             pinned = shot["object_continuity_implementation_sha256"]
             if object_helper_hash(contract, pinned) != pinned:
                 raise ValueError("Object continuity implementation changed since render")
+    if identity.get("cache_device"):
+        from clapperboard import gpu
+
+        # JSON stores device tuples as lists. Compare the serialized representation.
+        if json.dumps(gpu.device_fingerprint(), sort_keys=True) != json.dumps(identity["cache_device"], sort_keys=True):
+            raise ValueError("Blender device or driver changed since render")
     if version(identity["blender"]["path"]) != identity["blender"]:
         raise ValueError("Blender version changed since render")
 
@@ -299,19 +311,96 @@ def materialize(source: Path, target: Path, checksum: str) -> None:
     temporary.replace(target)
 
 
+def cached_frame(cache, shot, frame):
+    path = confined(cache, f"{shot['cache_key']}/{frame}.png")
+    checksum = verified_hash(path)
+    if checksum and object_continuity.verify_frame(path, shot.get("object_continuity", {}), frame, checksum):
+        return checksum
+    return None
+
+
+_STATE_KEYS = ("object_continuity", "cross_shot_state_sha256", "cache_key", "plan_sha256")
+
+
+def dirty_frame_span(base, current):
+    """Frames whose per-frame state changed between two renderer configs.
+
+    Only state-only revisions return a partial span. Any other input change returns the
+    whole timeline so callers fall back to a full render instead of reusing stale pixels.
+    """
+    from clapperboard.produce import digest
+
+    old = (base or {}).get("plugins", {}).get("renderer")
+    new = (current or {}).get("plugins", {}).get("renderer")
+    if not old or not new or set(old) != set(new):
+        return None
+    if base.get("spec_sha256") != current.get("spec_sha256"):
+        return None
+    total = max(shot["end_frame"] for shot in new["shots"]) + 1
+    if ({key: value for key, value in old.items() if key != "shots"}
+            != {key: value for key, value in new.items() if key != "shots"}):
+        return (0, total - 1)
+    previous = {shot["id"]: shot for shot in old["shots"]}
+    if {shot["id"] for shot in new["shots"]} != set(previous):
+        return (0, total - 1)
+    first = last = None
+    for shot in new["shots"]:
+        prior = previous[shot["id"]]
+        unchanged = {key: value for key, value in prior.items() if key not in _STATE_KEYS}
+        wanted = {key: value for key, value in shot.items() if key not in _STATE_KEYS}
+        if unchanged != wanted:
+            first = shot["start_frame"] if first is None else min(first, shot["start_frame"])
+            last = shot["end_frame"] if last is None else max(last, shot["end_frame"])
+            continue
+        before, after = prior.get("object_continuity") or {}, shot.get("object_continuity") or {}
+        for frame in range(shot["start_frame"], shot["end_frame"] + 1):
+            if digest(object_continuity.at_frame(before, frame)) != digest(
+                    object_continuity.at_frame(after, frame)):
+                first = frame if first is None else min(first, frame)
+                last = frame if last is None else max(last, frame)
+    return None if first is None else (first, last)
+
+
+def full_cache(action, root, config, base, frame_range=None):
+    """Check all source frames before GPU admission, including unselected patch frames."""
+    identity = config["plugins"]["renderer"]
+    if identity.get("retained"):
+        return False
+    quality = identity.get("render_quality", {})
+    if quality.get("effective_device") in ("CUDA", "OPTIX", "EEVEE") and not identity.get("cache_device"):
+        return False
+    cache = confined(root, "cache")
+    complete = True
+    index = 0
+    for shot in identity["shots"]:
+        start, end = shot["start_frame"], shot["end_frame"]
+        frames = [(start + end) // 2] if action == "pilot" else range(start, end + 1)
+        for frame in frames:
+            selected = frame_range is not None and frame_range[0] <= index <= frame_range[1]
+            if not cached_frame(cache, shot, frame) and (
+                    base is None or selected or not cached_frame(base, shot, frame)):
+                if frame_range is not None and not selected:
+                    raise ValueError(f"{shot['id']} frame {frame}: outside the requested range and no compatible cache")
+                complete = False
+                if frame_range is None:
+                    return False
+            index += 1
+    return complete
+
+
 def shot_frame(bpy, scene, root: Path, base: Path | None, shot: dict, frame: int,
                scene_objects=None, *, allow_render=True) -> tuple[Path, str]:
     filename = f"{shot['cache_key']}/{frame}.png"
     path = confined(root, filename)
     contract = shot.get("object_continuity", {})
-    checksum = verified_hash(path)
-    if checksum and object_continuity.verify_frame(path, contract, frame, checksum):
+    checksum = cached_frame(root, shot, frame)
+    if checksum:
         print(f"STAGE reused {shot['id']} {frame}", flush=True)
         return path, checksum
     path.parent.mkdir(parents=True, exist_ok=True)
     previous = confined(base, filename) if base else None
-    checksum = verified_hash(previous) if previous else None
-    if checksum and object_continuity.verify_frame(previous, contract, frame, checksum):
+    checksum = cached_frame(base, shot, frame) if previous else None
+    if checksum:
         materialize(previous, path, checksum)
         stage = "reused"
     else:
@@ -360,8 +449,7 @@ def jpg(ffmpeg: str, args: list[str], out: Path) -> None:
 
 
 def run_blender(action: str, root: Path, config_hash: str, ffmpeg: str, base: Path | None,
-                frame_range=None) -> None:
-    import bpy
+                frame_range=None, *, cache_only=False) -> None:
 
     raw = (root.parent / "render_config.json").read_bytes()
     if hashlib.sha256(raw).hexdigest() != config_hash:
@@ -369,45 +457,52 @@ def run_blender(action: str, root: Path, config_hash: str, ffmpeg: str, base: Pa
     config = json.loads(raw)
     identity = config["plugins"]["renderer"]
     verify_inputs(identity)
-    bpy.ops.wm.open_mainfile(filepath=identity["scene"]["path"], use_scripts=False)
-    scene = bpy.context.scene
-    if "render_quality" in identity:
-        import render_quality
-
-        render_quality.apply(bpy, scene, identity["render_quality"])
     settings = config["settings"]
-    scene.render.resolution_x, scene.render.resolution_y = settings["width"], settings["height"]
-    scene.render.resolution_percentage = 100
-    scene.render.fps, scene.render.fps_base = settings["fps"], 1
-    scene.render.image_settings.file_format = "PNG"
-    scene.render.image_settings.color_mode = "RGB"
-    scene.render.use_multiview = False
-    scene.render.use_file_extension = True
-    scene.render.use_sequencer = False
-    scene.render.use_border = False
     shots = identity["shots"]
-    cameras = bind_cameras(scene, shots)
+    bpy = scene = None
+    cameras = [None] * len(shots)
+    if not cache_only:
+        import bpy
+
+        bpy.ops.wm.open_mainfile(filepath=identity["scene"]["path"], use_scripts=False)
+        scene = bpy.context.scene
+        cameras = bind_cameras(scene, shots)
+        if "render_quality" in identity:
+            import render_quality
+
+            render_quality.apply(bpy, scene, identity["render_quality"])
+        scene.render.resolution_x, scene.render.resolution_y = settings["width"], settings["height"]
+        scene.render.resolution_percentage = 100
+        scene.render.fps, scene.render.fps_base = settings["fps"], 1
+        scene.render.image_settings.file_format = "PNG"
+        scene.render.image_settings.color_mode = "RGB"
+        scene.render.use_multiview = False
+        scene.render.use_file_extension = True
+        scene.render.use_sequencer = False
+        scene.render.use_border = False
     cache = confined(root, "cache")
     representatives = []
     index = 0
-    default_blur = scene.render.use_motion_blur, scene.render.motion_blur_shutter
+    if scene is not None:
+        default_blur = scene.render.use_motion_blur, scene.render.motion_blur_shutter
     for shot, camera in zip(shots, cameras):
         start, end = shot["start_frame"], shot["end_frame"]
         middle = (start + end) // 2
-        scene.timeline_markers.clear()
-        scene.timeline_markers.new(shot["id"], frame=start).camera = camera
-        scene.camera = camera
-        angle = camera.get("clapperboard_shutter_angle")
-        scene.render.use_motion_blur, scene.render.motion_blur_shutter = (
-            default_blur if angle is None else (angle > 0, angle / 360)
-        )
-        scene.frame_start, scene.frame_end = start, end
+        if scene is not None:
+            scene.timeline_markers.clear()
+            scene.timeline_markers.new(shot["id"], frame=start).camera = camera
+            scene.camera = camera
+            angle = camera.get("clapperboard_shutter_angle")
+            scene.render.use_motion_blur, scene.render.motion_blur_shutter = (
+                default_blur if angle is None else (angle > 0, angle / 360)
+            )
+            scene.frame_start, scene.frame_end = start, end
         frames = [middle] if action == "pilot" else range(start, end + 1)
         for frame in frames:
             selected = frame_range is None or frame_range[0] <= index <= frame_range[1]
             source = base if frame_range is None or not selected else None
             image, checksum = shot_frame(bpy, scene, cache, source, shot, frame, identity.get("object_continuity"),
-                                         allow_render=selected)
+                                         allow_render=selected and not cache_only)
             if action == "render":
                 materialize(image, confined(root, f"frames/{index:04}.png"), checksum)
                 index += 1
@@ -437,5 +532,8 @@ def run_blender(action: str, root: Path, config_hash: str, ffmpeg: str, base: Pa
 
 if __name__ == "__main__":
     action, output, checksum, ffmpeg, base_cache, *frames = sys.argv[sys.argv.index("--") + 1:]
+    cache_only = "--cache-only" in frames
+    if cache_only:
+        frames.remove("--cache-only")
     run_blender(action, Path(output), checksum, ffmpeg, Path(base_cache) if base_cache else None,
-                tuple(map(int, frames)) if frames else None)
+                tuple(map(int, frames)) if frames else None, cache_only=cache_only)

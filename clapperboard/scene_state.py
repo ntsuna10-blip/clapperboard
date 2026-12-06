@@ -57,6 +57,17 @@ def authority(plan):
         "objects", "lights", "shots", "object_continuity") if key in plan})
 
 
+def h3_shot_pins(plan, shot):
+    """Bind H3 to the shared world and to just this shot's authored inputs."""
+    from clapperboard.produce import digest
+
+    cues = [cue for cue in plan.get("audio_cues", ()) if shot["start"] <= cue["frame"] < shot["end"]]
+    return {
+        "h3_shared_sha256": digest({key: value for key, value in plan.items() if key not in {"shots", "audio_cues"}}),
+        "shot_sha256": digest({"shot": shot, "audio_cues": cues}),
+    }
+
+
 def is_authored(plan):
     return (any(any(key in obj for key in ("physics", "parent", "rig")) for obj in plan["objects"])
             or any("production_strategy" in shot for shot in plan["shots"])
@@ -75,9 +86,9 @@ def required_masks(strategy, protected):
     return sorted(set(protected) | {entry["object"] for entry in strategy["allow"] if "object" in entry})
 
 
-def persistent_ids(plan):
+def persistent_ids(plan, additional=()):
     """A protected assembly includes its descendants across the whole timeline."""
-    selected = {entry["id"] for entry in plan.get("object_continuity", {}).get("objects", ())}
+    selected = {entry["id"] for entry in plan.get("object_continuity", {}).get("objects", ())} | set(additional)
     while selected:
         children = {obj["id"] for obj in plan.get("objects", ()) if obj.get("parent") in selected}
         if children <= selected:
