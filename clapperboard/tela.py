@@ -16,6 +16,7 @@ import zipfile
 from pathlib import Path
 
 from clapperboard import gpu_process
+from clapperboard.dependencies import LARGE_RAM_MIB, REGULAR_WEIGHTS, model_search_roots, safe_model_path
 from clapperboard.tool_paths import ROOT, models_root, settings
 
 VERSION = "v0.4.11"
@@ -34,8 +35,6 @@ BASE = ["text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
 # Director-facing modes. REGULAR_WEIGHTS is the normal adoption threshold for all required inference weights of a
 # mode (user policy 2026-12-06: 64 GB). Larger stacks may run with --allow-large when they pay off: Tela streams and
 # offloads layers, and the shared GPU lease reserves extra host RAM. Prefer installed weights; NVFP4 is optional.
-REGULAR_WEIGHTS = 64 * 10**9
-LARGE_RAM_MIB = 32768
 NVFP4 = {  # Blackwell SM120 checkpoints from sfumato-ai/MiniMax-H3-NVFP4 (pinned revision, LFS SHA-256)
     "diffusion_models/minimax-h3-fl2va-nvfp4.safetensors": (
         "https://huggingface.co/sfumato-ai/MiniMax-H3-NVFP4/resolve/10a77d08dde3111d99c5f5cb20206183dd826333/dit/minimax-h3-fl2va-nvfp4.safetensors",
@@ -190,12 +189,14 @@ def _sha256(path: Path) -> str:
 
 def status() -> dict:
     exe, models = binary(), models_root()
+    roots = model_search_roots(models)
     modes = {}
     for name, mode in MODES.items():
         files = [*mode["base"], mode["checkpoint"]]
-        missing = [p for p in files if not (models / p).is_file()]
-        total = sum((models / p).stat().st_size if (models / p).is_file() else NVFP4.get(p, (0, 0, 0))[2] for p in files)
-        modes[name] = {"available": exe.is_file() and not missing, "missing": missing,
+        root = next((root for root in roots if all((root / p).is_file() for p in files)), roots[0])
+        missing = [p for p in files if not (root / p).is_file()]
+        total = sum((root / p).stat().st_size if (root / p).is_file() else NVFP4.get(p, (0, 0, 0))[2] for p in files)
+        modes[name] = {"available": exe.is_file() and not missing, "missing": missing, "model_root": str(root),
                        "weights_gb": round(total / 1e9, 1), "tier": "regular" if total <= REGULAR_WEIGHTS else "large"}
     return {"engine": "tela", "version": VERSION, "binary": str(exe), "installed": exe.is_file(),
             "models_root": str(models), "license": LICENSE_SUMMARY, "license_url": LICENSE_URL, "modes": modes}
@@ -258,17 +259,19 @@ def tokenizer_path(models: Path) -> Path | None:
                   models / "text_encoders/qwen2-tokenizer", comfy / relative,
                   comfy_locate.DEFAULT_RUNTIME / relative)
     for candidate in candidates:
-        path = candidate.resolve()
-        if not comfy_locate._excluded(path) and all(
-                (path / name).is_file() for name in ("vocab.json", "merges.txt")):
+        try:
+            path = safe_model_path(candidate)
+        except ValueError:
+            continue
+        if all((path / name).is_file() for name in ("vocab.json", "merges.txt")):
             return path
     return None
 
 
 def command(mode: str, prompt: str, output: Path, *, first=None, last=None, ref=None, size=None,
-            frames=None, seed=None, extra=()) -> list[str]:
+            frames=None, seed=None, extra=(), model_root=None) -> list[str]:
     spec = MODES[mode]
-    models = models_root()
+    models = safe_model_path(model_root or models_root())
     argv = [str(binary()), "render", "--models", str(models), "--checkpoint",
             Path(spec["checkpoint"]).name, *spec["flags"], "--prompt", prompt, "-o", str(output)]
     for flag, value, need in (("--first-frame", first, "first"), ("--last-frame", last, "last"), ("--ref", ref, "ref")):
@@ -304,7 +307,7 @@ def render(mode: str, prompt: str, output: Path, *, allow_large=False, **options
         raise ValueError(f"Tela {mode} 缺權重：{state['missing']}")
     if state["tier"] == "large" and not allow_large:
         raise ValueError(f"Tela {mode} 權重 {state['weights_gb']} GB 超過常規 64 GB 門檻；確有製片效益時加 --allow-large")
-    argv = command(mode, prompt, output, **options)
+    argv = command(mode, prompt, output, model_root=state.get("model_root"), **options)
     log = output.with_suffix(output.suffix + ".tela.log")
     started = time.monotonic()
     metrics = {}

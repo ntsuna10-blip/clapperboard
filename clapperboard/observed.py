@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 
-from clapperboard import gpu, gpu_process, headless, plugins, visual
+from clapperboard import dependencies, gpu, gpu_process, headless, plugins, visual
 from clapperboard.produce import ProduceError, sha256, write_json
 
 GROUP = "clapperboard.observers"
@@ -15,8 +15,11 @@ API_VERSION = 1
 
 
 def plan(spec, run_dir, action, tools):
+    python = Path(tools["python"])
+    if not python.is_file():
+        raise ValueError(f"Observed Python runtime is missing: {python}")
     worker = Path(__file__).with_name("observed_worker.py")
-    return {"cmd": [tools["python"], "-I", str(worker), str(run_dir)], "cwd": run_dir,
+    return {"cmd": [str(python), "-I", str(worker), str(run_dir)], "cwd": run_dir,
             "env": {"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}, "progress_spec": None}
 
 
@@ -59,9 +62,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     frames_path = args.frames.resolve(strict=True)
     run = args.output.resolve()
+    python, model_root = dependencies.observed_runtime(visual.RUNTIME)
     request = {"frames": str(frames_path), "frames_sha256": sha256(frames_path),
                "prompt": args.prompt, "device": args.device,
-               "models": str(visual.RUNTIME.resolve().parent / "observed-models")}
+               "models": str(model_root)}
     if args.track_seeds:
         request["track_seeds"] = json.loads(args.track_seeds.read_bytes())
     ep = plugins.provider_entry(args.provider, GROUP, (BUILTIN,), "observer")
@@ -76,7 +80,7 @@ def main(argv=None):
     with lifecycle as lease:
         run.mkdir(parents=True, exist_ok=False)
         write_json(run / "request.json", request | {"provider": identity})
-        command = plugins.plan(planner, request, run, "observe", {"python": str(visual.RUNTIME.resolve().parent / "observed-python" / "python.exe")})
+        command = plugins.plan(planner, request, run, "observe", {"python": str(python)})
         with (run / "worker.log").open("wb") as log:
             options = dict(cwd=command.cwd, env=command.env, stdout=log,
                            stderr=subprocess.STDOUT, **headless.options())

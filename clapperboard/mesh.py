@@ -151,9 +151,14 @@ def run_process(plan, run, *, lease=None):
 
 
 def _builtin(engine, run, python, upstream, weights, dino_config, model_revision):
+    from clapperboard import dependencies
+
     worker = Path(__file__).with_name("mesh_worker.py")
+    if engine not in {candidate["id"] for candidate in dependencies.CAPABILITIES["mesh_3d"]}:
+        raise ProduceError(f"Unsupported built-in mesh capability: {engine}")
     if not all((python, upstream, weights)):
         raise ProduceError("Built-in mesh generators need --python, --upstream and --weights")
+    dependencies.safe_model_path(weights)
     if not python.is_file() or not upstream.is_dir() or not weights.is_dir():
         raise ProduceError("Mesh generator paths must be an existing interpreter and directories")
     if engine == "triposr" and (not dino_config or not dino_config.is_file()):

@@ -67,3 +67,32 @@ class TestSound(unittest.TestCase):
                 score.write_bytes(b"changed")
                 with self.assertRaisesRegex(ValueError, "changed"):
                     sound.pinned_track("test", "score", 120, 24, cues)
+
+class TestDeliveryMix(unittest.TestCase):
+    def test_mix_preserves_picture_verifies_decode_and_pins_output(self):
+        from types import SimpleNamespace
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            video = root / "source.mp4"
+            wav = root / "score.wav"
+            video.write_bytes(b"video")
+            wav.write_bytes(b"audio")
+            stream = {"width": 320, "height": 180, "codec_name": "h264", "nb_read_frames": "24"}
+
+            def transcode(argv, **kwargs):
+                if argv[-1].endswith(".mp4"):
+                    Path(argv[-1]).write_bytes(b"muxed")
+                return SimpleNamespace(returncode=0)
+
+            with (
+                patch("clapperboard.upscale._video_probe", return_value=stream),
+                patch.object(sound.audio_check, "has_audio", return_value=True),
+                patch.object(sound.audio_check, "measure", return_value={"integrated_lufs": -18.0}),
+                patch.object(sound.subprocess, "run", side_effect=transcode) as proc,
+            ):
+                receipt = sound.mix_delivery(video, wav, root / "mix")
+            self.assertEqual(receipt["frames"], 24)
+            self.assertEqual(receipt["full_decode"], "PASS")
+            self.assertIn("-xerror", proc.call_args.args[0])
+            self.assertEqual(receipt["output"]["sha256"], produce.sha256(root / "mix/video.mp4"))

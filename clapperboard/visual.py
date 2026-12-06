@@ -690,12 +690,36 @@ def workflow(brief, params, prefix):
 
 
 def comfy_command(python, model_root, run, port, model_files=None, *, custom_node=None):
+    from clapperboard import dependencies
+
     (run / "user").mkdir(exist_ok=True)
     config = run / "models.yaml"
-    # ComfyUI reads YAML. JSON uses the same mappings and safely quotes paths.
-    paths = {"base_path": str(model_root)}
+    primary = dependencies.safe_model_path(model_root)
+    secondary = dependencies.safe_model_path(RUNTIME / "models")
+    # JSON is a valid mapping in the YAML dialect used by ComfyUI.
+    categories = ("checkpoints", "clip_vision", "diffusion_models", "text_encoders", "vae", "loras",
+                  "upscale_models", "latent_upscale_models", "geometry_estimation", "background_removal", "foley")
+    paths = {name: name for name in categories} | {"base_path": str(primary)}
+    runtime_paths = {name: name for name in categories} | {"base_path": str(secondary)}
+    preferred = {}
     for path in map(Path, (model_files or MODEL_FILES).values()):
-        paths[path.parent.name] = str(path.parent) if path.is_absolute() else path.parent.name
+        if path.is_absolute():
+            path = dependencies.safe_model_path(path)
+            if not any(path.is_relative_to(root) for root in (primary, secondary)):
+                raise ValueError(f"ComfyUI model is outside the configured roots: {path}")
+            parent = path.parent
+            destinations = preferred.setdefault(parent.name, [])
+            if str(parent) not in destinations:
+                destinations.append(str(parent))
+        elif ".." in path.parts:
+            raise ValueError(f"Unsafe ComfyUI model path: {path}")
+        else:
+            paths.setdefault(path.parent.name, path.parent.as_posix())
+            runtime_paths.setdefault(path.parent.name, path.parent.as_posix())
+    for category, directories in preferred.items():
+        if not all(Path(directory).is_relative_to(primary) for directory in directories):
+            directories.append(str(primary / paths.get(category, category)))
+        paths[category] = "\n".join(dict.fromkeys(directories))
     command = [str(python), "-B", str(RUNTIME / "main.py"), "--listen", "127.0.0.1",
             "--port", str(port), "--base-directory", str(run), "--user-directory", str(run / "user"),
             "--extra-model-paths-config", str(config), "--offline", "--disable-all-custom-nodes",
@@ -705,12 +729,17 @@ def comfy_command(python, model_root, run, port, model_files=None, *, custom_nod
         (run / "custom_nodes").mkdir(exist_ok=True)
         paths["custom_nodes"] = str(custom_node.parent)
         command.extend(["--whitelist-custom-nodes", custom_node.name])
-    save(config, {"clapperboard": paths})
+    save(config, {"clapperboard": paths, "clapperboard_runtime": runtime_paths})
     return command
 
 
+def free_comfy_memory(base):
+    request_json(base + "/free", {"unload_models": True, "free_memory": True}, timeout=2)
+
+
 @contextmanager
-def comfy_server(python, model_root, run, cpu=False, model_files=None, *, custom_node=None, metrics=None, on_wait=None):
+def comfy_server(python, model_root, run, cpu=False, model_files=None, *, custom_node=None, metrics=None, on_wait=None,
+                 ram_mib=None):
     from contextlib import ExitStack
     from clapperboard import gpu_process
 
@@ -722,12 +751,14 @@ def comfy_server(python, model_root, run, cpu=False, model_files=None, *, custom
     log_path = run / "comfyui.log"
     with ExitStack() as stack:
         lease = None if cpu else stack.enter_context(
-            gpu_process.guarded_process(engine="comfyui", metrics=metrics, on_wait=on_wait))
+            gpu_process.guarded_process(engine="comfyui", metrics=metrics, on_wait=on_wait,
+                                        **({"ram_mib":ram_mib} if ram_mib is not None else {})))
         log = stack.enter_context(log_path.open("wb"))
         launch = lease.popen if lease else subprocess.Popen
         process = launch(command, cwd=RUNTIME, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         base = f"http://127.0.0.1:{port}"
+        ready = False
         try:
             deadline = time.monotonic() + 90
             while time.monotonic() < deadline:
@@ -738,10 +769,16 @@ def comfy_server(python, model_root, run, cpu=False, model_files=None, *, custom
                 except (URLError, TimeoutError):
                     time.sleep(.5)
                 else:
+                    ready = True
                     yield base
                     return
             raise ValueError(f"ComfyUI 啟動失敗，請查看 {run / 'comfyui.log'}")
         finally:
+            if ready and process.poll() is None:
+                try:
+                    free_comfy_memory(base)
+                except (OSError, ValueError, URLError):
+                    pass
             if cpu and process.poll() is None:
                 process.terminate()
                 try:
@@ -768,7 +805,8 @@ def run_workflow(base, graph, run, count, timeout, *, output="9", kind="image", 
         if history:
             if history["status"]["status_str"] != "success":
                 raise ValueError(f"ComfyUI 出圖失敗：{history['status']['messages']}")
-            images = history["outputs"][output]["images"]
+            assets = history["outputs"][output]
+            images = (assets.get("videos") or assets.get("gifs") or assets.get("images", [])) if kind == "video" else assets["images"]
             if len(images) != count:
                 raise ValueError(f"預期得到 {count} 張圖，實際得到 {len(images)} 張")
             outputs = []
@@ -809,7 +847,7 @@ def check_model_source(path):
 
 
 def generate(args):
-    from clapperboard import external_budget, work
+    from clapperboard import dependencies, external_budget, work
 
     brief = load(args.brief)
     if brief["model"] != "krea2":
@@ -827,12 +865,9 @@ def generate(args):
         raise ValueError(f"找不到 ComfyUI：{RUNTIME}")
     python = args.python or (DEFAULT_PYTHON if DEFAULT_PYTHON.is_file() else Path(sys.executable))
     model_root = args.model_root.resolve()
-    models = {key: str(model_root / value) for key, value in MODEL_FILES.items()} if not cloud else MODEL_FILES
-    if not cloud:
-        for path in models.values():
-            if not Path(path).is_file():
-                raise ValueError(f"找不到本機模型：{path}")
-            check_model_source(Path(path))
+    models = MODEL_FILES if cloud else dependencies.require(
+        "keyframe_render", preferred="krea2-turbo",
+        _roots=dependencies.execution_roots(model_root, runtime=RUNTIME))["files"]
     run = args.run.resolve()
     run.mkdir(parents=True)
     with exclusive(run / ".decision.lock"):
@@ -862,7 +897,7 @@ def generate_krea_candidate(args, brief, python, models, run, *, spec=None):
         result = cloud_visual.execute(spec, run, graph, "9", args.count, models=models, timeout=args.timeout)
     else:
         metrics = {}
-        with comfy_server(python.resolve(), args.model_root.resolve(), run, metrics=metrics) as base:
+        with comfy_server(python.resolve(), args.model_root.resolve(), run, model_files=models, metrics=metrics) as base:
             result = {"outputs": run_workflow(base, graph, run, args.count, args.timeout), "metrics": metrics}
     receipt = dict(schema=1, engine="comfy-cloud" if cloud else "comfyui", model="krea2",
                    purpose=FORMAL_VISUAL, models=models, params=params,
@@ -994,10 +1029,12 @@ def cli(argv=None):
     image.add_argument("--timeout", type=int, default=900)
     image.add_argument("--test-only", action="store_true", help="Isolate the image from formal reference adoption")
 
-    from clapperboard import cloud_visual, image_first, workflow_commands
+    from clapperboard import cloud_visual, image_first, upscale, workflow_commands
 
     image_first.add_image_command(commands)
     image_first.add_video_command(commands)
+    image_first.add_native_video_commands(commands)
+    upscale.add_command(commands)
     cloud_visual.add_command(commands)
     workflow_commands.add_command(commands)
     from clapperboard import character_consistency
@@ -1033,6 +1070,12 @@ def cli(argv=None):
             result = image_first.generate_shot_image(args)
         elif args.command == "shot-video":
             result = image_first.generate_shot_video(args)
+        elif args.command in ("wan-vace", "ltx25"):
+            result = image_first.run_native_video(args)
+        elif args.command == "upscale":
+            result = upscale.upscale_clip(args.source, args.output, method=args.method, width=args.width,
+                                          height=args.height, fps=args.fps, seed=args.seed, timeout=args.timeout,
+                                          allow_large=args.allow_large)
         elif args.command == "workflow":
             result = workflow_commands.cli(args)
         elif args.command == "cloud":
@@ -1041,7 +1084,7 @@ def cli(argv=None):
             result = character_consistency.review(args.run, args.endpoint, args.timeout)
         else:
             result = decide(args, facets)
-    except (OSError, ValueError, KeyError, TypeError, IndexError, ProduceError) as error:
+    except (OSError, ValueError, KeyError, TypeError, IndexError, ProduceError, subprocess.SubprocessError) as error:
         parser.exit(1, f"visual：{error}\n")
     print(json.dumps(result, ensure_ascii=False, indent=2))
 

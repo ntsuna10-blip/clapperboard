@@ -15,6 +15,8 @@
 
 感謝 Sfumato AI 的 Tela v0.4.11、Comfy-Org 的 ComfyUI v0.45.0，以及 MiniMax 和權重轉換與發布者。兩套引擎皆可由使用者同意後選配安裝，引擎與模型權重皆獨立於拍板發行包，各依其授權。
 
+感謝 ByteDance Seed 的 SeedVR2、`kopper` 的 RelayVSR、Black Forest Labs 的 FLUX 3 Image Klein、Qwen 團隊的 Qwen-Image-2.1 Turbo、Lightricks 的 LTX-2.5、Stability AI 的 Stable Audio 3 Small SFX、Google 的 T5Gemma、ZhengPeng7 的 BiRefNet，以及 Tencent Hunyuan 的 HunyuanVideo-Foley XL。感謝 Comfy Org 和 `phazei` 發布轉檔。這些權重由使用者另行取得，Qwen-Image-2.1 Turbo 在拍板中限明確同意的非商用用途。各權重授權及未決事項見 [模型來源表](THIRD_PARTY_LICENSES/models.md#optional-resolver-weights-in-320)。
+
 持久劇場的設計參考包括 Bazel Skyframe、OpenTimelineIO、OpenUSD、Graphiti、GraphRAG、LightRAG、RAPTOR、Fast Downward、TOON 與 LLMLingua。來源與各自授權見 THIRD_PARTY_LICENSES/research.md。
 
 詳細署名、來源網址、固定版本與條款見 THIRD_PARTY_LICENSES/README.md。實際 Git 作者見 CONTRIBUTORS。

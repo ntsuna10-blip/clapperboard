@@ -37,6 +37,13 @@ def run_fixture(role, root):
 
 
 class ObservedLaunchTest(unittest.TestCase):
+    def test_builtin_plan_uses_the_supplied_interpreter(self):
+        run = Path(__file__).parent
+        result = observed.plan({}, run, "observe", {"python": sys.executable})
+        self.assertEqual(result["cmd"][0], sys.executable)
+        with self.assertRaisesRegex(ValueError, "Observed Python runtime is missing"):
+            observed.plan({}, run, "observe", {"python": str(run / "missing-interpreter.exe")})
+
     def test_busy_gpu_does_not_start_worker_or_create_run(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -201,8 +201,10 @@ def _run_local(args, graph, run, inputs):
     cancelled = work.external_path(run, "cancel.request").is_file
     if cancelled():
         raise visual.WorkflowCancelled("本機執行已取消；請用新的執行 ID 重試")
-    model_root = args.model_root.resolve()
-    directories = {name: str(model_root / name / "_catalogue") for name in MODEL_FOLDERS}
+    from clapperboard import dependencies
+
+    model_root = dependencies.execution_roots(args.model_root,runtime=visual.RUNTIME)[0]
+    directories = {name: f"{name}/_catalogue" for name in MODEL_FOLDERS}
     python = args.python or visual.DEFAULT_PYTHON
     visual.save(state, {"state": "RUNNING"})
     from clapperboard.gpu import GPUQueueTimeout

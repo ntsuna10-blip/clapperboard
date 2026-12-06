@@ -44,11 +44,15 @@ def checked_node():
     return path
 
 
-def installed_models():
-    lora = (visual.RUNTIME / "models" / IDENTITY_MODELS["lora"]).resolve()
-    if not lora.is_file() or sha256(lora) != WEIGHT_SHA256:
+def installed_models(model_root=None):
+    from clapperboard import dependencies
+
+    result=dependencies.require("image_edit",preferred="krea2-identity-edit",accept_license=True,
+                                _roots=dependencies.execution_roots(model_root,runtime=visual.RUNTIME))
+    lora=Path(result["files"]["lora"])
+    if sha256(lora)!=WEIGHT_SHA256:
         raise ValueError(f"Krea2Edit requires the verified Identity Edit V2 weight at {lora}")
-    return IDENTITY_MODELS | {"lora": str(lora)}
+    return result["files"]
 
 
 def identity_workflow(images, prompt, width, height, seed, *, steps=8, ref_boost=2.0,

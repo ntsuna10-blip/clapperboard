@@ -1,5 +1,15 @@
 # 變更紀錄 / Changelog
 
+## 3.2.0（2026-12-06）
+
+- 資源解析：`clapperboard dependencies resolve <capability>` 依硬體、相容性、授權、品質與成本選擇候選，優先重用兩個模型根中的本機權重。加上 `--ensure` 可在授權確認後補齊缺項並驗證位元組數與 SHA-256。大型堆疊仍須 `--allow-large`，付費候選仍須作品預算授權。
+- 權重來源：37 筆工作流檔案記錄固定 revision、大小及授權來源。受限下載須經上游授權。FLUX 3 可重用已識別的本機同名 VAE 異版，生成收據記錄實際使用檔案的 SHA-256。
+- LTX-2.5：預設優先採用已釘選 SHA-256 的官方卷積 VAE，缺檔時用本機 diffusion VAE 的 tiled 解碼。
+- 影像編輯：`shot-image --noncommercial` 可確認 Qwen-Image-2.1 Turbo 的非商用用途。
+- Observed 啟動：內建 planner 驗證實際指定的 Python，其他 planner 按其指定的指令啟動。
+- Wave 2 預設：自動選擇 AI 放大時優先考慮 RelayVSR 2×，Lanczos 保留為忠實基線。關鍵影格沿用已採納路徑，FLUX.2 Klein 已用本機同名 VAE 異版實跑通過，FLUX 3 保留為候選，Qwen-Image-2.1 Turbo 限非商用測試。首尾幀影片優先採 Wan 14B FLF 加獨立混音，LTX-2.5 為可選原生音畫路徑。
+- 放大收據：新增牆鐘耗時與 GPU 租約量測，便於比較候選與追溯執行資源。
+
 ## 3.1.0（2026-12-06）
 
 - 引擎與模型：Studio 新增「引擎與模型」頁，顯示 ComfyUI 狀態、本機搜尋結果、手動指定與模型缺漏；CLI 對應 `clapperboard dependencies status|use-comfyui|install-comfyui|download-model`。

@@ -2,7 +2,7 @@ cff-version: "1.2.0"
 message: "If you cite the Clapperboard software, please use this metadata and record the Git revision you used."
 type: software
 license: GPL-3.0-only
-version: "3.1.0"
+version: "3.2.0"
 date-released: "2026-12-06"
 title: "Clapperboard — AI-Native Filmmaking System"
 abstract: "拍板 is a local filmmaking system for storyboard production, editorial review, and receipt-backed delivery."

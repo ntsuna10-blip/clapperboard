@@ -45,13 +45,15 @@ class TestDoctorProbes(unittest.TestCase):
             model = root / ai_review.MODEL_RELATIVE_PATH
             model.parent.mkdir(parents=True)
             model.write_bytes(b"weights")
-            from clapperboard.visual import MODEL_FILES
-            image_weight = root / next(iter(MODEL_FILES.values()))
+            image_weight = root / "diffusion_models/local-unpinned.safetensors"
             image_weight.parent.mkdir()
             image_weight.write_bytes(b"untrusted baseline")
             with (patch.dict(os.environ, {"CLAPPERBOARD_MODELS": str(root)}),
                   patch.object(ai_review, "DEFAULT_MODEL_SHA256", ai_review.sha256(model)),
-                  patch.object(ai_review, "DEFAULT_MODEL_SIZE", model.stat().st_size)):
+                  patch.object(ai_review, "DEFAULT_MODEL_SIZE", model.stat().st_size),
+                  patch.dict("clapperboard.visual.MODEL_FILES", {"unet_name": "diffusion_models/local-unpinned.safetensors"}),
+                  patch("clapperboard.comfy_locate.configured", return_value=(root / "unused-comfy", root / "python")),
+                  patch("clapperboard.ace_step.RUNTIME", root / "unused-ace")):
                 cheap = diagnose.probe_models(verify_hash=False)
                 verified = diagnose.probe_models(verify_hash=True)
                 model.write_bytes(b"tamper!")

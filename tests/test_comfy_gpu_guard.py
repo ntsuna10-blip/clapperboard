@@ -16,6 +16,55 @@ from clapperboard import gpu, gpu_process, headless, plugins, produce, visual, w
 from gpu_fixture import isolated_gpu
 
 
+class TestComfyResourceWiring(unittest.TestCase):
+    def test_command_maps_both_roots_and_keeps_cross_root_slots(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            runtime = root / "comfy"
+            models = root / "shared"
+            with patch.object(visual, "RUNTIME", runtime):
+                visual.comfy_command(
+                    root / "python",
+                    models,
+                    root,
+                    8765,
+                    {"unet": str(runtime / "models/diffusion_models/fixture.safetensors")},
+                )
+            paths = json.loads((root / "models.yaml").read_bytes())
+            self.assertEqual(paths["clapperboard"]["base_path"], str(models))
+            self.assertEqual(paths["clapperboard_runtime"]["base_path"], str(runtime / "models"))
+            self.assertEqual(
+                paths["clapperboard"]["diffusion_models"].splitlines(),
+                [str(runtime / "models/diffusion_models"), str(models / "diffusion_models")],
+            )
+
+    def test_server_frees_models_before_terminating_mock_process(self):
+        from unittest.mock import Mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            process = Mock()
+            process.poll.return_value = None
+            events = []
+
+            def request(url, body=None, **kwargs):
+                events.append((url.rsplit("/", 1)[-1], body))
+                return {}
+
+            process.terminate.side_effect = lambda: events.append(("terminate", None))
+            with (
+                patch.object(visual.subprocess, "Popen", return_value=process),
+                patch.object(visual, "request_json", side_effect=request),
+            ):
+                with visual.comfy_server(Path("python"), Path(tmp) / "weights", Path(tmp), cpu=True):
+                    pass
+            self.assertEqual(
+                events,
+                [("system_stats", None), ("free", {"unload_models": True, "free_memory": True}), ("terminate", None)],
+            )
+
+
 class TestManagedGpuProcess(unittest.TestCase):
     def test_guarded_session_and_legacy_lease_contend_for_one_guard(self):
         with tempfile.TemporaryDirectory() as directory, isolated_gpu(Path(directory)):

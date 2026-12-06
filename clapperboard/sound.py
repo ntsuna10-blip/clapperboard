@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import time
 
 from clapperboard import audio_check, gpu_process, headless, plugins, scene_plan, work
@@ -195,6 +196,104 @@ def render_score(run, spec, record, record_path, backend, *, lease):
     record["status"] = "OUTPUT_PRODUCED"
 
 
+def sfx_resources():
+    from clapperboard import dependencies
+
+    return dependencies.resolve("audio_sfx", preferred="stable-audio-3-sfx")
+
+
+def mix_delivery(video, wav, output_dir, *, gain_db=0.0, timeout=120):
+    from clapperboard.upscale import _video_probe
+
+    video, wav = Path(video).resolve(strict=True), Path(wav).resolve(strict=True)
+    if wav.suffix.lower() != ".wav" or video.suffix.lower() != ".mp4" or not math.isfinite(gain_db):
+        raise ValueError("Mix delivery requires an MP4, a WAV, and finite gain")
+    run = Path(output_dir).resolve()
+    run.mkdir(parents=True)
+    expected = _video_probe(video, timeout)
+    source_hashes = {
+        "video": {"path": str(video), "sha256": sha256(video)},
+        "audio": {"path": str(wav), "sha256": sha256(wav)},
+    }
+    filters = f"[1:a]volume={gain_db:g}dB,apad[added]"
+    if audio_check.has_audio(video):
+        filters += ";[0:a][added]amix=inputs=2:duration=longest:normalize=0[mix]"
+        audio = "[mix]"
+    else:
+        audio = "[added]"
+    output = run / "video.mp4"
+    with TemporaryDirectory(dir=run) as tmp:
+        mixed = Path(tmp) / "video.mp4"
+        subprocess.run(
+            [
+                str(FFMPEG),
+                "-nostdin",
+                "-v",
+                "error",
+                "-i",
+                str(video),
+                "-i",
+                str(wav),
+                "-filter_complex",
+                filters,
+                "-map",
+                "0:v:0",
+                "-map",
+                audio,
+                "-c:v",
+                "copy",
+                "-c:a",
+                "aac",
+                "-shortest",
+                "-movflags",
+                "+faststart",
+                str(mixed),
+            ],
+            check=True,
+            capture_output=True,
+            timeout=timeout,
+        )
+        observed = _video_probe(mixed, timeout)
+        if any(expected[k] != observed[k] for k in ("width", "height", "codec_name", "nb_read_frames")):
+            raise ValueError("Mixed delivery changed the video stream or its frame count")
+        subprocess.run(
+            [
+                str(FFMPEG),
+                "-nostdin",
+                "-v",
+                "error",
+                "-xerror",
+                "-i",
+                str(mixed),
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0",
+                "-f",
+                "null",
+                "-",
+            ],
+            check=True,
+            capture_output=True,
+            timeout=timeout,
+        )
+        if any(sha256(Path(item["path"])) != item["sha256"] for item in source_hashes.values()):
+            raise ValueError("Mix inputs changed during execution")
+        loudness = audio_check.measure(mixed)
+        mixed.replace(output)
+    receipt = {
+        "schema": "clapperboard-delivery-mix/1",
+        "inputs": source_hashes,
+        "gain_db": gain_db,
+        "full_decode": "PASS",
+        "frames": int(observed["nb_read_frames"]),
+        "loudness": loudness,
+        "output": {"path": str(output), "sha256": sha256(output)},
+    }
+    write_json(run / "receipt.json", receipt)
+    return receipt
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="clapperboard sound")
     actions = parser.add_subparsers(dest="action", required=True)
@@ -205,10 +304,22 @@ def main(argv=None):
         if name == "generate":
             command.add_argument("--seed", type=int, default=1701)
             command.add_argument("--wait-gpu", type=float, default=PATIENT, metavar="SECONDS")
+    actions.add_parser("sfx-status")
+    mix = actions.add_parser("mix-delivery")
+    mix.add_argument("video", type=Path)
+    mix.add_argument("wav", type=Path)
+    mix.add_argument("output", type=Path)
+    mix.add_argument("--gain-db", type=float, default=0.0)
     args = parser.parse_args(argv)
     try:
-        result = (run_score(args.work, args.run_id, args.seed, args.wait_gpu) if args.action == "generate"
-                  else receipt(args.work, args.run_id))
+        if args.action == "mix-delivery":
+            result = mix_delivery(args.video, args.wav, args.output, gain_db=args.gain_db)
+        elif args.action == "sfx-status":
+            result = sfx_resources()
+        elif args.action == "generate":
+            result = run_score(args.work, args.run_id, args.seed, args.wait_gpu)
+        else:
+            result = receipt(args.work, args.run_id)
     except (OSError, ValueError, KeyError, ProduceError, subprocess.SubprocessError) as exc:
         print(f"FAILED: {exc}", file=sys.stderr)
         return 1

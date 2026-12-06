@@ -1856,6 +1856,9 @@ def dependencies_page(token, *, result=None):
             f'<form class="toolbar" action="/dependencies" method="post">{hidden({"token": token, "action": "install-tela"})}'
             '<label><input type="checkbox" name="consent" value="yes" required> 已閱讀並同意 Tela 與 MiniMax-H3 授權</label>'
             '<button>安裝 Tela</button></form>')
+    capabilities = "".join(
+        f'<li>{escape(name)} ? {escape(item["id"])} ? {"就緒" if item["status"] == "READY" else "未就緒"}</li>'
+        for name, item in info.get("capabilities", {}).items())
     profiles = "".join(
         f'<li>{escape(name)} · {"齊全" if p["available"] else "缺 " + str(len(p["missing_or_invalid"])) + " 個權重"}</li>'
         for name, p in info["profiles"].items())

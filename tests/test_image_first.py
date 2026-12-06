@@ -2,10 +2,43 @@ import tempfile
 import unittest
 from argparse import Namespace
 from pathlib import Path
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from unittest.mock import Mock, patch
 
 from clapperboard import art_direction, visual
+
+
+class LocalModelProvenanceTests(unittest.TestCase):
+    def test_execute_hashes_bytes_from_resolved_local_variant(self):
+        from hashlib import sha256
+        from clapperboard import dependencies, image_first
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "main.py").touch()
+            payload = b"distinct local VAE"
+            vae = root / "flux2-vae.safetensors"
+            vae.write_bytes(payload)
+            args = Namespace(python=Path(__file__), model_root=root, timeout=1)
+            resources = {
+                "runtime_flags": {"ram_mib": None},
+                "model_artifacts": {"vae": {"source": "local_variant", "size": len(payload)}},
+            }
+            with (
+                patch.object(visual, "RUNTIME", root),
+                patch.object(dependencies, "models_root", return_value=root),
+                patch.object(visual, "check_model_source"),
+                patch.object(visual, "comfy_server", return_value=nullcontext("fixture")) as server,
+                patch.object(visual, "run_workflow", return_value=[]),
+            ):
+                receipt = image_first.execute(
+                    args, root / "run", {"vae": str(vae)}, [], lambda inputs: ({}, "out"),
+                    {"seed": 42}, resources=resources,
+                )
+            self.assertEqual(server.call_args.kwargs["model_files"]["vae"], vae)
+            self.assertEqual(receipt["model_artifacts"]["vae"]["source"], "local_variant")
+            self.assertEqual(receipt["model_artifacts"]["vae"]["sha256"], sha256(payload).hexdigest())
+            self.assertEqual(receipt["model_sha256"]["vae"], sha256(payload).hexdigest())
 
 
 class MotionControlAdmissionTests(unittest.TestCase):
@@ -364,3 +397,62 @@ class CroppedAnchorTests(unittest.TestCase):
         node, = [row["inputs"] for row in graph.values() if row["class_type"] == "ImageCropV2"]
         self.assertEqual(node["crop_region"], crop)
         self.assertEqual(graph[node["image"][0]]["inputs"]["image"], "appearance.png")
+
+class NativeGraphSchemaTests(unittest.TestCase):
+    def test_flux_and_qwen_dynamic_reference_keys_match_installed_schema(self):
+        from clapperboard import image_first
+
+        models = {"unet": "model.safetensors", "clip": "encoder.safetensors", "vae": "vae.safetensors"}
+        flux, _ = image_first.flux3_klein_workflow(["a.png", "b.png"], "frame", 640, 384, 1, models=models)
+        qwen, _ = image_first.qwen_image_21_workflow(["a.png", "b.png"], "frame", 640, 384, 1, models=models)
+        flux_node = next(node for node in flux.values() if node["class_type"] == "ReferenceMultiLatent")
+        qwen_node = next(node for node in qwen.values() if node["class_type"] == "TextEncodeQwenImage21")
+        self.assertEqual(
+            [k for k in flux_node["inputs"] if k.startswith("images.")], ["images.image0", "images.image1"]
+        )
+        self.assertEqual(
+            [k for k in qwen_node["inputs"] if k.startswith("images.")], ["images.image_1", "images.image_2"]
+        )
+        self.assertIn("negative", flux_node["inputs"])
+        runtime = Path(__file__).resolve().parents[1] / "runtime/comfyui-v0.45.0"
+        self.assertIn(
+            'names = [f"{prefix}{i}" for i in range(max)]',
+            (runtime / "comfy_api/latest/_io.py").read_text(encoding="utf-8"),
+        )
+        self.assertIn('prefix="image"', (runtime / "comfy_extras/nodes_edit_model.py").read_text(encoding="utf-8"))
+        self.assertIn('f"image_{i}"', (runtime / "comfy_extras/nodes_qwen.py").read_text(encoding="utf-8"))
+
+    def test_vace_and_ltx_use_native_ports_and_required_output(self):
+        from clapperboard import image_first
+
+        models = {
+            "unet": "model.safetensors",
+            "clip": "encoder.safetensors",
+            "vae": "vae.safetensors",
+            "video_vae": "video.safetensors",
+            "audio_vae": "audio.safetensors",
+        }
+        vace, output = image_first.wan_vace_patch_workflow(
+            "source.mp4", "masks.mp4", "patch", 640, 384, 32, 1, models=models
+        )
+        nodes = {node["class_type"]: node["inputs"] for node in vace.values()}
+        self.assertIn("control_video", nodes["WanVaceToVideo"])
+        self.assertIn("control_masks", nodes["WanVaceToVideo"])
+        self.assertIn("trim_amount", nodes["TrimVideoLatent"])
+        self.assertEqual(nodes["ImageFromBatch"]["length"], 32)
+        self.assertEqual(vace[output]["class_type"], "SaveImage")
+        for mode in ("conv", "tiled_diffusion"):
+            graph, output = image_first.ltx25_flf_av_workflow(
+                ["first.png", "last.png"], "motion", 640, 384, 33, 24, 1, models=models, vae_mode=mode
+            )
+            nodes = {node["class_type"]: node["inputs"] for node in graph.values()}
+            self.assertEqual(
+                [node["inputs"]["frame_idx"] for node in graph.values() if node["class_type"] == "LTXVAddGuide"],
+                [0, -1],
+            )
+            self.assertIn("audio_vae", nodes["LTXVAudioVAEDecode"])
+            self.assertIn("audio", nodes["CreateVideo"])
+            self.assertEqual(graph[output]["inputs"]["format.codec"], "h264")
+            self.assertEqual("VAEDecodeTiled" in nodes, mode == "tiled_diffusion")
+            if mode == "tiled_diffusion":
+                self.assertEqual(nodes["VAEDecodeTiled"]["temporal_overlap"], 16)

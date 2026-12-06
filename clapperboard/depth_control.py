@@ -32,10 +32,15 @@ MODELS = {
 
 def verify_installation(models_directory):
     """Return provenance only after both weights and license texts match the pins."""
-    root = Path(models_directory)
+    from clapperboard import dependencies
+
+    roots = dependencies.model_search_roots(models_directory)
     installed = {}
     for name, model in MODELS.items():
-        weight = root / model["path"]
+        weight = next((root / model["path"] for root in roots if (root / model["path"]).is_file()),
+                      roots[0] / model["path"])
+        weight = dependencies.safe_model_path(weight)
+        root = next(root for root in roots if weight.is_relative_to(root))
         license_file = weight.with_name(weight.name + ".LICENSE.txt")
         for label, path, expected in (("weight", weight, model["sha256"]),
                                       ("license", license_file, model["license_sha256"])):

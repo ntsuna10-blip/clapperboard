@@ -147,7 +147,10 @@ def check_model_supply_chain(
 
 
 def default_model_path(tools: Path | None = None, root: Path = ROOT) -> Path:
-    return models_root(tools, root) / MODEL_RELATIVE_PATH
+    from clapperboard import dependencies
+
+    return dependencies.installed_model(MODEL_RELATIVE_PATH, primary=models_root(tools, root),
+                                        runtime=dependencies.comfy_locate.configured(root)[0],check_source=False)
 
 
 def preflight(

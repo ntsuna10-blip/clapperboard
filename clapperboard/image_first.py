@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 import time
 
 from clapperboard import (
-    art_direction, cloud_visual, external_budget, motion_controls, object_continuity, scene_builder,
+    art_direction, cloud_visual, dependencies, external_budget, motion_controls, object_continuity, scene_builder,
     scene_state, upscale, visual, work,
 )
 from clapperboard.produce import ProduceError, _lock_guard, sha256
@@ -53,6 +53,162 @@ def klein_workflow(images, prompt, width, height, seed, *, crops=None):
     return graph, output[0]
 
 
+def _sample(graph, model, positive, negative, latent, seed, *, steps=8, cfg=1.0):
+    return add_node(
+        graph,
+        "KSampler",
+        model=model,
+        positive=positive,
+        negative=negative,
+        latent_image=latent,
+        seed=seed,
+        steps=steps,
+        cfg=cfg,
+        sampler_name="euler",
+        scheduler="simple",
+        denoise=1.0,
+    )
+
+
+def _image_references(graph, images, key, *, crops=None):
+    refs = {}
+    for index, path in enumerate(images):
+        pixels = add_node(graph, "LoadImage", image=path)
+        if crops and crops[index]:
+            pixels = add_node(graph, "ImageCropV2", image=pixels, crop_region=crops[index])
+        refs[key(index)] = pixels
+    return refs
+
+
+def _save_image(graph, latent, vae, prefix):
+    pixels = add_node(graph, "VAEDecode", samples=latent, vae=vae)
+    output = add_node(graph, "SaveImage", images=pixels, filename_prefix=prefix)
+    return graph, output[0]
+
+
+def flux3_klein_workflow(images, prompt, width, height, seed, *, models, crops=None):
+    graph = {}
+    model, clip, vae = loaders(graph, models, "flux3")
+    pos = add_node(graph, "CLIPTextEncode", clip=clip, text=prompt)
+    neg = add_node(graph, "ConditioningZeroOut", conditioning=pos)
+    if images:
+        refs = _image_references(graph, images, lambda n: f"images.image{n}", crops=crops)
+        pos = add_node(
+            graph, "ReferenceMultiLatent", positive=pos, negative=neg, vae=vae, resolution="keep resolution", **refs
+        )
+        neg = [pos[0], 1]
+    latent = add_node(graph, "EmptyFlux2LatentImage", width=width, height=height, batch_size=1)
+    return _save_image(graph, _sample(graph, model, pos, neg, latent, seed), vae, "flux3-shot")
+
+
+def qwen_image_21_workflow(images, prompt, width, height, seed, *, models, crops=None, negative_prompt=""):
+    if len(images) > 16:
+        raise ValueError("Qwen Image 2.1 accepts at most 16 reference images")
+    graph = {}
+    model, clip, vae = loaders(graph, models, "qwen_image")
+    refs = _image_references(graph, images, lambda n: f"images.image_{n + 1}", crops=crops)
+    pos = add_node(
+        graph,
+        "TextEncodeQwenImage21",
+        clip=clip,
+        prompt=prompt,
+        negative_prompt=negative_prompt,
+        vae=vae,
+        resolution=1024,
+        **refs,
+    )
+    latent = add_node(graph, "EmptySD3LatentImage", width=width, height=height, batch_size=1)
+    return _save_image(graph, _sample(graph, model, pos, [pos[0], 1], latent, seed), vae, "qwen-shot")
+
+
+def wan_vace_patch_workflow(video, masks, prompt, width, height, frames, seed, *, models, steps=20):
+    graph = {}
+    model, clip, vae = loaders(graph, models, "wan")
+    pixels = upscale._video_pixels(graph, video)
+    mask_pixels = upscale._video_pixels(graph, masks)
+    mask = add_node(graph, "ImageToMask", image=mask_pixels, channel="red")
+    pos = add_node(graph, "CLIPTextEncode", clip=clip, text=prompt)
+    neg = add_node(graph, "ConditioningZeroOut", conditioning=pos)
+    condition = add_node(
+        graph,
+        "WanVaceToVideo",
+        positive=pos,
+        negative=neg,
+        vae=vae,
+        width=width,
+        height=height,
+        length=aligned_frames(frames),
+        batch_size=1,
+        strength=1.0,
+        control_video=pixels,
+        control_masks=mask,
+    )
+    out = _sample(graph, model, condition, [condition[0], 1], [condition[0], 2], seed, steps=steps)
+    trimmed = add_node(graph, "TrimVideoLatent", samples=out, trim_amount=[condition[0], 3])
+    image = add_node(graph, "VAEDecode", samples=trimmed, vae=vae)
+    capped = add_node(graph, "ImageFromBatch", image=image, batch_index=0, length=frames)
+    node = add_node(graph, "SaveImage", images=capped, filename_prefix="vace-patch")
+    return graph, node[0]
+
+
+def ltx25_flf_av_workflow(images, prompt, width, height, frames, fps, seed, *, models, vae_mode):
+    if len(images) != 2 or frames < 9 or (frames - 1) % 8 or vae_mode not in ("conv", "tiled_diffusion"):
+        raise ValueError("LTX FLF needs two anchors, 8n+1 frames and an explicit VAE mode")
+    graph = {}
+    model, clip, vae = loaders(graph, {**models, "vae": models["video_vae"]}, "ltxv")
+    audio_vae = add_node(graph, "VAELoader", vae_name=Path(models["audio_vae"]).name)
+    pos = add_node(graph, "CLIPTextEncode", clip=clip, text=prompt)
+    neg = add_node(graph, "ConditioningZeroOut", conditioning=pos)
+    latent = add_node(graph, "EmptyLTXVLatentVideo", width=width, height=height, length=frames, batch_size=1)
+    for frame, path in zip((0, -1), images):
+        image = add_node(graph, "LoadImage", image=path)
+        image = add_node(graph, "LTXVPreprocess", image=image, img_compression=35)
+        pos = add_node(
+            graph,
+            "LTXVAddGuide",
+            positive=pos,
+            negative=neg,
+            vae=vae,
+            latent=latent,
+            image=image,
+            frame_idx=frame,
+            strength=0.7,
+        )
+        neg, latent = [pos[0], 1], [pos[0], 2]
+    audio = add_node(
+        graph, "LTXVEmptyLatentAudio", frames_number=frames, frame_rate=float(fps), batch_size=1, audio_vae=audio_vae
+    )
+    combined = add_node(graph, "LTXVConcatAVLatent", video_latent=latent, audio_latent=audio)
+    cond = add_node(graph, "LTXVConditioning", positive=pos, negative=neg, frame_rate=float(fps))
+    noise = add_node(graph, "RandomNoise", noise_seed=seed)
+    sigmas = add_node(
+        graph, "ManualSigmas", sigmas="1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0"
+    )
+    sampler = add_node(graph, "SamplerEulerAncestral", eta=1.0, s_noise=1.0)
+    guide = add_node(
+        graph, "LTXVDualCFGGuider", model=model, positive=cond, negative=[cond[0], 1], video_cfg=3.0, audio_cfg=7.0
+    )
+    sampled = add_node(
+        graph, "SamplerCustomAdvanced", noise=noise, guider=guide, sampler=sampler, sigmas=sigmas, latent_image=combined
+    )
+    separate = add_node(graph, "LTXVSeparateAVLatent", av_latent=sampled)
+    crop = add_node(graph, "LTXVCropGuides", positive=cond, negative=[cond[0], 1], latent=separate)
+    tiled = (
+        dict(tile_size=512, overlap=64, temporal_size=64, temporal_overlap=16) if vae_mode == "tiled_diffusion" else {}
+    )
+    pixels = add_node(graph, "VAEDecodeTiled" if tiled else "VAEDecode", samples=[crop[0], 2], vae=vae, **tiled)
+    audio = add_node(graph, "LTXVAudioVAEDecode", samples=[separate[0], 1], audio_vae=audio_vae)
+    video = add_node(graph, "CreateVideo", images=pixels, audio=audio, fps=float(fps))
+    output = add_node(
+        graph, "SaveVideo", video=video, filename_prefix="ltx-flf", format="mp4", **{"format.codec": "h264"}
+    )
+    return graph, output[0]
+
+
+def aligned_frames(frames):
+    return ((frames - 1 + 3) // 4) * 4 + 1
+
+
 def gpu_sample(program):
     if not program:
         return None
@@ -64,7 +220,20 @@ def gpu_sample(program):
         return None
 
 
-def execute(args, run, models, references, graph_builder, params, *, count=1, custom_node=None, spec=None):
+def execute(
+    args,
+    run,
+    models,
+    references,
+    graph_builder,
+    params,
+    *,
+    count=1,
+    custom_node=None,
+    spec=None,
+    resources=None,
+    kind="image",
+):
     python = args.python or visual.DEFAULT_PYTHON
     cloud = external_budget.visual_backend(spec or {}) == "comfy-cloud"
     if cloud and custom_node is not None:
@@ -73,15 +242,56 @@ def execute(args, run, models, references, graph_builder, params, *, count=1, cu
         raise ValueError("Local ComfyUI or its Python runtime is missing")
     if args.timeout < 1 or not 0 <= params["seed"] < 2**64:
         raise ValueError("A positive timeout and uint64 seed are required")
-    paths = ({} if cloud else {key: args.model_root.resolve() / value for key, value in models.items()})
+    if not cloud and resources is None:
+        existing = (
+            (KLEIN, "image_edit", "flux2-klein-4b"),
+            (WAN, "video_i2v", "wan2.2-5b"),
+            (WAN_FLF, "video_flf", "wan2.2-14b-flf"),
+        )
+        for defaults, capability, candidate in existing:
+            if all(models.get(name) == value for name, value in defaults.items()):
+                resources = dependencies.require(
+                    capability,
+                    preferred=candidate,
+                    allow_large=getattr(args, "allow_large", False),
+                    _roots=dependencies.execution_roots(args.model_root, runtime=visual.RUNTIME),
+                )
+                models = {**models, **resources["files"]}
+                break
+    roots = [] if cloud else dependencies.execution_roots(args.model_root, runtime=visual.RUNTIME)
+    paths = {}
     model_hashes = {}
-    for key, path in paths.items():
-        if key == "upscale":
-            if path != upscale.checked_weight():
-                raise ValueError("Unexpected RealESRGAN model path")
-        else:
-            visual.check_model_source(path)
-        model_hashes[key] = sha256(path)
+    model_artifacts = {}
+    if not cloud:
+        for key, value in models.items():
+            raw = Path(value)
+            path = (
+                dependencies.safe_model_path(raw)
+                if raw.is_absolute()
+                else dependencies._model_file({"path": value}, roots, source_check=False)[0]
+            )
+            if path is None:
+                raise ValueError(f"Missing local model: {value}")
+            if key == "upscale":
+                upscale.checked_weight(path)
+            else:
+                visual.check_model_source(path)
+            paths[key] = path
+            model_hashes[key] = sha256(path)
+            artifact = (resources or {}).get("model_artifacts", {}).get(key, {})
+            if artifact:
+                model_artifacts[key] = {**artifact, "sha256": model_hashes[key]}
+                if expected := artifact.get("expected_sha256"):
+                    model_artifacts[key]["upstream_match"] = model_hashes[key] == expected
+    ram_mib = None
+    if not cloud:
+        total = sum(path.stat().st_size for path in set(paths.values()))
+        if total > dependencies.REGULAR_WEIGHTS:
+            if not getattr(args, "allow_large", False):
+                raise ValueError("Combined graph weights exceed 64 GB; use --allow-large")
+            ram_mib = dependencies.LARGE_RAM_MIB
+        if resources:
+            ram_mib = ram_mib or resources["runtime_flags"]["ram_mib"]
     if cloud:
         cloud_visual.require_work_sources(spec, references)
     run.mkdir(parents=True, exist_ok=cloud)
@@ -103,31 +313,68 @@ def execute(args, run, models, references, graph_builder, params, *, count=1, cu
     if cloud:
         cloud_visual.save_workflow(path, graph)
         started = time.monotonic()
-        result = cloud_visual.execute(spec, run, graph, output, count,
-                                      inputs=cloud_visual.input_bindings(graph, run),
-                                      models=models, timeout=args.timeout)
-        return {"schema": 1, "engine": "comfy-cloud", "purpose": visual.FORMAL_VISUAL,
-                "models": result["cloud"]["models"], "model_sha256": {}, "references": references,
-                "params": params, "workflow_sha256": sha256(path), **result,
-                "metrics": {"elapsed_seconds": round(time.monotonic() - started, 2),
-                            "peak_gpu_used_mib": None, "gpu_baseline_mib": None},
-                "decision": {"state": "PENDING", "locks": {}}}
+        result = cloud_visual.execute(
+            spec,
+            run,
+            graph,
+            output,
+            count,
+            inputs=cloud_visual.input_bindings(graph, run),
+            models=models,
+            timeout=args.timeout,
+        )
+        return {
+            "schema": 1,
+            "engine": "comfy-cloud",
+            "purpose": visual.FORMAL_VISUAL,
+            "models": result["cloud"]["models"],
+            "model_sha256": {},
+            "references": references,
+            "params": params,
+            "workflow_sha256": sha256(path),
+            **result,
+            "metrics": {
+                "elapsed_seconds": round(time.monotonic() - started, 2),
+                "peak_gpu_used_mib": None,
+                "gpu_baseline_mib": None,
+            },
+            "decision": {"state": "PENDING", "locks": {}},
+        }
     visual.save(path, graph)
     started = time.monotonic()
     metrics = {}
     try:
-        with visual.comfy_server(python.resolve(), args.model_root.resolve(), run, model_files=models,
-                                 custom_node=custom_node, metrics=metrics) as base:
-            outputs = visual.run_workflow(base, graph, run, count, args.timeout, output=output)
+        with visual.comfy_server(
+            python.resolve(),
+            args.model_root.resolve(),
+            run,
+            model_files=paths,
+            custom_node=custom_node,
+            metrics=metrics,
+            ram_mib=ram_mib,
+        ) as base:
+            outputs = visual.run_workflow(base, graph, run, count, args.timeout, output=output, kind=kind)
     finally:
-        metrics.update(elapsed_seconds=round(time.monotonic() - started, 2),
-                       peak_gpu_used_mib=metrics.get("peak_vram_mib"),
-                       gpu_baseline_mib=metrics.get("initial_vram_mib"))
+        metrics.update(
+            elapsed_seconds=round(time.monotonic() - started, 2),
+            peak_gpu_used_mib=metrics.get("peak_vram_mib"),
+            gpu_baseline_mib=metrics.get("initial_vram_mib"),
+        )
         visual.save(run / "metrics.json", metrics)
-    return {"schema": 1, "engine": "comfyui", "purpose": visual.FORMAL_VISUAL,
-            "models": {key: str(path) for key, path in paths.items()}, "model_sha256": model_hashes,
-            "references": references, "params": params, "workflow_sha256": sha256(path),
-            "metrics": metrics, "outputs": outputs, "decision": {"state": "PENDING", "locks": {}}}
+    return {
+        "schema": 1,
+        "engine": "comfyui",
+        "purpose": visual.FORMAL_VISUAL,
+        "models": {key: str(path) for key, path in paths.items()},
+        "model_sha256": model_hashes,
+        "model_artifacts": model_artifacts,
+        "references": references,
+        "params": params,
+        "workflow_sha256": sha256(path),
+        "metrics": metrics,
+        "outputs": outputs,
+        "decision": {"state": "PENDING", "locks": {}},
+    } | ({"resources": resources} if resources else {})
 
 
 def generation_options(parser):
@@ -135,6 +382,7 @@ def generation_options(parser):
     parser.add_argument("--model-root", type=Path, default=models_root())
     parser.add_argument("--seed", type=int)
     parser.add_argument("--timeout", type=int, default=1800)
+    parser.add_argument("--allow-large", action="store_true")
 
 
 def add_image_command(commands):
@@ -151,9 +399,11 @@ def add_image_command(commands):
     image.add_argument("--brief", type=Path, required=True, help="出圖 brief JSON")
     image.add_argument("--run", type=Path, required=True, help="候選圖與收據輸出目錄")
     image.add_argument("--test-anchor", type=Path, help="使用 TEST_ONLY 人物錨點，生成結果與正式採納隔離")
-    image.add_argument("--provider", choices=("klein", "krea2edit"),
+    image.add_argument("--provider", choices=("auto", "klein", "flux3", "qwen21", "krea2edit"),
                        help="覆寫 production.shot_image_provider（預設 Klein）。"
                             "Krea2Edit V2 僅限非商用 TEST_ONLY，須提供 --test-anchor")
+    image.add_argument("--noncommercial", action="store_true",
+                       help="Accept the Qwen Research License for noncommercial use")
     generation_options(image)
 
 
@@ -170,12 +420,16 @@ def generate_shot_image(args):
     direction = art_direction.active(spec)
     test_anchor = getattr(args, "test_anchor", None)
     provider = getattr(args, "provider", None) or spec["production"].get("shot_image_provider", "klein")
-    if provider not in ("klein", "krea2edit"):
+    if provider not in ("auto", "klein", "flux3", "qwen21", "krea2edit"):
         raise ValueError(f"Unsupported shot image provider: {provider}")
     if provider == "krea2edit" and not test_anchor:
         raise ValueError("Krea2Edit Identity V2 is restricted to noncommercial TEST_ONLY use; provide --test-anchor")
     if provider == "krea2edit" and cloud:
         raise ValueError("Krea2Edit requires a local custom node; select local ComfyUI")
+    if cloud and provider not in ("auto", "klein"):
+        raise ValueError("The selected provider requires the local ComfyUI node catalog")
+    if cloud and provider == "auto":
+        provider = "klein"
     authority = object_continuity.current_plan(work.manifest_path(args.work).parent.resolve(), spec)
     shot = next((row for row in authority.get("shots", ()) if row["id"] == args.shot), {})
     if object_continuity.for_shot(authority, args.shot) or scene_state.requires_scoped_generation(shot):
@@ -212,10 +466,37 @@ def generate_shot_image(args):
     if provider == "krea2edit":
         from clapperboard import krea_edit
 
-        result = execute(args, args.run.resolve(), krea_edit.installed_models(), references,
+        result = execute(args, args.run.resolve(), krea_edit.installed_models(args.model_root), references,
                          lambda images: krea_edit.identity_workflow(images, prompt, width, height, seed),
                          params | {"steps": 8}, custom_node=krea_edit.checked_node())
         result.update(model="krea2-identity-edit-v2", license=krea_edit.LICENSE)
+    elif provider in ("auto", "flux3", "qwen21"):
+        candidates = {"flux3": "flux3-klein-distilled", "qwen21": "qwen-image-2.1-turbo", "klein": "flux2-klein-4b"}
+        resources = dependencies.require(
+            "image_edit",
+            preferred=candidates.get(provider),
+            _compatible=tuple(candidates.values()),
+            accept_license=getattr(args, "noncommercial", False),
+            allow_large=getattr(args, "allow_large", False),
+            _roots=dependencies.execution_roots(args.model_root, runtime=visual.RUNTIME),
+        )
+        models = resources["files"]
+        builder = {"flux3-klein-distilled": flux3_klein_workflow, "qwen-image-2.1-turbo": qwen_image_21_workflow}.get(
+            resources["id"]
+        )
+        crops = [item.get("crop") for item in references]
+
+        def graph(images):
+            return (
+                builder(images, prompt, width, height, seed, models=models, crops=crops)
+                if builder
+                else klein_workflow(images, prompt, width, height, seed, crops=crops)
+            )
+
+        result = execute(args, args.run.resolve(), models, references, graph, params, resources=resources)
+        result["model"] = resources["id"]
+        if resources["id"] == "qwen-image-2.1-turbo":
+            result["license"] = resources["license"] | {"use": "noncommercial"}
     else:
         result = execute(args, args.run.resolve(), KLEIN, references,
                          lambda images: klein_workflow(images, prompt, width, height, seed,
@@ -270,7 +551,7 @@ def wan_workflow(image, prompt, width, height, frames, seed, *, steps=20, output
     pixels = add_node(graph, "VAEDecode", samples=samples, vae=vae)
     if aligned != frames:
         pixels = add_node(graph, "ImageFromBatch", image=pixels, batch_index=0, length=frames)
-    pixels = upscale.output_pixels(graph, pixels, (width, height), output_size, output_scale)
+    pixels = upscale.output_pixels(graph, pixels, (width, height), output_size, output_scale, seed=seed)
     output = add_node(graph, "SaveImage", images=pixels, filename_prefix="frame")
     return graph, output[0]
 
@@ -313,7 +594,7 @@ def wan_flf_workflow(images, prompt, width, height, frames, seed, *, steps=20, o
         pixels = pieces[0]
         for piece in pieces[1:]:
             pixels = add_node(graph, "ImageBatch", image1=pixels, image2=piece)
-    pixels = upscale.output_pixels(graph, pixels, (width, height), output_size, output_scale)
+    pixels = upscale.output_pixels(graph, pixels, (width, height), output_size, output_scale, seed=seed)
     return graph, add_node(graph, "SaveImage", images=pixels, filename_prefix="frame")[0]
 
 
@@ -655,8 +936,16 @@ def generate_shot_video(args, *, publish=True):
         sample_size = sample_width, sample_height
         method = scale if upscale.enlarges(sample_size, size) else profile["scale"]
         models = WAN_FLF if flf else WAN
+        if method in ("auto",upscale.SEEDVR2,upscale.RELAYVSR):
+            if backend=="comfy-cloud":
+                raise ValueError("Temporal upscale uses the verified local ComfyUI catalog")
+            scaling = dependencies.require("video_upscale",preferred=None if method=="auto" else method,
+                allow_large=getattr(args,"allow_large",False),
+                _roots=dependencies.execution_roots(getattr(args,"model_root",None),runtime=visual.RUNTIME))
+            method=scaling["id"]
+            models=models | {f"upscale_{k}":v for k,v in scaling["files"].items() if k!="upscale"}
         if method == upscale.REALESRGAN:
-            weight = upscale.WEIGHT if backend == "comfy-cloud" else str(upscale.checked_weight())
+            weight = (upscale.WEIGHT if backend == "comfy-cloud" else str(upscale.checked_weight()))
             models = models | {"upscale": weight}
 
         def graph(images):
@@ -1183,3 +1472,78 @@ def render_batch(work_id, take):
             visual.save(receipt, record)
             publish_motion_batch(target, work.manifest(work_id), config, renders, receipt)
         return record
+
+
+def add_native_video_commands(commands):
+    for name, labels in (("wan-vace", ("control-video", "control-masks")), ("ltx25", ("first", "last"))):
+        parser = commands.add_parser(name, help="Run a local ComfyUI graph with explicit source assets")
+        for label in labels:
+            parser.add_argument(f"--{label}", type=Path, required=True)
+        parser.add_argument("--prompt", required=True)
+        parser.add_argument("--width", type=int, required=True)
+        parser.add_argument("--height", type=int, required=True)
+        parser.add_argument("--frames", type=int, required=True)
+        parser.add_argument("--fps", type=int, default=24)
+        parser.add_argument("--run", type=Path, required=True)
+        generation_options(parser)
+
+
+def run_native_video(args):
+    vace = args.command == "wan-vace"
+    capability, provider = ("video_inpaint", "wan-vace-1.3b") if vace else ("video_flf", "ltx-2.5-22b-distilled")
+    if (
+        not 1 <= args.frames <= 257
+        or not 1 <= args.fps <= 120
+        or any(not 32 <= x <= 2048 or x % (16 if vace else 32) for x in (args.width, args.height))
+    ):
+        raise ValueError("Invalid native video dimensions, frame count or fps")
+    result = dependencies.require(
+        capability,
+        preferred=provider,
+        allow_large=args.allow_large,
+        _roots=dependencies.execution_roots(args.model_root, runtime=visual.RUNTIME),
+    )
+    sources = (args.control_video, args.control_masks) if vace else (args.first, args.last)
+    references = [{"path": str(path.resolve(strict=True)), "sha256": sha256(path)} for path in sources]
+    seed = args.seed if args.seed is not None else secrets.randbits(64)
+    params = dict(width=args.width, height=args.height, frames=args.frames, fps=args.fps, seed=seed)
+
+    def graph(inputs):
+        dims = args.width, args.height, args.frames
+        if vace:
+            return wan_vace_patch_workflow(*inputs, args.prompt, *dims, seed, models=result["files"])
+        return ltx25_flf_av_workflow(
+            inputs,
+            args.prompt,
+            *dims,
+            args.fps,
+            seed,
+            models=result["files"],
+            vae_mode=result["runtime_flags"]["vae_mode"],
+        )
+
+    output = execute(
+        args,
+        args.run.resolve(),
+        result["files"],
+        references,
+        graph,
+        params,
+        resources=result,
+        count=args.frames if vace else 1,
+        kind="image" if vace else "video",
+    )
+    if not vace:
+        from clapperboard import audio_check
+
+        video = args.run / output["outputs"][0]["path"]
+        probe = upscale._video_probe(video, args.timeout)
+        expected = (args.width, args.height, args.frames)
+        actual = (probe["width"], probe["height"], int(probe["nb_read_frames"]))
+        if actual != expected or not audio_check.has_audio(video):
+            raise ValueError("LTX output dimensions, frame count or audio stream did not match")
+        upscale._ffmpeg("-i", video, "-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-", timeout=args.timeout)
+        output["decoded_av"] = True
+    output.update(usage="TEST_ONLY", resource_resolution=result)
+    visual.save(args.run / "receipt.json", output)
+    return output

@@ -15,6 +15,8 @@ import tempfile
 import threading
 import time
 import urllib.request
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 import zipfile
 from pathlib import Path
 
@@ -31,22 +33,919 @@ STATE = ROOT / "runs" / "dependencies"
 _lock = threading.Lock()
 
 
-def hardware() -> dict:
-    """Detect the NVIDIA driver's CUDA version; choose compatible PyTorch wheel indexes."""
-    smi = shutil.which("nvidia-smi")
-    if not smi:
-        return {"gpu": None, "cuda": None, "torch_indexes": ["cpu"]}
+REGULAR_WEIGHTS = 64 * 10**9
+LARGE_RAM_MIB = 32768
+
+
+def physical_memory():
     try:
-        text = subprocess.run([smi, "-q"], capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=30).stdout
-    except (OSError, subprocess.SubprocessError):
-        return {"gpu": None, "cuda": None, "torch_indexes": ["cpu"]}
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+
+            class Memory(ctypes.Structure):
+                _fields_ = [("length", wintypes.DWORD), ("load", wintypes.DWORD)] + [
+                    (name, ctypes.c_ulonglong)
+                    for name in (
+                        "total",
+                        "available",
+                        "total_page",
+                        "available_page",
+                        "total_virtual",
+                        "available_virtual",
+                        "extended_virtual",
+                    )
+                ]
+
+            state = Memory(length=ctypes.sizeof(Memory))
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(state)):
+                return state.total // 2**20, state.available // 2**20
+        else:
+            info = dict(re.findall(r"^(MemTotal|MemAvailable):\s+(\d+)\s+kB", Path("/proc/meminfo").read_text(), re.M))
+            return tuple(int(info[name]) // 1024 for name in ("MemTotal", "MemAvailable"))
+    except (AttributeError, KeyError, OSError, ValueError):
+        pass
+    return None, None
+
+
+def hardware() -> dict:
+    """Read driver and memory inventory without loading an inference engine."""
+    ram, free_ram = physical_memory()
+    hw = dict(
+        gpu=None,
+        cuda=None,
+        torch_indexes=["cpu"],
+        vram_total_mib=None,
+        vram_free_mib=None,
+        compute_cap=None,
+        blackwell=None,
+        ram_total_mib=ram,
+        ram_free_mib=free_ram,
+    )
+    if not (smi := shutil.which("nvidia-smi")):
+        return hw
+
+    def query(*args):
+        try:
+            result = subprocess.run(
+                [smi, *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=3
+            )
+            return result.stdout if getattr(result, "returncode", 0) == 0 else ""
+        except (OSError, subprocess.SubprocessError):
+            return ""
+
+    text = query("-q")
     name = re.search(r"Product Name\s*:\s*(.+)", text)
     cuda = re.search(r"CUDA (?:UMD )?Version\s*:\s*([0-9]+\.[0-9]+)", text)
-    version = float(cuda[1]) if cuda else None
-    indexes = [tag for minimum, tag in CUDA_WHEELS if version is not None and version >= minimum]
-    return {"gpu": name[1].strip() if name else None, "cuda": cuda[1] if cuda else None,
-            "torch_indexes": indexes + ["cpu"]}
+    if name:
+        hw["gpu"] = name[1].strip()
+    if cuda:
+        hw["cuda"] = cuda[1]
+        hw["torch_indexes"] = [tag for minimum, tag in CUDA_WHEELS if float(cuda[1]) >= minimum] + ["cpu"]
+    memory = query("--query-gpu=memory.total,memory.free,compute_cap", "--format=csv,noheader,nounits")
+    first = memory.splitlines()[:1]
+    if first and len(fields := [value.strip() for value in first[0].split(",")]) == 3:
+        hw["vram_total_mib"], hw["vram_free_mib"] = [int(value) if value.isdecimal() else None for value in fields[:2]]
+        if re.fullmatch(r"\d+\.\d+", fields[2]):
+            hw["compute_cap"] = fields[2]
+            hw["blackwell"] = fields[2] in ("12.0", "12.1")
+    return hw
+
+
+def safe_model_path(path):
+    path = Path(path)
+    retired = Path("D:/OTHER/models")
+    if path.is_relative_to(retired) or path.is_relative_to(Path("D:/LS5")):
+        raise ValueError(f"Unsupported model root: {path}")
+    path = path.resolve()
+    if comfy_locate._excluded(path) or path.is_relative_to(retired):
+        raise ValueError(f"Unsupported model root: {path}")
+    return path
+
+
+def model_search_roots(primary=None, *, runtime=None):
+    primary = models_root() if primary is None else Path(primary)
+    runtime = comfy_locate.configured()[0] if runtime is None else Path(runtime)
+    return list(dict.fromkeys((safe_model_path(primary), safe_model_path(runtime / "models"))))
+
+
+def execution_roots(requested=None, *, runtime=None):
+    roots = model_search_roots(runtime=runtime)
+    if requested is not None:
+        path = safe_model_path(requested)
+        if path not in roots:
+            raise ValueError("Use the configured models root or the configured ComfyUI models directory")
+        if path != roots[0]:
+            return [path, roots[0]]
+    return roots
+
+
+def _existing(module, name, **extra):
+    from importlib import import_module
+
+    return {**getattr(import_module(f"clapperboard.{module}"), name), **extra}
+
+
+def _tela_slots(mode):
+    from clapperboard import tela
+
+    spec = tela.MODES[mode]
+    return {"checkpoint": spec["checkpoint"], **{f"base_{i}": path for i, path in enumerate(spec["base"])}}
+
+
+def _ace_slots():
+    from clapperboard import ace_step
+
+    return {
+        f"weight_{i}": {"path": f"checkpoints/{name}", "root": ace_step.RUNTIME, "sha256": digest}
+        for i, (name, digest) in enumerate(ace_step.WEIGHTS.items())
+    }
+
+
+def _basalt_slots():
+    from clapperboard import ai_review
+
+    return {"model": {"path": ai_review.MODEL_RELATIVE_PATH.as_posix(), "size": ai_review.DEFAULT_MODEL_SIZE}}
+
+
+def _pinned(name):
+    return pinned_models()[name]
+
+
+def _candidate(
+    id, engine, license, license_url, slots, *, rank=10, gpu=0, ram=0, gated=False, commercial_gate=False, paid=False
+):
+    return dict(
+        id=id,
+        engine=engine,
+        license=license,
+        license_url=license_url,
+        gated=gated,
+        commercial_gate=commercial_gate,
+        paid=paid,
+        min_vram_mib=gpu,
+        min_ram_mib=ram,
+        quality_rank=rank,
+        slots=slots,
+    )
+
+
+COMFY = "comfyui"
+APACHE = "Apache-2.0"
+MIT = "MIT"
+LTX_CONV = "ltx-2.5-video-vae-conv-bf16.safetensors"
+WAN_LICENSE = "https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B/blob/main/LICENSE.txt"
+FLUX = "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B"
+KREA = "https://huggingface.co/krea/Krea-2"
+LOCAL_COMFY_MIN = dict(gpu=6000, ram=16000)
+UPSCALE = (
+    _candidate("lanczos", "ffmpeg", "FFmpeg build terms", "https://ffmpeg.org/legal.html", {}, rank=0),
+    _candidate(
+        "realesrgan-x2",
+        COMFY,
+        "BSD-3-Clause",
+        "https://github.com/xinntao/Real-ESRGAN/blob/master/LICENSE",
+        lambda: {"upscale": _realesrgan()},
+        rank=12,
+        gpu=2048,
+        ram=4096,
+    ),
+    _candidate(
+        "seedvr2-3b-int8",
+        COMFY,
+        APACHE,
+        "https://github.com/ByteDance-Seed/SeedVR",
+        {"unet": "diffusion_models/seedvr2_3b_int8_convrot.safetensors", "vae": "vae/seedvr2_ema_vae_fp16.safetensors"},
+        rank=23,
+        **LOCAL_COMFY_MIN,
+    ),
+    _candidate(
+        "relayvsr-2x",
+        COMFY,
+        "See installed publisher terms",
+        "https://github.com/Comfy-Org/ComfyUI",
+        {
+            "unet": "diffusion_models/relayvsr_x2_lightx2v_int8_convrot.safetensors",
+            "vae": "vae/relayvsr_flash_vae_x2_fp32.safetensors",
+        },
+        rank=22,
+        **LOCAL_COMFY_MIN,
+    ),
+)
+
+
+def _realesrgan():
+    from clapperboard import upscale
+
+    return {"path": f"upscale_models/{upscale.WEIGHT}", "sha256": upscale.WEIGHT_SHA256, "url": upscale.SOURCE}
+
+
+def _krea_edit_slots():
+    from clapperboard import krea_edit
+
+    return krea_edit.IDENTITY_MODELS | {
+        "lora": {
+            "path": krea_edit.IDENTITY_MODELS["lora"],
+            "sha256": krea_edit.WEIGHT_SHA256,
+            "url": krea_edit.LICENSE["weight_source"],
+        }
+    }
+
+
+FLUX2_VAE_OPTIONS = (
+    "vae/flux2-vae.safetensors",
+    {"path": "vae/flux2-vae.safetensors", "size": 336213556, "local_only": True,
+     "license_status": "UNRESOLVED"},
+)
+
+IMAGE = (
+    _candidate(
+        "flux2-klein-4b", COMFY, APACHE, FLUX,
+        lambda: _existing("image_first", "KLEIN", vae=list(FLUX2_VAE_OPTIONS)),
+        rank=18, **LOCAL_COMFY_MIN
+    ),
+    _candidate(
+        "flux3-klein-distilled",
+        COMFY,
+        "See installed publisher terms",
+        "https://huggingface.co/black-forest-labs",
+        {
+            "unet": "diffusion_models/flux3-image-klein-int8-convrot.safetensors",
+            "clip": "text_encoders/qwen3vl_4b_int8_convrot.safetensors",
+            "vae": list(FLUX2_VAE_OPTIONS),
+            "prompt_upsampler": {
+                "path": "text_encoders/qwen3.5_9b_flux3_prompt_upsampler_w4a8.safetensors",
+                "optional": True,
+            },
+        },
+        rank=24,
+        **LOCAL_COMFY_MIN,
+    ),
+    _candidate(
+        "qwen-image-2.1-turbo",
+        COMFY,
+        "Qwen Research License",
+        "https://huggingface.co/Qwen",
+        {
+            "unet": "diffusion_models/qwen_image_2.1_turbo_int8_convrot.safetensors",
+            "clip": "text_encoders/qwen3vl_8b_int8_convrot.safetensors",
+            "vae": "vae/qwen_image_2.1_vae_bf16.safetensors",
+        },
+        commercial_gate="TEST_ONLY",
+        rank=22,
+        **LOCAL_COMFY_MIN,
+    ),
+    _candidate(
+        "krea2-turbo",
+        COMFY,
+        "Krea 2 Community License",
+        KREA,
+        lambda: _existing("visual", "MODEL_FILES"),
+        rank=20,
+        **LOCAL_COMFY_MIN,
+    ),
+    _candidate(
+        "krea2-identity-edit",
+        COMFY,
+        "Identity Edit V2 / Krea 2 Community",
+        "https://huggingface.co/conradlocke/krea2-identity-edit",
+        _krea_edit_slots,
+        commercial_gate="TEST_ONLY",
+        **LOCAL_COMFY_MIN,
+    ),
+)
+WAN_I2V = _candidate(
+    "wan2.2-5b", COMFY, APACHE, WAN_LICENSE, lambda: _existing("image_first", "WAN"), rank=19, **LOCAL_COMFY_MIN
+)
+WAN_FLF = _candidate(
+    "wan2.2-14b-flf",
+    COMFY,
+    APACHE,
+    WAN_LICENSE,
+    lambda: _existing("image_first", "WAN_FLF"),
+    rank=19,
+    **LOCAL_COMFY_MIN,
+)
+LTX = _candidate(
+    "ltx-2.5-22b-distilled",
+    COMFY,
+    "LTX-2.5 Community License",
+    "https://github.com/Lightricks/LTX-2/blob/b01610b54a9bdb30dba93335257f8226cfacc791/LICENSE-2_x",
+    {
+        "unet": "diffusion_models/ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors",
+        "clip": "text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors",
+        "audio_vae": "vae/ltx-2.5-audio-vae-bf16.safetensors",
+        "video_vae": [
+            {
+                "path": f"vae/{LTX_CONV}",
+                "vae_mode": "conv",
+            },
+            {"path": "vae/ltx-2.5-video-vae-bf16.safetensors", "vae_mode": "tiled_diffusion"},
+        ],
+        "latent_upscaler": {
+            "path": "latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors",
+            "optional": True,
+        },
+    },
+    rank=24,
+    **LOCAL_COMFY_MIN,
+)
+
+
+def _tela(mode):
+    return _candidate(
+        "tela-h3",
+        "tela",
+        "MiniMax-H3 / Sfumato Community",
+        "https://github.com/sfumato-ai/tela/blob/v0.4.11/LICENSE",
+        lambda: _tela_slots(mode),
+        rank=21,
+        gpu=8000,
+        ram=32768,
+    )
+
+
+VACE = _candidate(
+    "wan-vace-1.3b",
+    COMFY,
+    APACHE,
+    WAN_LICENSE,
+    lambda: {
+        "unet": _pinned("wan-vace-1.3b"),
+        "clip": "text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+        "vae": "vae/wan_2.1_vae.safetensors",
+    },
+    **LOCAL_COMFY_MIN,
+)
+BASALT = _candidate(
+    "basalt-qwen4-35b",
+    "basalt",
+    "Basalt MIT / model terms",
+    "https://github.com/igmhub/basalt",
+    _basalt_slots,
+    gpu=9000,
+    ram=16000,
+)
+
+CLOUD = _candidate("comfy-cloud", "comfy-cloud", "Comfy Cloud terms", "https://cloud.comfy.org", {}, rank=0, paid=True)
+DEEPSEEK = _candidate(
+    "deepseek", "deepseek", "DeepSeek API terms", "https://platform.deepseek.com", {}, rank=0, paid=True
+)
+
+CAPABILITIES = {
+    "video_upscale": UPSCALE,
+    "image_edit": (*IMAGE, CLOUD),
+    "keyframe_render": (*IMAGE, CLOUD),
+    "video_i2v": (WAN_I2V, _tela("i2v"), LTX, CLOUD),
+    "video_flf": (WAN_FLF, _tela("flf"), LTX, CLOUD),
+    "video_av": (_tela("i2v"), LTX, CLOUD),
+    "video_inpaint": (VACE, CLOUD),
+    "depth_control": (
+        _candidate(
+            "da3-small",
+            COMFY,
+            APACHE,
+            "https://github.com/ByteDance-Seed/Depth-Anything-3",
+            lambda: {"model": _pinned("da3-small")},
+            gpu=2048,
+            ram=4096,
+        ),
+    ),
+    "audio_sfx": (
+        _candidate(
+            "stable-audio-3-sfx",
+            COMFY,
+            "Stability AI Community License",
+            "https://stability.ai/license",
+            {
+                "checkpoint": "checkpoints/stable_audio_3_small_sfx.safetensors",
+                "clip": "text_encoders/t5gemma_b_b_ul2.safetensors",
+            },
+            **LOCAL_COMFY_MIN,
+        ),
+    ),
+    "audio_score": (
+        _candidate(
+            "ace-step-1.5",
+            "ace-step",
+            MIT,
+            "https://github.com/ace-step/ACE-Step-1.5/blob/main/LICENSE",
+            _ace_slots,
+            gpu=4096,
+            ram=8192,
+        ),
+    ),
+    "director_llm": (BASALT, DEEPSEEK),
+    "vision_review": (BASALT,),
+    "background_removal": (
+        _candidate(
+            "birefnet",
+            COMFY,
+            MIT,
+            "https://github.com/ZhengPeng7/BiRefNet/blob/main/LICENSE",
+            {"model": "background_removal/birefnet.safetensors"},
+            gpu=2048,
+            ram=4096,
+        ),
+    ),
+    "audio_foley": (
+        _candidate(
+            "hunyuanvideo-foley-xl",
+            COMFY,
+            "Hunyuan community terms",
+            "https://huggingface.co/tencent/HunyuanVideo-Foley",
+            {
+                "checkpoint": "foley/hunyuanvideo_foley_xl_fp8_e4m3fn.safetensors",
+                "sync": "foley/synchformer_state_dict_fp16.safetensors",
+                "vae": "foley/vae_128d_48k_fp16.safetensors",
+            },
+            **LOCAL_COMFY_MIN,
+        ),
+    ),
+    "mesh_3d": tuple(
+        _candidate(name, "mesh", MIT, url, {}, gpu=4096, ram=8192)
+        for name, url in (
+            ("triposr", "https://github.com/VAST-AI-Research/TripoSR/blob/main/LICENSE"),
+            ("triposg", "https://github.com/VAST-AI-Research/TripoSG/blob/main/LICENSE"),
+        )
+    ),
+    "observed_mask": (
+        _candidate(
+            "sam2-groundingdino",
+            "observed",
+            APACHE,
+            "https://github.com/facebookresearch/sam2/blob/main/LICENSE",
+            {},
+            gpu=4096,
+            ram=8192,
+        ),
+    ),
+}
+
+
+# Release 3.2.0 model-catalog-pins.json SHA-256:
+# f39097d926f44b6beec5a02d5a1913d74049be98c2af69da971491dab51e56c9
+_HUB_PIN_GROUPS = (
+    (
+        'seedvr2',
+        'Comfy-Org/SeedVR2',
+        'a31b4bb015e3c4c5e0f518cfbe071c808e3929ce',
+        'Apache-2.0',
+        'https://github.com/ByteDance-Seed/SeedVR/blob/main/LICENSE',
+        False,
+        'PINNED_PUBLIC_METADATA',
+        (
+            (
+                'diffusion_models', 'seedvr2_3b_int8_convrot.safetensors', 'diffusion_models',
+                3458259704, 'c3dec8bcc5916843a8a858572970597462e1f2dc598d6dfd818f6cd40f53a157',
+            ),
+            (
+                'vae', 'seedvr2_ema_vae_fp16.safetensors', 'vae',
+                501324814, '20678548f420d98d26f11442d3528f8b8c94e57ee046ef93dbb7633da8612ca1',
+            ),
+        ),
+    ),
+    (
+        'relayvsr',
+        'Comfy-Org/RelayVSR',
+        '202c35eb0a5bb64b7017d5a09ea9acea87b7a081',
+        'Apache-2.0',
+        'https://huggingface.co/kopper/RelayVSR/blob/751954dc8adf34aa1d636a39fc548b9089703c85/LICENSE',
+        False,
+        'PINNED_PUBLIC_METADATA',
+        (
+            (
+                'diffusion_models', 'relayvsr_x2_lightx2v_int8_convrot.safetensors', 'diffusion_models',
+                5163295248, '240e75e0c17cf2845d559b25254a230ff7458f81449d7a8c5e7e3fb8275c7b3c',
+            ),
+            (
+                'vae', 'relayvsr_flash_vae_x2_fp32.safetensors', 'vae',
+                127759464, 'b5bb0339acb5b52545911ea29a51b4c5b805776a779222b5a14591571f42e21c',
+            ),
+        ),
+    ),
+    (
+        'flux3',
+        'black-forest-labs/flux-3-image-klein-comfy',
+        '09192d1abae1e57e1a2fcbc5b701cd1d9e2abd51',
+        'LicenseRef-FLUX-Kommunity',
+        'https://huggingface.co/black-forest-labs/flux-3-image-klein-comfy/blob/09192d1abae1e57e1a2fcbc5b701cd1d9e2abd51/LICENSE.md',
+        'auto',
+        'GATED_PUBLIC_METADATA_ONLY',
+        (
+            (
+                'diffusion_models', 'flux3-image-klein-int8-convrot.safetensors', 'diffusion_models',
+                5827874779, None,
+            ),
+        ),
+    ),
+    (
+        'flux3',
+        'black-forest-labs/flux-3-image-klein-comfy',
+        '09192d1abae1e57e1a2fcbc5b701cd1d9e2abd51',
+        'LicenseRef-FLUX-Kommunity (package); exact component grant unconfirmed',
+        'https://huggingface.co/black-forest-labs/flux-3-image-klein-comfy/blob/09192d1abae1e57e1a2fcbc5b701cd1d9e2abd51/LICENSE.md',
+        'auto',
+        'GATED_PUBLIC_METADATA_ONLY',
+        (
+            (
+                'text_encoders', 'qwen3vl_4b_int8_convrot.safetensors', 'text_encoders',
+                4858559240, None,
+            ),
+            (
+                'text_encoders', 'qwen3.5_9b_flux3_prompt_upsampler_w4a8.safetensors', 'text_encoders',
+                6724090780, None,
+            ),
+            (
+                'vae', 'flux2-vae.safetensors', 'vae',
+                336211292, None,
+            ),
+        ),
+    ),
+    (
+        'qwen21',
+        'Comfy-Org/Qwen-Image-2.1',
+        'aacf31a6d48e707f352ecba714cee0680da3479b',
+        'LicenseRef-Qwen-Research',
+        'https://huggingface.co/Qwen/Qwen-Image-2.1/blob/d26bb61231c349cf6b7896fa83353113880e1ba3/LICENSE',
+        False,
+        'PINNED_PUBLIC_METADATA',
+        (
+            (
+                'diffusion_models', 'qwen_image_2.1_turbo_int8_convrot.safetensors', 'diffusion_models',
+                7256787829, '8144a0182964aa8403ad6dbc011db837304167d235161b9aabaa8532e967314c',
+            ),
+            (
+                'vae', 'qwen_image_2.1_vae_bf16.safetensors', 'vae',
+                675509688, 'bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9',
+            ),
+        ),
+    ),
+    (
+        'qwen21',
+        'Comfy-Org/Qwen-Image-2.1',
+        'aacf31a6d48e707f352ecba714cee0680da3479b',
+        'LicenseRef-Qwen-Research (package); exact component grant unconfirmed',
+        'https://huggingface.co/Qwen/Qwen-Image-2.1/blob/d26bb61231c349cf6b7896fa83353113880e1ba3/LICENSE',
+        False,
+        'PINNED_PUBLIC_METADATA',
+        (
+            (
+                'text_encoders', 'qwen3vl_8b_int8_convrot.safetensors', 'text_encoders',
+                9350798360, '8bfd0f6e12abf2d2d697ecc888e5e90b0d6741d6708f05799f53afa560452e8f',
+            ),
+        ),
+    ),
+    (
+        'ltx25',
+        'Lightricks/LTX-2.5',
+        '69ecadd4932572caf956135d41cbcdbd697aa442',
+        'LicenseRef-LTX-2.x-Community',
+        'https://github.com/Lightricks/LTX-2/blob/b01610b54a9bdb30dba93335257f8226cfacc791/LICENSE-2_x',
+        'auto',
+        'GATED_PUBLIC_METADATA_ONLY',
+        (
+            (
+                'diffusion_models', 'ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors', 'diffusion_models',
+                21504034224, None,
+            ),
+            (
+                'vae', 'ltx-2.5-video-vae-bf16.safetensors', 'vae',
+                1472223346, None,
+            ),
+            (
+                'vae', 'ltx-2.5-audio-vae-bf16.safetensors', 'vae',
+                364866540, None,
+            ),
+            (
+                'latent_upscale_models', 'ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors', 'latent_upscale_models',
+                995778752, None,
+            ),
+        ),
+    ),
+    (
+        'ltx25',
+        'Lightricks/LTX-2.5',
+        '69ecadd4932572caf956135d41cbcdbd697aa442',
+        'LicenseRef-LTX-2.x-Community',
+        'https://github.com/Lightricks/LTX-2/blob/b01610b54a9bdb30dba93335257f8226cfacc791/LICENSE-2_x',
+        'auto',
+        'GATED_AUTHORIZED_ARTIFACT',
+        (
+            (
+                'vae', 'ltx-2.5-video-vae-conv-bf16.safetensors', 'vae',
+                1452269922, '685b06ee3d9b2039647698fc4ea33175112462fc374e2777312c907897dfce8d',
+            ),
+        ),
+    ),
+    (
+        'ltx25',
+        'Lightricks/LTX-2.5',
+        '69ecadd4932572caf956135d41cbcdbd697aa442',
+        'LicenseRef-LTX-2.x-Community (package); Gemma 4 base Apache-2.0',
+        'https://github.com/Lightricks/LTX-2/blob/b01610b54a9bdb30dba93335257f8226cfacc791/LICENSE-2_x',
+        'auto',
+        'GATED_PUBLIC_METADATA_ONLY',
+        (
+            (
+                'text_encoders', 'gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors', 'text_encoders',
+                15372969374, None,
+            ),
+        ),
+    ),
+    (
+        'stable_audio',
+        'Comfy-Org/stable-audio-3',
+        '75aad8836271cb5a5123fb58304fae5d3bb4b0f9',
+        'LicenseRef-Stability-AI-Community',
+        'https://huggingface.co/stabilityai/stable-audio-3-small-sfx/blob/05ca3857881c94a2b84026b1111c537d78f5f9f0/LICENSE.md',
+        False,
+        'PINNED_PUBLIC_METADATA',
+        (
+            (
+                'checkpoints', 'stable_audio_3_small_sfx.safetensors', 'checkpoints',
+                2270384940, 'ed9cf1b6172f1a8c2921a9560c21109ff3239524563ced9dce6dcdef41e2f515',
+            ),
+        ),
+    ),
+    (
+        'stable_audio',
+        'Comfy-Org/stable-audio-3',
+        '75aad8836271cb5a5123fb58304fae5d3bb4b0f9',
+        'LicenseRef-Gemma-Terms-of-Use',
+        'https://ai.google.dev/gemma/terms',
+        False,
+        'PINNED_PUBLIC_METADATA',
+        (
+            (
+                'text_encoders', 't5gemma_b_b_ul2.safetensors', 'text_encoders',
+                1187264003, '1e1eba25be8872edb0d3c6335c6658fd6388e7b14b60da6e454e404cfcd8150e',
+            ),
+        ),
+    ),
+    (
+        'birefnet',
+        'Comfy-Org/BiRefNet',
+        '884af709e9b795d89dafbf97f29c8d6a2386f5c6',
+        'MIT',
+        'https://github.com/ZhengPeng7/BiRefNet/blob/main/LICENSE',
+        False,
+        'PINNED_PUBLIC_METADATA',
+        (
+            (
+                'background_removal', 'birefnet.safetensors', 'background_removal',
+                444473596, '9ab37426bf4de0567af6b5d21b16151357149139362e6e8992021b8ce356a154',
+            ),
+        ),
+    ),
+    (
+        'foley',
+        'phazei/HunyuanVideo-Foley',
+        'f94bbf32576f02b37715f54cdba3a5e82910dde7',
+        'LicenseRef-Tencent-Hunyuan-Community',
+        'https://huggingface.co/phazei/HunyuanVideo-Foley/blob/f94bbf32576f02b37715f54cdba3a5e82910dde7/LICENSE.txt',
+        False,
+        'PINNED_PUBLIC_METADATA',
+        (
+            (
+                'foley', 'hunyuanvideo_foley_xl_fp8_e4m3fn.safetensors', '',
+                3754152400, '37df8a9ad46a9b52f8e073e3d71394e40352478400369ba7db56d793dd0e99b4',
+            ),
+        ),
+    ),
+    (
+        'foley',
+        'phazei/HunyuanVideo-Foley',
+        'f94bbf32576f02b37715f54cdba3a5e82910dde7',
+        'UNRESOLVED_COMPONENT_GRANT; repository includes Tencent Hunyuan terms',
+        'https://huggingface.co/phazei/HunyuanVideo-Foley/blob/f94bbf32576f02b37715f54cdba3a5e82910dde7/LICENSE.txt',
+        False,
+        'UNRESOLVED_COMPONENT_LICENSE',
+        (
+            (
+                'foley', 'synchformer_state_dict_fp16.safetensors', '',
+                474981066, '4876e7dc86cd255bcf79540d93838362aed2e8a9d6f4574a92728c9fc699f511',
+            ),
+            (
+                'foley', 'vae_128d_48k_fp16.safetensors', '',
+                743210820, '216fdd5a4c9774417b209a5d1754db5326c9f47375b232cce1333c13b3f239ab',
+            ),
+        ),
+    ),
+    (
+        'krea',
+        'Comfy-Org/Krea-2',
+        '588feaf955b08b9ac4723eeb751752ab045dba71',
+        'LicenseRef-Krea-2-Community',
+        'https://huggingface.co/Comfy-Org/Krea-2/blob/588feaf955b08b9ac4723eeb751752ab045dba71/LICENSE.pdf',
+        False,
+        'PINNED_PUBLIC_METADATA',
+        (
+            (
+                'diffusion_models', 'krea2_turbo_fp8_scaled.safetensors', 'diffusion_models',
+                13141730784, 'eb4dd8c612cfd10f64f25b057e6e6bbcb5737c94a7372177e456dbf7579502f1',
+            ),
+        ),
+    ),
+    (
+        'krea',
+        'Comfy-Org/Krea-2',
+        '588feaf955b08b9ac4723eeb751752ab045dba71',
+        'Apache-2.0',
+        'https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct/blob/ebb281ec70b05090aa6165b016eac8ec08e71b17/LICENSE',
+        False,
+        'PINNED_PUBLIC_METADATA',
+        (
+            (
+                'text_encoders', 'qwen3vl_4b_fp8_scaled.safetensors', 'text_encoders',
+                5242467968, '54bd5144df0bbc25dd6ccadfcb826b521445a1b06ae5a42570bdd2974ca87094',
+            ),
+        ),
+    ),
+    (
+        'krea',
+        'Comfy-Org/Wan-2.1',
+        'd6258323e18f14c60d37899da97ca555f3118259',
+        'Apache-2.0',
+        'https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B/blob/main/LICENSE.txt',
+        False,
+        'PINNED_PUBLIC_METADATA',
+        (
+            (
+                'vae', 'wan_2.1_vae.safetensors', 'split_files/vae',
+                253815318, '2fc39d31359a4b0a64f55876d8ff7fa8d780956ae2cb13463b0223e15148976b',
+            ),
+        ),
+    ),
+    (
+        'wan22',
+        'Comfy-Org/Wan-2.2',
+        '5df3a4a3ed0628002308022198249dbbbd045d09',
+        'Apache-2.0',
+        'https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B/blob/921dbaf3f1674a56f47e83fb80a34bac8a8f203e/LICENSE.txt',
+        False,
+        'PINNED_PUBLIC_METADATA',
+        (
+            (
+                'diffusion_models', 'wan2.2_ti2v_5B_fp16.safetensors', 'split_files/diffusion_models',
+                9999658848, '456f901338bd9eadbded3828b819109a9b68e8a525ca5cf8d0049a69fcfeca1e',
+            ),
+            (
+                'diffusion_models', 'wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors', 'split_files/diffusion_models',
+                14294742832, '6122e79d55e0f235698d11d657f3b196c5273c830da00b2b013c5a048d5e6a42',
+            ),
+            (
+                'diffusion_models', 'wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors', 'split_files/diffusion_models',
+                14294742832, '5471a457b6ac404202a5fbe6c11595a3d5641fc766b00f38763f72303fffc21e',
+            ),
+            (
+                'text_encoders', 'umt5_xxl_fp8_e4m3fn_scaled.safetensors', 'split_files/text_encoders',
+                6735906897, 'c3355d30191f1f066b26d93fba017ae9809dce6c627dda5f6a66eaa651204f68',
+            ),
+            (
+                'vae', 'wan2.2_vae.safetensors', 'split_files/vae',
+                1409400960, 'e40321bd36b9709991dae2530eb4ac303dd168276980d3e9bc4b6e2b75fed156',
+            ),
+            (
+                'vae', 'wan_2.1_vae.safetensors', 'split_files/vae',
+                253815318, '2fc39d31359a4b0a64f55876d8ff7fa8d780956ae2cb13463b0223e15148976b',
+            ),
+        ),
+    ),
+    (
+        'flux2',
+        'black-forest-labs/FLUX.2-klein-4b-fp8',
+        '5b4408e59397a4a37ccb46afe426d8ed86379441',
+        'Apache-2.0',
+        'https://huggingface.co/black-forest-labs/FLUX.2-klein-4b-fp8/blob/5b4408e59397a4a37ccb46afe426d8ed86379441/LICENSE.md',
+        False,
+        'PINNED_PUBLIC_METADATA',
+        (
+            (
+                'diffusion_models', 'flux-2-klein-4b-fp8.safetensors', '',
+                4070624520, '97ed34fe0567e436200f2faee3939b88f2b5d99f8af2a4dc16532c4245c0ccb6',
+            ),
+        ),
+    ),
+    (
+        'flux2',
+        'Comfy-Org/Flux-2-Klein-4B',
+        '5b3abca5c0dc1ecd4eaf3340868d09063fc1c965',
+        'Apache-2.0',
+        'https://huggingface.co/Qwen/Qwen3-4B/blob/1cfa9a7208912126459214e8b04321603b3df60c/LICENSE',
+        False,
+        'PINNED_PUBLIC_METADATA',
+        (
+            (
+                'text_encoders', 'qwen_3_4b.safetensors', 'split_files/text_encoders',
+                8044982048, '6c671498573ac2f7a5501502ccce8d2b08ea6ca2f661c458e708f36b36edfc5a',
+            ),
+        ),
+    ),
+    (
+        'flux2',
+        'Comfy-Org/Flux-2-Klein-4B',
+        '5b3abca5c0dc1ecd4eaf3340868d09063fc1c965',
+        'Apache-2.0',
+        'https://huggingface.co/black-forest-labs/FLUX.2-klein-4b-fp8/blob/5b4408e59397a4a37ccb46afe426d8ed86379441/LICENSE.md',
+        False,
+        'PINNED_PUBLIC_METADATA',
+        (
+            (
+                'vae', 'flux2-vae.safetensors', 'split_files/vae',
+                336211292, '868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3',
+            ),
+        ),
+    ),
+    (
+        'krea_edit',
+        'conradlocke/krea2-identity-edit',
+        'f33b26291c640e8ec50b0da420bfee3c9a660daa',
+        'LicenseRef-Krea2-Identity-Edit-V2 AND LicenseRef-Krea-2-Community',
+        'https://huggingface.co/conradlocke/krea2-identity-edit/blob/f33b26291c640e8ec50b0da420bfee3c9a660daa/LICENSE_V2.md',
+        False,
+        'PINNED_PUBLIC_METADATA',
+        (
+            (
+                'loras', 'krea2_identity_edit_v2.safetensors', '',
+                1828285728, 'c53843f9451963a6cb3c22dc4975205056b93a6575fb9347dd2bc6e055ef9877',
+            ),
+        ),
+    ),
+    (
+        'krea_edit',
+        'Comfy-Org/Qwen-Image',
+        '1f12b17be14c89b026c51a91d67c32f84bb047bc',
+        'Apache-2.0',
+        'https://huggingface.co/Qwen/Qwen-Image/blob/75e0b4be04f60ec59a75f475837eced720f823b6/LICENSE',
+        False,
+        'PINNED_PUBLIC_METADATA',
+        (
+            (
+                'vae', 'qwen_image_vae.safetensors', 'split_files/vae',
+                253806246, 'a70580f0213e67967ee9c95f05bb400e8fb08307e017a924bf3441223e023d1f',
+            ),
+        ),
+    ),
+)
+
+
+def candidate_slots(candidate):
+    slots = candidate["slots"]
+    families = _PIN_FAMILIES.get(candidate["id"], ())
+    resolved = {}
+    for slot, value in (slots() if callable(slots) else slots).items():
+        resolved[slot] = []
+        for alternative in value if isinstance(value, list) else [value]:
+            option = {"path": alternative} if isinstance(alternative, str) else dict(alternative)
+            if not option.get("local_only"):
+                for family in families:
+                    if pin := UPSTREAM_PINS.get((family, option["path"])):
+                        option.update(pin)
+                        break
+            resolved[slot].append(option)
+    return resolved
+
+
+def _hub_pins():
+    pins = {}
+    for family, repo, revision, license_id, license_url, gate, status, artifacts in _HUB_PIN_GROUPS:
+        for category, name, prefix, size, sha256 in artifacts:
+            local = f"{category}/{name}"
+            remote = f"{prefix}/{name}" if prefix else name
+            pins[family, local] = {
+                "repository": repo,
+                "revision": revision,
+                "url": f"https://huggingface.co/{repo}/resolve/{revision}/{remote}",
+                "size": size,
+                "sha256": sha256,
+                "license": license_id,
+                "license_url": license_url,
+                "gated": bool(gate),
+                "upstream_gate": gate,
+                "pin_status": status,
+                "lfs": bool(gate) and sha256 is None,
+            }
+    return pins
+
+
+UPSTREAM_PINS = _hub_pins()
+_PIN_FAMILIES = {
+    "seedvr2-3b-int8": ("seedvr2",),
+    "relayvsr-2x": ("relayvsr",),
+    "flux2-klein-4b": ("flux2",),
+    "flux3-klein-distilled": ("flux3",),
+    "qwen-image-2.1-turbo": ("qwen21",),
+    "ltx-2.5-22b-distilled": ("ltx25",),
+    "stable-audio-3-sfx": ("stable_audio",),
+    "birefnet": ("birefnet",),
+    "hunyuanvideo-foley-xl": ("foley",),
+    "krea2-turbo": ("krea",),
+    "krea2-identity-edit": ("krea_edit", "krea"),
+    "wan2.2-5b": ("wan22",),
+    "wan2.2-14b-flf": ("wan22",),
+    "wan-vace-1.3b": ("krea", "wan22"),
+    }
 
 
 def pinned_models() -> dict:
@@ -56,11 +955,526 @@ def pinned_models() -> dict:
     models = {}
     for name, model in depth_control.MODELS.items():
         path = model.get("repository_prefix", "") + model["path"]
-        models[name] = {"path": model["path"], "license": model["license"],
-                        "url": f"https://huggingface.co/{model['repository']}/resolve/{model['revision']}/{path}",
-                        "sha256": model["sha256"], "license_url": model["license_source"],
-                        "license_sha256": model["license_sha256"]}
+        models[name] = {
+            "path": model["path"],
+            "license": model["license"],
+            "url": f"https://huggingface.co/{model['repository']}/resolve/{model['revision']}/{path}",
+            "sha256": model["sha256"],
+            "license_url": model["license_source"],
+            "license_sha256": model["license_sha256"],
+        }
     return models
+
+
+def _runtime_missing(candidate):
+    engine = candidate["engine"]
+    if engine == COMFY:
+        runtime, python = comfy_locate.configured()
+        return [str(p) for p in (runtime / "main.py", python) if not p.is_file()]
+    if engine == "tela":
+        from clapperboard import tela
+
+        return [
+            reason
+            for found, reason in (
+                (tela.binary().is_file(), "tela.exe"),
+                (tela.tokenizer_path(models_root()), "Qwen2 tokenizer"),
+            )
+            if not found
+        ]
+    if engine == "basalt":
+        from clapperboard import ai_review
+
+        return [str(p) for p in (ai_review.DEFAULT_BASALT_DIR / "bin/basalt.exe",) if not p.is_file()]
+    if engine in ("ace-step", "observed"):
+        from clapperboard import diagnose
+
+        probe = diagnose.probe_sound if engine == "ace-step" else diagnose.probe_observed
+        info = probe()
+        return [] if info["available"] else info["missing"] or [f"{engine} weights"]
+    if engine == "ffmpeg":
+        from clapperboard.produce import FFMPEG, FFPROBE
+
+        return [str(p) for p in (FFMPEG, FFPROBE) if not Path(p).is_file()]
+    if engine == "mesh":
+        return ["Supply the existing mesh worker --python, --upstream and --weights paths"]
+    return []
+
+
+def _token():
+    value = os.environ.get("HF_TOKEN")
+    if value is None:
+        try:
+            value = (Path.home() / ".cache/huggingface/token").read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            return None
+    return value.strip() or None
+
+
+def _evidence_for(identifier):
+    from clapperboard import operational_knowledge as k
+
+    names = {
+        identifier,
+        {"tela-h3": "engine-tela", "basalt-qwen4-35b": "basalt-structured", "ace-step-1.5": "ace-step-score"}.get(
+            identifier
+        ),
+    }
+    if not k.INDEX.is_file():
+        return []
+    return [
+        row["id"]
+        for row in k.rows("capability")
+        if row["id"].partition(":")[2] in names and k.verify(row)["status"] == "OK"
+    ]
+
+
+def _model_file(option, roots, *, source_check=True):
+    path = Path(option["path"])
+    if path.is_absolute() or ".." in path.parts:
+        raise ValueError(f"Unsafe model slot: {path}")
+    for root in (Path(option["root"]),) if "root" in option else roots:
+        root = safe_model_path(root)
+        candidate = safe_model_path(root / path)
+        if not candidate.is_relative_to(root):
+            raise ValueError(f"Model slot escapes its root: {path}")
+        if candidate.is_file() and (size := candidate.stat().st_size) > 0:
+            if option.get("size", size) != size:
+                continue
+            if source_check and candidate.suffix.lower() == ".safetensors":
+                from clapperboard import visual
+
+                visual.check_model_source(candidate)
+            return candidate, size
+    return None, 0
+
+
+def installed_model(relative, *, primary=None, runtime=None, check_source=True):
+    roots = model_search_roots(primary, runtime=runtime)
+    path, _ = _model_file({"path": str(relative)}, roots, source_check=check_source)
+    return path or roots[0] / relative
+
+
+def observed_runtime(runtime=None):
+    runtime = comfy_locate.configured()[0] if runtime is None else Path(runtime)
+    parent = runtime.resolve().parent
+    return parent / "observed-python/python.exe", parent / "observed-models"
+
+
+def _evaluate(
+    candidate, roots, hw, selected_optional, accept_license, allow_large, allow_paid, *, check_sources=True, denied=()
+):
+    interventions, blockers, files, selected, missing, model_pins, model_artifacts = [], [], {}, {}, {}, {}, {}
+    total = 0
+    slots = candidate_slots(candidate)
+    used_paths = set()
+    for slot, alternatives in slots.items():
+        if all(alt.get("optional") for alt in alternatives) and slot not in selected_optional:
+            continue
+        model_pins[slot] = [
+            {key: alt[key] for key in (
+                "path", "repository", "revision", "url", "size", "sha256",
+                "license", "license_url", "upstream_gate", "pin_status",
+            )}
+            for alt in alternatives if "pin_status" in alt
+        ]
+        if not model_pins[slot]:
+            del model_pins[slot]
+        for index, option in enumerate(alternatives):
+            if option.get("pin_status") == "UNRESOLVED_COMPONENT_LICENSE":
+                blockers.append({
+                    "code": "component_license_unresolved", "slot": slot,
+                    "path": option["path"], "license_url": option["license_url"],
+                })
+                break
+            try:
+                path, size = _model_file(option, roots, source_check=check_sources)
+            except (OSError, ValueError, TypeError) as exc:
+                blockers.append({"code": "model_source_rejected", "slot": slot, "detail": str(exc)})
+                break
+            if path:
+                files[slot] = str(path)
+                selected[slot] = option["path"]
+                artifact = {"size": size, "source": "local"}
+                if option.get("local_only"):
+                    artifact["source"] = "local_variant"
+                    if "license_status" in option:
+                        artifact["license_status"] = option["license_status"]
+                elif option.get("pin_status"):
+                    artifact.update({
+                        "upstream_revision": option["revision"],
+                        "expected_sha256": option["sha256"],
+                    })
+                model_artifacts[slot] = artifact
+                if path not in used_paths:
+                    total += size
+                    used_paths.add(path)
+                if index and alternatives[0]["path"] != option["path"] and alternatives[0].get("gated"):
+                    if slot in denied:
+                        reason = "gated_access_denied"
+                    elif not _token():
+                        reason = "needs_hf_token"
+                    elif not accept_license:
+                        reason = "license_confirmation_required"
+                    else:
+                        reason = "preferred_model_not_installed"
+                    interventions.append(
+                        {
+                            "code": "preferred_slot_blocked",
+                            "slot": slot,
+                            "reason": reason,
+                            "preferred": alternatives[0]["path"],
+                            "selected": option["path"],
+                        }
+                    )
+                break
+        else:
+            option = alternatives[0]
+            missing[slot] = option["path"]
+            if option.get("gated"):
+                reason = (
+                    "gated_access_denied" if slot in denied else
+                    "license_confirmation_required" if not accept_license else
+                    "needs_hf_token" if not _token() else None
+                )
+                if reason:
+                    interventions.append({
+                        "code": "download_blocked", "slot": slot, "reason": reason,
+                        "path": option["path"], "license_url": option["license_url"],
+                    })
+    for memory, minimum in (("vram", candidate["min_vram_mib"]), ("ram", candidate["min_ram_mib"])):
+        amount = hw.get(f"{memory}_total_mib")
+        if not candidate["paid"] and amount is not None and amount < minimum:
+            blockers.append({"code": f"insufficient_{memory}", "required_mib": minimum, "observed_mib": amount})
+    if candidate["engine"] == "tela" and files and not any(
+        all(Path(path).is_relative_to(root) for path in files.values()) for root in roots
+    ):
+        blockers.append({"code": "single_model_root_required", "engine": "tela"})
+    runtime = _runtime_missing(candidate)
+    if runtime:
+        blockers.append({"code": "runtime_missing", "files": runtime})
+    if candidate["paid"]:
+        blockers.append(
+            {
+                "code": "paid_budget_required" if allow_paid else "paid_confirmation_required",
+                "provider": candidate["engine"],
+                "action": "Authorize the work via external_budget.require",
+            }
+        )
+    if candidate["commercial_gate"] == "TEST_ONLY" and not accept_license:
+        blockers.append(
+            {"code": "test_only_noncommercial", "action": "Explicitly accept the noncommercial evaluation terms"}
+        )
+    large = total > REGULAR_WEIGHTS
+    if large and not allow_large:
+        blockers.append({"code": "requires_allow_large", "bytes": total})
+    if large and hw.get("ram_total_mib") is not None and hw["ram_total_mib"] < LARGE_RAM_MIB:
+        blockers.append({"code": "insufficient_large_stack_ram", "required_mib": LARGE_RAM_MIB})
+    evidence = _evidence_for(candidate["id"]) if check_sources and not missing and not blockers else []
+    vae_mode = next(
+        (
+            o.get("vae_mode")
+            for o in slots.get("video_vae", ())
+            if selected.get("video_vae") == o["path"]
+        ),
+        None,
+    )
+    flags = {
+        "vae_mode": vae_mode,
+        "decoder": {"conv": "VAEDecode", "tiled_diffusion": "VAEDecodeTiled"}.get(vae_mode),
+        "quantization": "int8" if any("int8" in name.lower() for name in selected.values()) else None,
+        "tiling": vae_mode == "tiled_diffusion",
+        "ram_mib": LARGE_RAM_MIB if large else None,
+    }
+    license = {key: candidate[key] for key in ("license", "license_url", "gated", "commercial_gate")}
+    license["gated"] = license["gated"] or any(
+        alt.get("gated") for options in slots.values() for alt in options
+    )
+    memory_wait = [
+        name
+        for name, minimum in (("vram", candidate["min_vram_mib"]), ("ram", candidate["min_ram_mib"]))
+        if hw.get(f"{name}_free_mib") is not None and hw[f"{name}_free_mib"] < minimum
+    ]
+    return dict(
+        id=candidate["id"],
+        engine=candidate["engine"],
+        ready=not missing and not blockers,
+        files=files,
+        model_names=selected,
+        model_pins=model_pins,
+        model_artifacts=model_artifacts,
+        missing=missing,
+        blockers=blockers,
+        interventions=interventions,
+        weights_bytes=total,
+        tier="large" if large else "regular",
+        runtime_flags=flags,
+        hardware={**hw, "min_vram_mib": candidate["min_vram_mib"], "min_ram_mib": candidate["min_ram_mib"]},
+        compatibility={"runtime_missing": runtime, "slots_missing": missing, "wait_for_free_memory": memory_wait},
+        license=license,
+        quality={"rank": candidate["quality_rank"], "verified_evidence": evidence},
+        cost={"paid": candidate["paid"], "authorized": False if candidate["paid"] else True},
+        unload_policy="POST /free then supervised process exit" if candidate["engine"] == COMFY else "worker exit",
+    )
+
+
+_DEFAULT_CANDIDATE_ORDER = {
+    "video_upscale": ("relayvsr-2x",),
+    "image_edit": ("flux2-klein-4b", "flux3-klein-distilled"),
+    "keyframe_render": ("flux2-klein-4b", "flux3-klein-distilled"),
+    "video_flf": ("wan2.2-14b-flf",),
+}
+
+
+def resolve(
+    capability,
+    *,
+    preferred=None,
+    allow_large=False,
+    allow_paid=False,
+    accept_license=False,
+    optional_slots=(),
+    hw=None,
+    _roots=None,
+    _check_sources=True,
+    _compatible=None,
+    _spec=None,
+    _denied=(),
+):
+    """Select an installed stack. Model pins describe expected upstream bytes, not a local hash audit."""
+    if capability not in CAPABILITIES:
+        raise ValueError(f"Unknown capability: {capability}")
+    candidates = tuple(c for c in CAPABILITIES[capability] if _compatible is None or c["id"] in _compatible)
+    if preferred and not any(candidate["id"] == preferred for candidate in candidates):
+        raise ValueError(f"Unknown candidate for {capability}: {preferred}")
+    roots = model_search_roots() if _roots is None else [safe_model_path(p) for p in _roots]
+    measured = hardware() if hw is None else hw
+    rows = [
+        _evaluate(
+            c,
+            roots,
+            measured,
+            optional_slots,
+            accept_license,
+            allow_large,
+            allow_paid,
+            check_sources=_check_sources,
+            denied=_denied,
+        )
+        for c in candidates
+    ]
+    if allow_paid and _spec is not None:
+        from clapperboard import external_budget
+
+        for row in rows:
+            if row["cost"]["paid"]:
+                try:
+                    external_budget.require(_spec, row["engine"])
+                except external_budget.BudgetError:
+                    continue
+                row["blockers"] = [b for b in row["blockers"] if b["code"] != "paid_budget_required"]
+                row["cost"]["authorized"] = True
+                row["ready"] = not row["blockers"]
+    order = _DEFAULT_CANDIDATE_ORDER.get(capability, ())
+    preference = {identifier: len(order) - index for index, identifier in enumerate(order)}
+    rows.sort(
+        key=lambda item: (
+            item["id"] == preferred,
+            not item["cost"]["paid"],
+            preference.get(item["id"], 0),
+            len(item["quality"]["verified_evidence"]),
+            item["quality"]["rank"],
+        ),
+        reverse=True,
+    )
+    if not rows:
+        raise ValueError(f"No compatible worker for {capability}")
+    chosen = next((row for row in rows if row["ready"]), rows[0])
+    # Explicit providers never silently change the model family. Slot fallbacks stay within that family.
+    if preferred is not None:
+        chosen = rows[0]
+    if not chosen["ready"]:
+        interventions = [*chosen["interventions"], *chosen["blockers"]]
+        interventions.extend(
+            {"code": "model_missing", "slot": slot, "path": path} for slot, path in chosen["missing"].items()
+        )
+        if not any(row["ready"] for row in rows):
+            interventions.extend(
+                block
+                for row in rows
+                if row is not chosen
+                for block in row["blockers"]
+                if block["code"].startswith("paid_")
+            )
+    else:
+        interventions = chosen["interventions"]
+    flags = {**chosen["runtime_flags"]}
+    if capability.startswith("video_"):
+        flags["delivery_codec"] = "h264"
+    return {
+        **chosen,
+        "runtime_flags": flags,
+        "capability": capability,
+        "status": "READY" if chosen["ready"] else "BLOCKED",
+        "interventions": interventions,
+        "candidates": [{"id": r["id"], "ready": r["ready"], "blockers": r["blockers"]} for r in rows],
+    }
+
+
+def require(capability, **options):
+    row = resolve(capability, **options)
+    if not row["ready"]:
+        raise ValueError(f"{capability}/{row['id']}: {json.dumps(row['interventions'], ensure_ascii=False)}")
+    return row
+
+
+def _download_file(option, root, token):
+    from clapperboard import visual
+
+    relative = Path(option["path"])
+    if relative.is_absolute() or ".." in relative.parts:
+        raise ValueError("Unsafe model download path")
+    target = safe_model_path(root / relative)
+    if not target.is_relative_to(root):
+        raise ValueError("Model download escapes its root")
+    expected = option.get("sha256")
+    url = option["url"]
+    if not expected and option.get("lfs"):
+        request = urllib.request.Request(url, method="HEAD")
+        if token:
+            request.add_unredirected_header("Authorization", f"Bearer {token}")
+
+        # Hugging Face exposes the object digest on the pinned resolve response.
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, request, fp, code, msg, headers, newurl):
+                return None
+
+        try:
+            with urllib.request.build_opener(NoRedirect).open(request, timeout=15) as response:
+                expected = response.headers.get("X-Linked-Etag", "").strip('"')
+        except HTTPError as exc:
+            if exc.code not in (301, 302, 303, 307, 308):
+                raise
+            with exc:
+                expected = exc.headers.get("X-Linked-Etag", "").strip('"')
+    if not re.fullmatch(r"[0-9a-f]{64}", expected or ""):
+        raise ValueError("Missing verified upstream SHA-256")
+    with tempfile.TemporaryDirectory(prefix=".clapperboard-model-", dir=root) as temp:
+        path = Path(temp) / target.name
+        if token:
+            _download(url, path, token=token)
+        else:
+            _download(url, path)
+        if "size" in option and path.stat().st_size != option["size"]:
+            raise ValueError("Model byte count mismatch")
+        if _sha256(path) != expected:
+            raise ValueError("Model SHA-256 mismatch")
+        if path.suffix.lower() == ".safetensors":
+            visual.check_model_source(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # Do not replace an existing file, including one created by a concurrent installer.
+        os.link(path, target)
+
+
+def ensure(
+    capability,
+    *,
+    preferred=None,
+    accept_license=False,
+    allow_large=False,
+    allow_paid=False,
+    optional_slots=(),
+    hw=None,
+    _roots=None,
+    _spec=None,
+):
+    """Install only pinned missing objects after license consent; leave local alternatives usable."""
+    roots = model_search_roots() if _roots is None else [safe_model_path(p) for p in _roots]
+    measured = hardware() if hw is None else hw
+    options = dict(
+        preferred=preferred,
+        accept_license=accept_license,
+        allow_large=allow_large,
+        allow_paid=allow_paid,
+        optional_slots=optional_slots,
+        hw=measured,
+        _roots=roots,
+        _spec=_spec,
+    )
+    result = resolve(capability, **options)
+    candidate = next(c for c in CAPABILITIES[capability] if c["id"] == result["id"])
+    slots = candidate_slots(candidate)
+    downloads = {}
+    bytes_after_install = result["weights_bytes"]
+    for name, alternatives in slots.items():
+        option = alternatives[0]
+        fallback = result["model_names"].get(name)
+        if name in result["missing"] or (fallback and fallback != option["path"] and option.get("gated")):
+            if option["path"] not in downloads:
+                bytes_after_install += option.get("size", 0)
+                if fallback:
+                    bytes_after_install -= Path(result["files"][name]).stat().st_size
+                downloads[option["path"]] = (name, option, fallback)
+    if bytes_after_install > REGULAR_WEIGHTS:
+        block = None
+        if not allow_large:
+            block = {"code": "requires_allow_large", "bytes": bytes_after_install}
+        elif measured.get("ram_total_mib") is not None and measured["ram_total_mib"] < LARGE_RAM_MIB:
+            block = {"code": "insufficient_large_stack_ram", "required_mib": LARGE_RAM_MIB}
+        if block:
+            return result | {"interventions": [*result["interventions"], block]}
+    interventions = []
+    for name, option, fallback in downloads.values():
+        if candidate["paid"] or any(
+            block["code"].startswith(("insufficient_", "requires_allow_large", "model_source_", "component_license_"))
+            for block in result["blockers"]
+        ):
+            break
+        gated = candidate["gated"] or option.get("gated", False)
+        token = _token() if gated else None
+        if not accept_license:
+            reason = "license_confirmation_required"
+        elif gated and not token:
+            reason = "needs_hf_token"
+        elif not option.get("url") or not (option.get("sha256") or option.get("lfs")):
+            reason = "no_verified_download"
+        elif token and (
+            urlsplit(option["url"]).scheme != "https" or urlsplit(option["url"]).hostname != "huggingface.co"
+        ):
+            reason = "untrusted_token_destination"
+        else:
+            try:
+                roots[0].mkdir(parents=True, exist_ok=True)
+                _download_file(option, roots[0], token)
+            except HTTPError as exc:
+                reason = "gated_access_denied" if exc.code in (401, 403) else f"http_{exc.code}"
+            except (OSError, ValueError, URLError) as exc:
+                reason = f"install_failed:{type(exc).__name__}"
+            else:
+                continue
+        interventions.append(
+            {
+                "code": "preferred_slot_blocked" if fallback else "download_blocked",
+                "reason": reason,
+                "slot": name,
+                "path": option["path"],
+                "license_url": option.get("license_url", candidate["license_url"]),
+            }
+        )
+    denied = {item["slot"] for item in interventions if item["reason"] == "gated_access_denied"}
+    updated = resolve(capability, **options, _denied=denied)
+    return updated | {
+        "interventions": [
+            *interventions,
+            *[
+                entry
+                for entry in updated["interventions"]
+                if not any(
+                    entry.get("slot") == item["slot"] and entry["code"] == item["code"] for item in interventions
+                )
+            ],
+        ]
+    }
 
 
 def _job(name: str) -> dict:
@@ -84,13 +1498,17 @@ def status() -> dict:
 
     runtime, python = comfy_locate.configured()
     root = models_root()
+    hw = hardware()
     models = {name: {**info, "installed": (root / info["path"]).is_file()} for name, info in pinned_models().items()}
     return {"comfyui": {"path": str(runtime), "python": str(python),
                         "available": (runtime / "main.py").is_file() and python.is_file(),
                         "found": comfy_locate.locate(), "install": _job("comfyui")},
-            "tela": tela.status(), "hardware": hardware(), "models_root": str(root),
+            "tela": tela.status(), "hardware": hw, "models_root": str(root),
             "profiles": diagnose.probe_models()["profiles"],
-            "downloads": models, "download_job": _job("models")}
+            "downloads": models, "download_job": _job("models"),
+            "capabilities": {name: {key: row[key] for key in ("id","status","missing")}
+                             for name in CAPABILITIES
+                             if (row := resolve(name, hw=hw, _check_sources=False))}}
 
 
 def set_comfyui(path: str, python: str | None = None) -> dict:
@@ -105,11 +1523,13 @@ def set_comfyui(path: str, python: str | None = None) -> dict:
     return comfy_locate.save({"comfyui": str(comfy), "python": str(interpreter)})
 
 
-def _download(url: str, target: Path) -> Path:
+def _download(url: str, target: Path, *, token=None) -> Path:
     target.parent.mkdir(parents=True, exist_ok=True)
     part = target.with_name(target.name + ".part")
     offset = part.stat().st_size if part.is_file() else 0
     request = urllib.request.Request(url, headers={"Range": f"bytes={offset}-"} if offset else {})
+    if token:
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(request, timeout=60) as response:
         resumed = offset and response.status == 206  # server honoured the range: append
         with part.open("ab" if resumed else "wb") as out:
@@ -253,9 +1673,28 @@ def main(argv: list[str] | None = None) -> int:
     dl = sub.add_parser("download-model", help="下載已釘選來源與授權的模型")
     dl.add_argument("name", choices=sorted(pinned_models()))
     dl.add_argument("--accept-license", action="store_true", help="已閱讀並同意該模型授權")
+    route = sub.add_parser(
+        "resolve", help="Resolve an installed capability or obtain explicitly approved missing weights"
+    )
+    route.add_argument("capability", choices=sorted(CAPABILITIES))
+    route.add_argument("--candidate")
+    route.add_argument("--ensure", action="store_true")
+    route.add_argument("--accept-license", action="store_true")
+    route.add_argument("--allow-large", action="store_true")
+    route.add_argument("--allow-paid", action="store_true")
+    route.add_argument("--work", help="Work whose existing external budget authorizes paid tools")
     a = ap.parse_args(argv)
     if a.action == "status":
         result = status()
+    elif a.action == "resolve":
+        from clapperboard import work
+
+        action = ensure if a.ensure else resolve
+        result = action(a.capability, preferred=a.candidate, accept_license=a.accept_license,
+                        allow_large=a.allow_large, allow_paid=a.allow_paid,
+                        _spec=work.manifest(a.work) if a.work else None)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if result["ready"] else 2
     elif a.action == "use-comfyui":
         result = set_comfyui(a.path, a.python)
     elif a.action == "install-comfyui":

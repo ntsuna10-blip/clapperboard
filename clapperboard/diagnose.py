@@ -179,32 +179,65 @@ def _weight(path: Path, verify_hash: bool, expected_sha256=None, expected_size=N
 
 
 def probe_models(tools: Path = TOOLS, *, verify_hash: bool = False) -> dict:
-    from clapperboard import ai_review, image_first, visual
+    from clapperboard import ai_review, dependencies
 
     root = tool_paths.models_root(tools, ROOT)
+    roots = dependencies.model_search_roots(root)
     basalt = ai_review.MODEL_RELATIVE_PATH.as_posix()
-    requirements = {"basalt": [basalt], "krea2": list(visual.MODEL_FILES.values()),
-                    "flux_klein": list(image_first.KLEIN.values()), "wan_i2v": list(image_first.WAN.values()),
-                    "wan_first_last": list(image_first.WAN_FLF.values())}
-    weights = {name: _weight(root / name, verify_hash)
-               for name in sorted(set().union(*requirements.values()) - {basalt})}
-    weights[basalt] = _weight(root / basalt, verify_hash, ai_review.DEFAULT_MODEL_SHA256,
-                              ai_review.DEFAULT_MODEL_SIZE)
-    profiles = {}
-    for name, files in requirements.items():
-        missing_or_invalid = [item for item in files if not weights[item]["available"]]
-        profiles[name] = {"available": not missing_or_invalid, "weights": files,
-                          "missing_or_invalid": missing_or_invalid}
-    return {"available": root.is_dir(), "root": str(root), "basalt_weight": str(root / basalt),
-            "profiles": profiles, "weights": weights}
+    legacy = {
+        "basalt": ("director_llm", "basalt-qwen4-35b"),
+        "krea2": ("keyframe_render", "krea2-turbo"),
+        "flux_klein": ("image_edit", "flux2-klein-4b"),
+        "wan_i2v": ("video_i2v", "wan2.2-5b"),
+        "wan_first_last": ("video_flf", "wan2.2-14b-flf"),
+    }
+    registry = {candidate["id"]: candidate for group in dependencies.CAPABILITIES.values() for candidate in group}
+    profiles, weights = {}, {}
+    for name, identifier in list(legacy.items()) + [(name, (None, name)) for name in registry if name not in legacy]:
+        candidate = registry[identifier[1]]
+        required = []
+        missing = []
+        for alternatives in dependencies.candidate_slots(candidate).values():
+            if all(alt.get("optional") for alt in alternatives):
+                continue
+            choices = []
+            for slot in alternatives:
+                relative = slot["path"]
+                slot_roots = [Path(slot["root"])] if "root" in slot else roots
+                try:
+                    path, _ = dependencies._model_file(slot, slot_roots, source_check=False)
+                except (OSError, ValueError):
+                    path = None
+                if relative not in weights:
+                    weights[relative] = _weight(
+                        path or slot_roots[0] / relative,
+                        verify_hash,
+                        ai_review.DEFAULT_MODEL_SHA256 if relative == basalt else slot.get("sha256"),
+                        slot.get("size"),
+                    )
+                choices.append(relative)
+            selected = next((rel for rel in choices if weights[rel]["available"]), choices[0])
+            required.append(selected)
+            if not weights[selected]["available"]:
+                missing.append(selected)
+        profiles[name] = {
+            "available": not missing and not candidate["paid"],
+            "weights": required,
+            "missing_or_invalid": missing,
+        }
+    return {
+        "available": root.is_dir(),
+        "root": str(root),
+        "basalt_weight": weights[basalt]["path"],
+        "profiles": profiles,
+        "weights": weights,
+    }
 
 
 def probe_observed(*, verify_weights=False) -> dict:
-    from clapperboard import observed_worker, visual
+    from clapperboard import dependencies, observed_worker, visual
 
-    runtime = visual.RUNTIME.resolve().parent
-    python = runtime / "observed-python" / "python.exe"
-    model_root = runtime / "observed-models"
+    python, model_root = dependencies.observed_runtime(visual.RUNTIME)
     missing = [] if python.is_file() else [str(python)]
     models = {}
     for name in observed_worker.PINS:

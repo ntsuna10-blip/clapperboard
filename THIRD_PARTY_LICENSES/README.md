@@ -54,10 +54,13 @@ are outside the reviewed package. [GNU licensing FAQ](https://www.gnu.org/licens
 | Krea 2 Turbo | external | Krea Community terms. Revenue, notices and commercial/output conditions apply. |
 | Krea 2 Identity Edit V2 | external | Noncommercial evaluation under the recorded permissions. Commercial use requires separate authorization. |
 | FLUX.2 Klein and actual FLUX.2 VAE | external | Exact Klein UNet/encoder are Apache-2.0. The observed VAE's file-specific grant remains unresolved. Hold redistribution of that VAE. |
+| SeedVR2 3B and RelayVSR 2× | external | Apache-2.0 for the reviewed weights. [Pinned model sources](models.md#optional-resolver-weights-in-320). |
+| FLUX 3 Image Klein and LTX-2.5 | external | Gated community terms with distinct commercial conditions and component grants. [Pinned model sources](models.md#optional-resolver-weights-in-320). |
+| Qwen-Image-2.1 Turbo | external | Qwen Research terms apply to the generator and VAE. Explicit noncommercial use in Clapperboard. Separate Qwen permission for commercial use. [Pinned model sources](models.md#optional-resolver-weights-in-320). |
 | Wan2.2 I2V/TI2V, Wan 2.1/2.2 VAE, VACE 1.3B, Depth Anything 3 | external | Apache-2.0 evidence for reviewed artifacts. |
 | ACE-Step 1.5 Turbo, Stable Audio 3 Small SFX, T5Gemma | external | Component-specific MIT or custom conditions in [model inventory](models.md). Stable Audio entry records historical validation. |
 | TripoSR, TripoSG, BiRefNet, Real-ESRGAN weights | external | Exact artifact licenses and test scope in [model inventory](models.md). |
-| HunyuanVideo-Foley XL | external | Custom territorial terms and supporting-weight grants. Downloaded candidate, unadopted. |
+| HunyuanVideo-Foley XL | external | Custom territorial terms. Resolver use is blocked while Synchformer and audio VAE grants remain unresolved. |
 | MiniMax-H3 | external | Tela uses separately provisioned weights under the applicable model terms. See [model inventory](models.md). The evaluated NCNN route remains historical. |
 | Four Krea Turbo Studio images | external | Local copies with TEST_ONLY/PENDING receipts. Studio defaults to core CSS and optionally reads separately supplied hash-matching files. No package copies. |
 | Private Dimension Zero source/film, Poly Haven HDRI, terrain tiles and fonts | external | Private work materials remain outside package artifacts. For reusable inputs credit sources and verify individual grants. |
