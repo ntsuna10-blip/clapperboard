@@ -28,7 +28,9 @@ def validate(plan):
         if not strategy:
             continue
         entries = strategy["allow"]
-        if bool(entries) != (strategy["mode"] != "deterministic-first"):
+        if strategy["mode"] == "deterministic-first" and entries:
+            raise ValueError(f"{shot['id']}: a deterministic-first strategy requires an empty edit scope")
+        if strategy["mode"] != "deterministic-first" and not entries:
             raise ValueError(f"{shot['id']}: a generative strategy requires an explicit edit scope")
         for entry in entries:
             identity = entry.get("object")
@@ -73,7 +75,23 @@ def required_masks(strategy, protected):
     return sorted(set(protected) | {entry["object"] for entry in strategy["allow"] if "object" in entry})
 
 
-def scope_mask(strategy, width, height, masks, protected=(), through=None):
+def persistent_ids(plan):
+    """A protected assembly includes its descendants across the whole timeline."""
+    selected = {entry["id"] for entry in plan.get("object_continuity", {}).get("objects", ())}
+    while selected:
+        children = {obj["id"] for obj in plan.get("objects", ()) if obj.get("parent") in selected}
+        if children <= selected:
+            break
+        selected.update(children)
+    return sorted(selected)
+
+
+def protected_masks(masks, protected, through):
+    return {name: bytes(a | b for a, b in zip(masks[name], through[name], strict=True))
+            if name in through else masks[name] for name in protected}
+
+
+def scope_mask(strategy, width, height, masks, protected=(), through=None, *, allow_empty=False):
     size = width * height
     for identity in required_masks(strategy, protected):
         if identity not in masks or len(masks[identity]) != size:
@@ -83,36 +101,49 @@ def scope_mask(strategy, width, height, masks, protected=(), through=None):
     through = through or {}
     if any(len(mask) != size for mask in through.values()):
         raise ValueError("Transmission mask does not match the control frame")
+    forbidden = list(protected_masks(masks, protected, through).values())
     for entry in strategy["allow"]:
         x, y, span_x, span_y = entry.get("region", (0, 0, 1, 1))
         left, top = math.ceil(width * x), math.ceil(height * y)
         right, bottom = math.floor(width * (x + span_x) + 1e-9), math.floor(height * (y + span_y) + 1e-9)
         identity = entry.get("object")
         wanted = masks.get(identity)
-        forbidden = [layer[other] for other in protected if other != identity
-                     for layer in (masks, through) if other in layer]
         for row in range(top, bottom):
             for column in range(left, right):
                 index = row * width + column
                 if (wanted is None or wanted[index] == 255) and not any(m[index] for m in forbidden):
                     result[index] = 255
-    if not any(result):
+    if not allow_empty and not any(result):
         raise ValueError("The edit scope has no authorized visible pixels in this frame")
     return bytes(result)
 
 
-def composite(base, generated, mask):
+def composite(base, generated, mask, protected=None):
     """Apply a hard mask and count rejected changes in the untrusted generated image."""
     if len(base) != len(generated) or len(base) != len(mask) * 3:
         raise ValueError("Compositing requires matching RGB images and one byte per mask pixel")
     patched = bytearray(base)
     outside = 0
+    changed = bytearray(len(mask)) if protected else None
     for pixel, allowed in enumerate(mask):
         start = pixel * 3
         stop = start + 3
+        different = generated[start:stop] != base[start:stop]
+        if changed is not None and different:
+            changed[pixel] = 1
         if allowed == 255:
             patched[start:stop] = generated[start:stop]
-        elif generated[start:stop] != base[start:stop]:
+        elif different:
             outside += 1
-    return bytes(patched), {"authorized_pixels": mask.count(255), "candidate_changes_outside_scope": outside,
-                            "output_changes_outside_scope": 0}
+    proof = {"authorized_pixels": mask.count(255), "candidate_changes_outside_scope": outside,
+             "output_changes_outside_scope": 0}
+    if protected:
+        proof["protected_objects"] = {}
+        for name, layer in protected.items():
+            if len(layer) != len(mask) or any(value and allowed for value, allowed in zip(layer, mask, strict=True)):
+                raise ValueError(f"Edit mask overlaps protected object or dimensions differ: {name}")
+            proof["protected_objects"][name] = {
+                "candidate_changed_pixels": sum(drift for value, drift in zip(layer, changed, strict=True) if value),
+                "output_changed_pixels": 0,
+            }
+    return bytes(patched), proof

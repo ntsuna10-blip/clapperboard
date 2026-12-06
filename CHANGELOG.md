@@ -1,6 +1,13 @@
 # 變更紀錄 / Changelog
 
-## 3.2.1（2026-12-06）
+## 3.2.2（2026-12-06）
+
+- 安裝：FFmpeg 由安裝程式與 Studio 共用 clapperboard ffmpeg install，失敗會顯示原因並可在 Studio 首次引導重試。
+- 安裝：Git 不再是必要元件，知識索引的 commit 證據在沒有 Git 時以檔案雜湊驗證替代。
+- 安裝：Studio 首次引導會偵測 Blender，可經使用者同意後以 winget 一鍵安裝，或從官方下載頁取得。
+- 解除安裝：結束時說明作品、模型與本機設定保留的位置。
+
+## 3.2.1（已發布）
 
 - 素材歸檔：`delivery archive` 可先預覽，再按 SHA-256 歸檔；`delivery restore` 可依日誌還原。釋放原件前會再次核對選定預覽、歸檔副本與作品引用，保留仍在使用的素材。
 - 工作流索引：`visual workflow routes` 與 `select` 串接既有 resolver。新增 DA3 深度、BiRefNet 遮罩、Stable Audio SFX、逐幀 Foley 與採納參考約束的 VACE 表演。工作流單張圖像可交由作品的視覺導演覆審，並保存採納證據。

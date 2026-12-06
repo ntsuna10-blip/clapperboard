@@ -23,6 +23,7 @@ COMMANDS = {
     "assemble": ("assemble", "main", "依分鏡組接採納的鏡頭"),
     "edit": ("edit", "main", "預覽或輸出剪輯與混音"),
     "comfyui": ("comfy_locate", "main", "搜尋本機已安裝的 ComfyUI 並寫入設定"),
+    "ffmpeg": ("ffmpeg_command", "main", "安裝或檢查 FFmpeg"),
     "tela": ("tela", "main", "選配引擎 Tela（MiniMax-H3）：安裝、狀態與生成"),
     "dependencies": ("dependencies", "main", "選配引擎與模型：狀態、ComfyUI 一鍵安裝與模型下載"),
     "doctor": ("diagnose", "doctor", "唯讀檢查必要工具、索引與本機端點"),

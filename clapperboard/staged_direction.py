@@ -1,11 +1,12 @@
-"""Author a fresh Basalt scene as timed beats, a shared set, and individual camera setups."""
+"""Author a scene as timed beats, a shared set, and individual camera setups."""
+from contextlib import nullcontext
 from copy import deepcopy
 import json
 import math
 from time import time_ns
 
 from clapperboard import art_direction, context_compile, context_metrics, director_providers, director_receipts
-from clapperboard import local_art_review, plan_fit, scene_plan
+from clapperboard import local_art_review, plan_fit, scene_plan, scene_state
 from clapperboard.produce import ProduceError, write_json
 
 
@@ -41,10 +42,11 @@ def stage_request(legacy):
 
 
 def draft(spec, direction, packet, session, task):
-    session.configured()  # Check provider policy even when every stage is cached.
-    with local_art_review.BasaltBatch() as batch:
+    route, _ = session.stage_adapter("staged_direction", task, primary_only=True)
+    session.stage_bindings["staged_direction", task] = route
+    with (local_art_review.BasaltBatch() if route["provider"] == director_providers.BASALT else nullcontext()) as batch:
         plan, report = _draft(spec, direction, packet, session, task, batch)
-    if batch.server:
+    if batch and batch.server:
         report["basalt_batch_resources"] = batch.server.get("resources", {})
     return plan, report
 
@@ -62,6 +64,7 @@ def _draft(spec, direction, packet, session, task, batch):
     shot_rule = fields["shots"]["items"]
     shots = shot_rule["properties"]
     stages = []
+    route = session.stage_bindings["staged_direction", task]
 
     def perform(stage, prompt, data, schema, validate):
         instructions = _DIRECTOR_INSTRUCTIONS + " " + prompt
@@ -72,25 +75,54 @@ def _draft(spec, direction, packet, session, task, batch):
         # Preserve the identity of already validated, semantically identical stages.
         key = director_receipts.key(work_id, task, {"stage": name, "messages": legacy["messages"],
                                     "schema": schema, "director": session.receipt_selection()})
+        request_schema = schema
+
+        def retry_request(error):
+            detail = str(error)
+            repair_schema = schema
+            if stage.startswith("camera_") and "edit scope" in detail:
+                repair_schema = deepcopy(schema)
+                properties = repair_schema["properties"]
+                allow = properties["production_strategy"]["properties"]["allow"]
+                properties["production_strategy"] = {"anyOf": [
+                    scene_plan._object({"mode": scene_plan._choice(["deterministic-first"]),
+                                        "allow": allow | {"maxItems": 0}}),
+                    scene_plan._object({"mode": scene_plan._choice(["hybrid", "generative-first"]),
+                                        "allow": allow | {"minItems": 1}}),
+                ]}
+                detail += (" production_strategy is optional. For a Blender-only shot omit it, or use "
+                           'mode "deterministic-first" with allow []. For a hybrid or generative-first shot, '
+                           "provide at least one allow entry naming an existing object or a normalized "
+                           "[x, y, width, height] rectangle and the permitted attributes. Keep the shot's "
+                           "framing and intended action while correcting this field.")
+            retry = context_compile.director_request(packet, instructions, data, [
+                {"role": "user", "content": f"Correct this stage only. Validator: {detail[:700]}"}])
+            request = stage_request(retry)
+            request.update(schema_name=name, no_thinking=True, gpu_wait_seconds=session.timeout)
+            return request, repair_schema
+
         saved = director_receipts.load(work_id, key)
         if saved:
             try:
                 director_providers.check_shape(saved["plan"], schema)
                 result = validate(deepcopy(saved["plan"]))
                 provider = saved["report"]["provider"]
-            except (ValueError, KeyError, TypeError):
-                pass
+                if provider.get("name") != route["provider"]:
+                    raise ValueError("Cached stage was produced by another provider")
+            except (ValueError, KeyError, TypeError) as exc:
+                context, request_schema = retry_request(exc)
             else:
-                stages.append({"stage": stage, "key": key, "provider": provider, "reused": True})
+                stages.append({"stage": stage, "key": key, "provider": provider, "route": route, "reused": True})
                 return result
 
         directory = director_receipts.attempt_directory(work_id, key)
         directory.mkdir(parents=True, exist_ok=True)
         execution = director_providers.Session(spec, session.endpoint, session.timeout, progress_dir=directory,
                                                basalt_batch=batch)
+        execution.stage_bindings["staged_direction", task] = route
         for attempt in range(2):
             try:
-                raw = execution.perform(task, context, schema, primary_only=True)
+                raw = execution.perform(task, context, request_schema, primary_only=True, stage="staged_direction")
                 result = validate(deepcopy(raw))
             except (director_providers.ProviderPolicyError, director_providers.ProviderUnavailable) as exc:
                 exc.context_provenance = {**context["context_provenance"], "stage": stage, "key": key,
@@ -106,14 +138,13 @@ def _draft(spec, direction, packet, session, task, batch):
                     failure.context_provenance = {**context["context_provenance"], "stage": stage, "key": key,
                                                   "provider": execution.last_provider, "failure": str(exc)[:500]}
                     raise failure from exc
-                retry = context_compile.director_request(packet, instructions, data, [
-                    {"role": "user", "content": f"Correct this stage only. Validator: {str(exc)[:700]}"}])
-                context = stage_request(retry)
-                context.update(schema_name=name, no_thinking=True, gpu_wait_seconds=session.timeout)
+                context, request_schema = retry_request(exc)
                 continue
-            report = {"provider": deepcopy(execution.last_provider), "context": context["context_provenance"]}
+            report = {"provider": deepcopy(execution.last_provider), "context": context["context_provenance"],
+                      "stage_providers": execution.stage_routes}
             director_receipts.save(work_id, key, name, raw, report)
-            stages.append({"stage": stage, "key": key, "provider": report["provider"], "reused": False})
+            stages.append({"stage": stage, "key": key, "provider": report["provider"],
+                           "route": execution.last_stage_route, "reused": False})
             return result
 
     # The narrative selects each cut. Adjacent half-open ranges share the same cut frame.
@@ -254,6 +285,7 @@ def _draft(spec, direction, packet, session, task, batch):
             if "transition_out" in shot:
                 scene_plan.transition(shot["transition_out"], end - start, following_frames)
             sample = {**fixed, **setting, "shots": [shot]}
+            scene_state.validate(sample)
             adjustments = plan_fit.fit_cameras(sample, (direction or {}).get("locks"))
             adjustments.extend(plan_fit.fit_visibility(sample, (direction or {}).get("locks")))
             return shot, adjustments
@@ -277,8 +309,9 @@ def _draft(spec, direction, packet, session, task, batch):
     plan = {**fixed, "schema": scene_plan.SCHEMA, **setting, **edit, "shots": cameras}
     plan = art_direction.apply(scene_plan.validate_director_draft(plan, locked, fixed), direction)
     identity = stages[-1]["provider"]
-    receipt = {**session.receipt(), "provider": identity}
-    return plan, {"status": "OK", "mode": "model", "endpoint": identity["endpoint"], "model": identity["model"],
+    route = stages[-1].get("route") or director_providers.stage_provider(spec, "staged_direction", task=task, primary_only=True)
+    receipt = {**session.receipt(), "provider": identity, "stage_providers": {"staged_direction": route}}
+    return plan, {"status": "OK", "mode": "model", "endpoint": identity.get("endpoint"), "model": identity.get("model"),
                   "director": receipt, "stages": stages, "optical_adjustments": changes,
                   "surface_adjustments": surface_changes,
                   "context": context_compile.provenance(packet)}

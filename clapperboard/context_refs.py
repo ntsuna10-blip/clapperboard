@@ -110,7 +110,10 @@ def asset_rows(prefix):
         try:
             receipt = visual.load(path)
             if receipt.get("schema") == "clapperboard-mesh-receipt/1":
-                rows = [("/sha256", "mesh.glb", receipt.get("sha256"))]
+                from clapperboard import mesh
+
+                artifact = mesh.artifact(path.parent, receipt)
+                rows = [("/sha256", artifact.name, receipt.get("sha256"))]
             elif receipt.get("engine") in {"comfyui", "import"} or receipt.get("purpose") == visual.FORMAL_VISUAL:
                 outputs = receipt.get("outputs")
                 if not isinstance(outputs, list):
@@ -169,11 +172,11 @@ def _lookup(kind, parts):
     if kind in {"capability", "repair"}:
         from clapperboard import operational_knowledge
 
-        for line, row in indexed_rows(operational_knowledge.INDEX):
-            if row["id"] == f"{kind}:{name}":
-                checked = operational_knowledge.verify(row)
-                return location(operational_knowledge.INDEX, "/prompt", scene_plan.checksum(row), line=line,
-                                valid=checked["status"] == "OK", stale_sources=checked["stale_sources"])
+        if entry := operational_knowledge.entries().get(f"{kind}:{name}"):
+            path, line, row = entry
+            checked = operational_knowledge.verify(row)
+            return location(path, "/prompt", scene_plan.checksum(row), line=line,
+                            valid=checked["status"] == "OK", stale_sources=checked["stale_sources"])
         return None
     if kind == "review":
         path = shot_review.record_path(work.run_dir(name, parts[1]), parts[2])

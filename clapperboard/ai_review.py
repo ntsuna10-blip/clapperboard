@@ -25,6 +25,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from clapperboard import basalt_integrity
 from clapperboard.produce import ProduceError, ROOT, sha256, write_json
 from clapperboard.tool_paths import models_root
 
@@ -153,6 +154,12 @@ def default_model_path(tools: Path | None = None, root: Path = ROOT) -> Path:
                                         runtime=dependencies.comfy_locate.configured(root)[0],check_source=False)
 
 
+def _weight_cache():
+    from clapperboard.operational_knowledge import evidence_roots
+
+    return evidence_roots()[-1] / "runs" / "basalt-preflight"
+
+
 def preflight(
     basalt_dir: Path = DEFAULT_BASALT_DIR,
     model_path: Path | None = None,
@@ -226,6 +233,7 @@ def preflight(
     size_ok: bool | None = None
     sha256_ok: bool | None = None
     actual_model_sha: str | None = None
+    verification = None
 
     if not model_exists:
         blockers.append("MODEL_MISSING")
@@ -235,10 +243,11 @@ def preflight(
             if not size_ok:
                 blockers.append("MODEL_SIZE_MISMATCH")
         if verify_model_hash and expected_model_sha256:
-            actual_model_sha = sha256(model_path)
-            sha256_ok = actual_model_sha == expected_model_sha256.lower()
+            verification = basalt_integrity.verify(model_path, expected_model_sha256, _weight_cache())
+            actual_model_sha = verification["sha256"]
+            sha256_ok = verification["blocker"] is None
             if not sha256_ok:
-                blockers.append("MODEL_SHA256_MISMATCH")
+                blockers.append(verification["blocker"])
 
     venv_python = basalt_dir / ".venv" / "Scripts" / "python.exe"
     python_bin = str(venv_python) if venv_python.is_file() else sys.executable
@@ -280,7 +289,8 @@ def preflight(
             "size_bytes": actual_size,
             "expected_size_bytes": expected_model_size,
             "size_ok": size_ok,
-            "hash_verified": bool(verify_model_hash and model_exists and expected_model_sha256),
+            "hash_verified": sha256_ok is True,
+            "verification": verification,
             "sha256": actual_model_sha,
             "expected_sha256": expected_model_sha256.lower() if expected_model_sha256 else None,
             "sha256_ok": sha256_ok,
@@ -861,8 +871,21 @@ def run_ai_review(
     if out.name.lower() == "visual_review.json":
         raise ProduceError("拒絕寫入 visual_review.json：人工審核檔僅能由使用者修改")
 
+    from clapperboard import director_providers, director_receipts, work
+
+    try:
+        manifest = work.manifest_path(validated["work"])
+    except ProduceError:
+        manifest = None  # An unregistered legacy input may use its explicit standalone endpoint.
+    spec = work.manifest(validated["work"]) if endpoint is None and manifest is not None and manifest.is_file() else None
+    selected = (director_providers.Session(spec).route("shot_review") if spec is not None
+                else {"provider": director_providers.HTTP, "reason": "explicit_review_endpoint" if endpoint
+                      else "standalone_review_endpoint"})
+    session = None
     normalized_endpoint: str | None = None
-    if endpoint is not None:
+    if spec is not None and not dry_run:
+        session = director_providers.Session(spec, endpoint, timeout_s, progress_dir=out.parent)
+    elif endpoint is not None:
         normalized_endpoint = validate_endpoint(endpoint, allow_remote=allow_remote)
     elif not dry_run:
         normalized_endpoint = validate_endpoint(DEFAULT_BASALT_ENDPOINT)
@@ -905,9 +928,10 @@ def run_ai_review(
                 }
                 for level, payload, prompt_sha in prepared
             ],
+            "stage_providers": {"shot_review": selected},
         }
 
-    assert normalized_endpoint is not None
+    assert session is not None or normalized_endpoint is not None
     evidence = [
         {
             "name": level["name"],
@@ -923,20 +947,34 @@ def run_ai_review(
     fallback = None
     for row, (_, payload, _) in zip(evidence, prepared):
         try:
-            response = post_chat(normalized_endpoint, payload, api_key=api_key, timeout_s=float(timeout_s))
+            if session is None:
+                response = post_chat(normalized_endpoint, payload, api_key=api_key, timeout_s=float(timeout_s))
+            else:
+                context = {"messages": [payload["messages"][0], {"role": "user", "content":
+                            payload["messages"][1]["content"][0]["text"]}],
+                           "review_images": {"contact_sheet": {"path": row["contact_sheet"],
+                                                                "sha256": row["contact_sheet_sha256"]}},
+                           "schema_name": "clapperboard_level_review", "max_tokens": max_tokens,
+                           "no_thinking": not enable_thinking}
+                result = session.perform("vision", context, LEVEL_RESPONSE_SCHEMA, stage="shot_review")
+                response = {"choices": [{"message": {"content": json.dumps(result)}}],
+                            "usage": session.last_provider.get("usage")}
             verdict = parse_level_verdict(response)
-        except ProduceError as exc:
+        except (ProduceError, ValueError) as exc:
             fallback = {"level": row["name"], "error": str(exc)}
             break
         level_reports.append({**row, **verdict})
 
+    identity = session.last_provider if session is not None else None
     report = {
         "schema": SCHEMA_REPORT,
         "work": validated["work"],
         "take": validated["take"],
         "fps": validated["fps"],
-        "model": model.strip(),
-        "endpoint": normalized_endpoint,
+        "model": identity.get("model") if identity else model.strip(),
+        "endpoint": identity.get("endpoint") if identity else normalized_endpoint,
+        "stage_providers": session.stage_routes if session is not None else {"shot_review": selected},
+        **({"director": session.receipt()} if session is not None else {}),
         "advisory_only": True,
         "human_approval_required": True,
         "visual_review_modified": False,
@@ -953,6 +991,15 @@ def run_ai_review(
         report["overall_recommendation"] = max(
             (row["verdict"] for row in level_reports), key=_VERDICT_SEVERITY.__getitem__,
         )
+    if session is not None:
+        key = director_receipts.key(validated["work"], "ai_pre_review", {"evidence": evidence,
+                                    "take": validated["take"], "director": session.receipt_selection(),
+                                    "max_tokens": max_tokens, "enable_thinking": enable_thinking})
+        if fallback:
+            director_receipts.pending(validated["work"], key, "ai_pre_review", [], "unavailable",
+                                      context={"stage_providers": session.stage_routes})
+        else:
+            director_receipts.save(validated["work"], key, "ai_pre_review", {"levels": level_reports}, report)
     out.parent.mkdir(parents=True, exist_ok=True)
     write_json(out, report)
     return {"output": str(out), "report": report}

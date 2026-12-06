@@ -198,11 +198,11 @@ def render(plan_path, shot_id, output, width, height, mode="endpoints", frame_nu
             raise ValueError("Layer frame is outside the selected shot")
         positions["layers"] = frame
         strategy = shot.get("production_strategy", {"allow": []})
-        protected = object_continuity.for_shot(plan, shot_id)
+        protected = scene_state.persistent_ids(plan)
         identities = scene_state.required_masks(strategy, protected)
         masks, depth = object_layers(bpy, scene, identities, output.resolve())
         receipt.update(world_state_sha256=scene_state.authority(plan), dimensions=[width, height],
-                       production_strategy=shot.get("production_strategy"), protected_objects=sorted(protected))
+                       production_strategy=shot.get("production_strategy"), protected_objects=protected)
     for label in {"endpoints": ("start", "end"), "mid": ("mid",), "layers": ("layers",)}[mode]:
         frame = positions[label]
         scene.frame_set(frame)

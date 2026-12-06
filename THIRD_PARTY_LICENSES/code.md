@@ -141,6 +141,15 @@ Evidence directory `runs/ai3d-validation/env/Lib/site-packages` (50 distribution
 | wadler_lindig | 0.1.8 | Apache-2.0 (embedded text) | [Upstream](https://github.com/patrick-kidger/wadler_lindig) | Patrick Kidger |
 | zipp | 4.1.2 | MIT | [Upstream](https://github.com/jaraco/zipp) | Jason R. Coombs |
 
+The optional Foley graph uses phazei's ComfyUI-HunyuanVideo-Foley 1.2.6 at commit afd2960b8ad9036a9f55a15daf514112ff68e010. The GitHub source archive SHA-256 is 6101ee7aedc3ecd6f4a9366623db9efcc7b74850829d4093b6441fde2e06eab9. The custom node retains the Tencent Hunyuan Community License and the included upstream component notices. It runs in the existing optional ComfyUI runtime. The node, models and runtime packages are acquired separately from the Clapperboard distribution. [Pinned node](https://github.com/phazei/ComfyUI-HunyuanVideo-Foley/tree/afd2960b8ad9036a9f55a15daf514112ff68e010)
+
+For the optional Foley node, verify the source archive hash and extract the archive contents into the existing ComfyUI runtime's custom_nodes/ComfyUI-HunyuanVideo-Foley directory. The tested ComfyUI environment adds diffusers 0.36.0, timm 1.0.24, accelerate 1.12.0, loguru 0.7.3, importlib-metadata 8.7.1, zipp 3.23.0 and win32-setctime 1.2.0 with uv pip install --no-deps. Keep the installed Torch, TorchVision and TorchAudio. The resolver command below acquires missing pinned weights after personal-use consent. Supply a work-relative MP4 cut to the exact frame count and FPS of a one- to ten-second cue.
+
+~~~console
+clapperboard dependencies resolve audio_foley --candidate hunyuanvideo-foley-xl --ensure --accept-license
+clapperboard visual workflow native example audio_foley --run-id video-foley --video clip.mp4 --at-frame 0 --cue-frames 48 --prompt "A wooden block hits the floor" --accept-license
+~~~
+
 ### Optional ComfyUI environment, CPython 3.11.18
 
 Evidence directory `runtime/comfy-python/Lib/site-packages` (178 distributions).

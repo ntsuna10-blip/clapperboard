@@ -12,6 +12,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -85,6 +86,10 @@ def _start_mock_server(handler_cls):
 
 
 class TestAIReview(unittest.TestCase):
+    def setUp(self):
+        cache = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(ai_review, "_weight_cache", return_value=Path(cache)))
+
     def setUp(self):
         self.enterContext(isolated_gpu(Path(self.enterContext(tempfile.TemporaryDirectory()))))
 
@@ -329,6 +334,19 @@ class TestAIReview(unittest.TestCase):
             self.assertEqual(mismatch_res["status"], "BLOCKED")
             self.assertIn("MODEL_SIZE_MISMATCH", mismatch_res["blockers"])
             self.assertIn("MODEL_SHA256_MISMATCH", mismatch_res["blockers"])
+
+    def test_preflight_preserves_hardware_instability_and_repair_reference(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            model = Path(tmp) / "fixture.basalt"
+            model.write_bytes(b"x")
+            verification = {"blocker": "HARDWARE_READ_INSTABILITY", "sha256": None,
+                            "repair": "repair:basalt-nvme-read-instability"}
+            with patch("clapperboard.ai_review.basalt_integrity.verify", return_value=verification):
+                result = ai_review.preflight(model_path=model, expected_model_size=1, verify_model_hash=True)
+            self.assertEqual(result["status"], "BLOCKED")
+            self.assertEqual(result["blockers"], ["HARDWARE_READ_INSTABILITY"])
+            self.assertFalse(result["model"]["hash_verified"])
+            self.assertEqual(result["model"]["verification"], verification)
 
     def test_loopback_policy_and_url_normalization(self):
         self.assertEqual(

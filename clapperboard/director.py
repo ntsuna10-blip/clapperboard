@@ -96,7 +96,8 @@ def _model(request, fixed, validate, default, endpoint, timeout, *, spec, allow_
     session = director_providers.Session(spec, endpoint, timeout, allow_fallback=allow_fallback, **options)
     error = "Director request failed"
     task = _plan_task(spec, shot_only, art_recovery)
-    if packet is None and session.has_delegate("retrieval") and any(request.get("references", {}).values()):
+    if (packet is None and any(request.get("references", {}).values())
+            and director_providers.stage_provider(spec, "plan", task="retrieval")["reason"] == "explicit_delegate"):
         guidance_schema = {"type": "object", "properties": {"guidance": {"type": "string", "maxLength": 800}},
                            "required": ["guidance"], "additionalProperties": False}
         try:
@@ -151,11 +152,12 @@ def _model(request, fixed, validate, default, endpoint, timeout, *, spec, allow_
         context["schema_name"] = name
         try:
             options = {"primary_only": True} if art_recovery else {}
-            return result_report(session.perform(task, context, schema, validate=check, **options))
+            return result_report(session.perform(task, context, schema, validate=check, stage="plan", **options))
         except (director_providers.ProviderPolicyError, director_providers.ProviderUnavailable) as exc:
             exc.context_provenance = context.get("context_provenance")
-            if (session.last_provider or {}).get("name") == director_providers.BASALT:
-                exc.context_provenance = {**(exc.context_provenance or {}), "provider": session.last_provider}
+            if session.last_stage_route:
+                exc.context_provenance = {**(exc.context_provenance or {}), "provider": session.last_provider,
+                                          "stage_providers": session.stage_routes}
             raise
         except ProduceError as exc:
             error = str(exc)
@@ -169,7 +171,8 @@ def _model(request, fixed, validate, default, endpoint, timeout, *, spec, allow_
             if attempt:
                 break
             candidate = candidate if candidate is not None else session.last_candidate
-            if candidate is not None and session.can_delegate("structured_repair"):
+            if (candidate is not None and director_providers.stage_provider(
+                    spec, "plan", task="structured_repair")["reason"] == "explicit_delegate"):
                 repaired = _repair(session, candidate, schema, name, error, fixed, validate)
                 if repaired is not None:
                     return result_report(repaired)
@@ -239,7 +242,8 @@ def draft(spec, records, endpoint, timeout, *, allow_fallback=False, packet=None
     direction = art_direction.active(spec)
     if packet is not None and not art_recovery and "director" in spec:
         session = director_providers.Session(spec, endpoint, timeout, allow_fallback=allow_fallback)
-        if (session.task_provider(_plan_task(spec)) == director_providers.BASALT
+        if (director_providers.stage_provider(spec, "staged_direction", task=_plan_task(spec), primary_only=True)["provider"]
+                == director_providers.BASALT
                 and session.current["provider"] == director_providers.BASALT and not session.allow_fallback):
             from clapperboard import staged_direction
 
@@ -386,7 +390,7 @@ def _publish(path, snapshot, spec, plan, report, records, previous=None):
                 report["director_execution"] = execution
             plan = {**plan, "director": {**provenance, "result": report["status"]}}
         options = ({"pinned_assets": previous[0].parent}
-                   if report["mode"] in ("adopted_art_direction", "pilot_visibility_fit") else {})
+                   if report["mode"] in ("adopted_art_direction", "pilot_visibility_fit", "production_strategy") else {})
         built = scene_builder.build(plan, spec["locked"], stage, blender, path.parent, **options)
         report["optical_validation"] = built["optical_validation"]
         if "world_state_sha256" in built:
@@ -416,7 +420,9 @@ def _publish(path, snapshot, spec, plan, report, records, previous=None):
                 raise ProduceError("Scene plan changed during direction; rerun direct")
             if previous and "shot" in report:
                 shot_review.assert_unlocked(report["work"], report["shot"], report["parent_shot_sha256"])
-            reuse_settings = spec["production"] if report["mode"] == "continuity_revision" else {}
+            for shot_id, pin in report.get("parent_shots", {}).items():
+                shot_review.assert_unlocked(report["work"], shot_id, pin)
+            reuse_settings = spec["production"] if report["mode"] in ("continuity_revision", "production_strategy") else {}
             spec["production"] = {**reuse_settings, "renderer": plugins.STORYBOARD, **{
                 key: (bundle / name).relative_to(path.parent).as_posix() for key, name in (
                     ("scene", scene_builder.SCENE), ("storyboard", scene_builder.STORYBOARD),
@@ -440,6 +446,59 @@ def _publish(path, snapshot, spec, plan, report, records, previous=None):
     return report
 
 
+def authorize_generated_production(work_id):
+    """Publish only the route changes approved by the configured director."""
+    from clapperboard import art_direction, object_continuity, scene_state, shot_review
+
+    path = work.manifest_path(work_id).resolve()
+    snapshot = path.read_bytes()
+    spec = json.loads(snapshot)
+    plan_path = storyboard_renderer.source_file(path.parent, spec["production"]["scene_plan"], ".json")
+    raw = plan_path.read_bytes()
+    plan = object_continuity.current_plan(path.parent, spec)
+    blocked = [shot for shot in plan["shots"] if scene_state.requires_scoped_generation(shot)]
+    if not blocked:
+        return
+    scope = {"region": [0, 0, 1, 1], "attributes": ["appearance"]}
+    pins = {}
+    for shot in blocked:
+        shot_id = shot["id"]
+        strategy = shot["production_strategy"]
+        if (object_continuity.for_shot(plan, shot_id)
+                or strategy["allow"] not in ([], [scope])):
+            raise ProduceError(f"{shot_id}: requires protected or region-scoped production")
+        pins[shot_id] = scene_plan.checksum(shot)
+        shot_review.assert_unlocked(work_id, shot_id, pins[shot_id])
+    schema = scene_plan._object({shot_id: scene_plan._choice(("ADOPT", "REVISE")) for shot_id in pins})
+    context = {"messages": [
+        {"role": "system", "content": "You are the production director. The scene is missing adopted art "
+         "direction or production assets and its proxy frames are ineligible. For each shot, decide whether "
+         "a reviewed full-frame keyframe and image-to-video can faithfully realize its locked intent. "
+         "ADOPT authorizes this route and its full-frame appearance only. REVISE means the shot needs "
+         "different assets or a more constrained technique. Keep timing, composition and story locks."},
+        {"role": "user", "content": json.dumps({"shots": blocked, "plan_sha256": scene_plan.checksum(plan),
+                "direction": art_direction.context(art_direction.active(spec))}, ensure_ascii=False)},
+    ], "schema_name": "production_strategy"}
+
+    def validate(decisions):
+        scene_plan._validate_shape(decisions, schema, "production_strategy")
+        return decisions
+
+    decisions, report = visual.visual_task(
+        work_id, director_providers.Session(spec, timeout=900), "art_direction", context, schema, validate,
+        stage="plan", include_receipt=True)
+    if rejected := [shot_id for shot_id, decision in decisions.items() if decision != "ADOPT"]:
+        raise ProduceError(f"Director requested a production strategy revision for {', '.join(rejected)} ({report['key']})")
+    updated = scene_plan.validate({**plan, "revision": plan["revision"] + 1, "shots": [
+        {**shot, "production_strategy": {"mode": "generative-first", "allow": [scope]}}
+        if shot["id"] in pins else shot for shot in plan["shots"]
+    ]}, spec["locked"])
+    _publish(path, snapshot, spec, updated, {
+        "work": work_id, "status": "OK", "mode": "production_strategy",
+        "parent_shots": pins, "strategy_receipt": report["key"], "strategy_provider": report["provider"],
+    }, visual.library(visual.ROOT / "knowledge" / "sources"), (plan_path, raw))
+
+
 def _request_inputs(spec, records, shot, note, endpoint, assets):
     direction = art_direction.active(spec)
     selection = director_providers.receipt_selection(spec)
@@ -447,7 +506,8 @@ def _request_inputs(spec, records, shot, note, endpoint, assets):
         "schema": scene_plan.SCHEMA, "premise": spec["premise"], "title": spec["title"],
         "art_direction_sha256": art_direction.version_hash(direction), "locked": spec["locked"],
         "shot": shot, "note": note, "endpoint": endpoint, "records": scene_plan.checksum(records),
-        "director": {key: selection[key] for key in ("mode", "provider", "delegates", "providers", "deepseek")
+        "director": {key: selection[key] for key in ("mode", "provider", "delegates", "providers", "deepseek",
+                                                      "allow_local_fallback")
                      if key in selection},
         "render_quality": spec.get("render_quality"), "assets": assets,
     }
@@ -483,7 +543,7 @@ def _published_request(path, spec, signature):
 @director_providers.exclusive
 def direct(work_id, endpoint=None, timeout=30, library=None, *, shot=None, note="", premise=None,
            refresh_art=False, allow_fallback=False, adopted_plan=None, art_recovery=None, fit_director_evidence=None,
-           fit_visibility=None):
+           fit_visibility=None, evidence_take=None):
     path = work.manifest_path(work_id).resolve()
     snapshot = path.read_bytes()
     spec = json.loads(snapshot)
@@ -491,6 +551,9 @@ def direct(work_id, endpoint=None, timeout=30, library=None, *, shot=None, note=
         raise ProduceError("Direct requires a work created with new")
     if note and not shot:
         raise ProduceError("--note requires --shot")
+    if evidence_take is not None and (not shot or any((refresh_art, adopted_plan, art_recovery,
+                                                      fit_director_evidence, fit_visibility))):
+        raise ProduceError("--evidence-take requires an ordinary --shot revision")
     if refresh_art and (premise is not None or endpoint):
         raise ProduceError("--refresh-art applies adopted direction without a premise or model call")
     records = visual.library(library or visual.ROOT / "knowledge" / "sources")
@@ -587,8 +650,11 @@ def direct(work_id, endpoint=None, timeout=30, library=None, *, shot=None, note=
         from clapperboard import context_compile
 
         packet = context_compile.compile_context(work_id, shot, "revise" if shot else "direct", spec=spec, fresh=not shot,
-                                                 query=f"{spec['premise']} {note}" if note else None, records=records)
+                                                 query=f"{spec['premise']} {note}" if note else None, records=records,
+                                                 **({"evidence_take": evidence_take} if evidence_take is not None else {}))
         inputs = _request_inputs(spec, records, shot, note, endpoint, assets)
+        if evidence_take is not None:
+            inputs["geometry_evidence"] = packet["context"]["geometry_evidence"]["ref"]
         if recovery:
             inputs["art_recovery_sha256"] = visual.digest(raw)
         if not shot:
@@ -602,6 +668,8 @@ def direct(work_id, endpoint=None, timeout=30, library=None, *, shot=None, note=
             retry += ["--art-recovery", str(art_recovery.resolve())]
         if shot:
             retry += ["--shot", shot, f"--note={note}"]
+        if evidence_take is not None:
+            retry += ["--evidence-take", evidence_take]
         if library is not None:
             retry += ["--library", str(library)]
         if endpoint == "default":

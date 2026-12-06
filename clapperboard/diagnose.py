@@ -36,7 +36,7 @@ RUNS = ROOT / "runs"
 KNOWLEDGE_INDEX = ROOT / "knowledge" / "INDEX.md"
 FFMPEG_DIR_ENV = tool_paths.FFMPEG_DIR_ENV
 ENDPOINT_ENV = "CLAPPERBOARD_MODEL_ENDPOINT"
-DOCTOR_REQUIRED = ("ffmpeg", "blender", "git", "runs", "knowledge")
+DOCTOR_REQUIRED = ("ffmpeg", "blender", "runs", "knowledge")
 
 
 def _unavailable(reason: str, **extra) -> dict:
@@ -178,11 +178,12 @@ def _weight(path: Path, verify_hash: bool, expected_sha256=None, expected_size=N
             "sha256": actual, "sha256_status": status}
 
 
-def probe_models(tools: Path = TOOLS, *, verify_hash: bool = False) -> dict:
+def probe_models(tools: Path = TOOLS, *, verify_hash: bool = False, hw: dict | None = None) -> dict:
     from clapperboard import ai_review, dependencies
 
     root = tool_paths.models_root(tools, ROOT)
     roots = dependencies.model_search_roots(root)
+    measured = dependencies.hardware() if hw is None else hw
     basalt = ai_review.MODEL_RELATIVE_PATH.as_posix()
     legacy = {
         "basalt": ("director_llm", "basalt-qwen4-35b"),
@@ -191,45 +192,134 @@ def probe_models(tools: Path = TOOLS, *, verify_hash: bool = False) -> dict:
         "wan_i2v": ("video_i2v", "wan2.2-5b"),
         "wan_first_last": ("video_flf", "wan2.2-14b-flf"),
     }
+    cap_by_id = dependencies.capability_candidates()
     registry = {candidate["id"]: candidate for group in dependencies.CAPABILITIES.values() for candidate in group}
+    resolved_by_key = {}
+    weight_cache = {}
     profiles, weights = {}, {}
-    for name, identifier in list(legacy.items()) + [(name, (None, name)) for name in registry if name not in legacy]:
-        candidate = registry[identifier[1]]
+
+    def resolve_cached(cap: str, cid: str) -> dict:
+        key = (cap, cid)
+        if key not in resolved_by_key:
+            resolved_by_key[key] = dependencies.resolve(
+                cap, preferred=cid, hw=measured, _roots=roots, _check_sources=False,
+            )
+        return resolved_by_key[key]
+
+    def cached_weight(path: Path, expected_sha256=None, expected_size=None) -> dict:
+        key = (str(path), verify_hash, expected_sha256, expected_size)
+        if key not in weight_cache:
+            weight_cache[key] = _weight(path, verify_hash, expected_sha256, expected_size)
+        return dict(weight_cache[key])
+
+    targets = [
+        (name, cap, cid) for name, (cap, cid) in legacy.items() if cid in registry
+    ] + [
+        (cid, cap_by_id[cid], cid) for cid in registry if cid not in legacy
+    ]
+    for name, cap, cid in targets:
+        candidate = registry[cid]
+        resolved = resolve_cached(cap, cid)
+        slots = dependencies.candidate_slots(candidate)
         required = []
         missing = []
-        for alternatives in dependencies.candidate_slots(candidate).values():
+        hash_invalid = []
+        for slot, alternatives in slots.items():
             if all(alt.get("optional") for alt in alternatives):
                 continue
-            choices = []
-            for slot in alternatives:
-                relative = slot["path"]
-                slot_roots = [Path(slot["root"])] if "root" in slot else roots
-                try:
-                    path, _ = dependencies._model_file(slot, slot_roots, source_check=False)
-                except (OSError, ValueError):
-                    path = None
-                if relative not in weights:
-                    weights[relative] = _weight(
-                        path or slot_roots[0] / relative,
-                        verify_hash,
-                        ai_review.DEFAULT_MODEL_SHA256 if relative == basalt else slot.get("sha256"),
-                        slot.get("size"),
+            if slot in resolved["files"]:
+                path = Path(resolved["files"][slot])
+                relative = resolved["model_names"][slot]
+                artifact = resolved["model_artifacts"].get(slot, {})
+                source = artifact.get("source", "local")
+                if source == "local_variant":
+                    matched = next(
+                        (
+                            alt for alt in alternatives
+                            if alt["path"] == relative and alt.get("local_only")
+                            and alt.get("size", artifact.get("size")) == artifact.get("size")
+                        ),
+                        alternatives[-1],
                     )
-                choices.append(relative)
-            selected = next((rel for rel in choices if weights[rel]["available"]), choices[0])
-            required.append(selected)
-            if not weights[selected]["available"]:
-                missing.append(selected)
+                    expected_sha256 = None
+                    expected_size = matched.get("size")
+                else:
+                    matched = next(
+                        (alt for alt in alternatives if alt["path"] == relative and not alt.get("local_only")),
+                        alternatives[0],
+                    )
+                    expected_sha256 = (
+                        ai_review.DEFAULT_MODEL_SHA256 if relative == basalt
+                        else artifact.get("expected_sha256") or matched.get("sha256")
+                    )
+                    expected_size = matched.get("size")
+                entry = {**cached_weight(path, expected_sha256, expected_size), "source": source}
+                if "license_status" in artifact:
+                    entry["license_status"] = artifact["license_status"]
+                if not entry["available"]:
+                    hash_invalid.append(relative)
+            else:
+                option = alternatives[0]
+                relative = resolved["missing"].get(slot, option["path"])
+                slot_roots = [Path(option["root"])] if "root" in option else roots
+                expected_sha256 = ai_review.DEFAULT_MODEL_SHA256 if relative == basalt else option.get("sha256")
+                entry = cached_weight(slot_roots[0] / relative, expected_sha256, option.get("size"))
+
+            existing = weights.get(relative)
+            if (
+                existing is None
+                or (not existing["available"] and entry["available"])
+                or (
+                    existing["available"] == entry["available"]
+                    and existing.get("expected_sha256") is None
+                    and entry.get("expected_sha256") is not None
+                )
+            ):
+                weights[relative] = entry
+            required.append(relative)
+            if not entry["available"]:
+                missing.append(relative)
+        blockers = list(resolved["blockers"])
+        if hash_invalid:
+            blockers.append(dependencies.with_setup_hint({"code": "weight_hash_mismatch", "weights": hash_invalid}))
+        available = bool(resolved["ready"]) and not missing
         profiles[name] = {
-            "available": not missing and not candidate["paid"],
+            "available": available,
+            "status": "READY" if available else "BLOCKED",
+            "capability": cap,
+            "candidate": cid,
             "weights": required,
             "missing_or_invalid": missing,
+            "blockers": blockers,
+            "next_steps": list(dict.fromkeys(
+                [item["next_step"] for item in blockers]
+                + ([dependencies.setup_hint({"code": "model_missing"})] if missing else [])
+            )),
+            "model_artifacts": resolved["model_artifacts"],
         }
+
+    capabilities = {}
+    for cap in dependencies.CAPABILITIES:
+        row = dependencies.resolve(cap, hw=measured, _roots=roots, _check_sources=False)
+        prof = profiles[row["id"]]
+        cap_ready = bool(row["ready"]) and not prof["missing_or_invalid"]
+        capabilities[cap] = {
+            "id": row["id"],
+            "status": "READY" if cap_ready else "BLOCKED",
+            "ready": cap_ready,
+            "missing": row["missing"],
+            "blockers": prof["blockers"] if not cap_ready else list(row["blockers"]),
+            "next_steps": prof["next_steps"],
+            "model_artifacts": row["model_artifacts"],
+            "setup_downloads": dependencies.setup_downloads(row),
+        }
+
     return {
         "available": root.is_dir(),
         "root": str(root),
         "basalt_weight": weights[basalt]["path"],
         "profiles": profiles,
+        "capabilities": capabilities,
         "weights": weights,
     }
 
@@ -257,11 +347,12 @@ def probe_sound(*, verify_weights=False) -> dict:
     from clapperboard import ace_step
 
     root = ace_step.RUNTIME.resolve()
+    checkpoint = ace_step.checkpoint_root()
     missing = [str(root / name) for name in ace_step.RUNTIME_FILES if not (root / name).is_file()]
-    weights = {name: _weight(root / "checkpoints" / name, verify_weights, checksum)
+    weights = {name: _weight(checkpoint / name, verify_weights, checksum)
                for name, checksum in ace_step.WEIGHTS.items()}
     return {"available": not missing and all(weight["available"] for weight in weights.values()),
-            "runtime": str(root), "missing": missing, "weights": weights}
+            "runtime": str(root), "checkpoint_root": str(checkpoint), "missing": missing, "weights": weights}
 
 
 def probe_image_analysis() -> dict:
@@ -272,13 +363,15 @@ def probe_image_analysis() -> dict:
 def doctor_repairs(checks: dict) -> list[str]:
     hints = []
     if not checks["ffmpeg"]["available"]:
-        hints.append("將 FFmpeg 與 FFprobe 放在同一 bin 目錄後執行 "
+        hints.append("在 Studio 首次引導按「下載 FFmpeg」重試，或執行 clapperboard ffmpeg install；"
+                     "同時確認安裝程式安裝時曾勾選 FFmpeg 任務；"
+                     "若要沿用既有 FFmpeg，將 ffmpeg.exe 與 ffprobe.exe 放在同一 bin 目錄後執行 "
                      "$env:CLAPPERBOARD_FFMPEG_DIR = 'C:/Tools/ffmpeg/bin'; clapperboard doctor")
     if not checks["blender"]["available"]:
-        hints.append("安裝 Blender 後將下列範例換成實際路徑並執行 "
-                     "$env:CLAPPERBOARD_BLENDER = 'C:/Tools/Blender/blender.exe'; clapperboard doctor")
+        hints.append("在 Studio 首次引導按「安裝 Blender」（winget，需同意）或到 blender.org 下載；"
+                     "亦可指定既有安裝：$env:CLAPPERBOARD_BLENDER = 'C:/Tools/Blender/blender.exe'; clapperboard doctor")
     if not checks["git"]["available"]:
-        hints.append("將 Git 加入 PATH，再執行 git --version 與 clapperboard doctor。")
+        hints.append("Git 只影響知識索引的歷史 commit 驗證；沒有 Git 時以檔案雜湊驗證，不是必要元件。")
     if not checks["runs"]["available"]:
         hints.append("將 Git checkout 放在目前使用者可寫的位置，再執行 clapperboard doctor。")
     if not checks["knowledge"]["available"]:
@@ -287,7 +380,7 @@ def doctor_repairs(checks: dict) -> list[str]:
         hints.append("如需本機生圖，已安裝 ComfyUI 時執行 clapperboard comfyui locate --save 自動尋找並寫入設定；"
                      "否則依 checks.comfyui.missing 補齊 ComfyUI 與其 Python 環境，再執行 clapperboard doctor。")
     models = checks["models"]
-    if not models["available"] or any(not group["available"] for group in models.get("profiles", {}).values()):
+    if not models["available"] or any(group.get("missing_or_invalid") for group in models.get("profiles", {}).values()):
         hints.append("如需本機模型，將已授權的權重按 checks.models.weights 的相對路徑放入模型根目錄，再執行 "
                      "$env:CLAPPERBOARD_MODELS = 'C:/Models'; clapperboard doctor --verify-weights")
     if not checks["observed"]["available"]:

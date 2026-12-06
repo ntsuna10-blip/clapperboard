@@ -65,3 +65,5 @@
 | Fast Downward，Helmert 等貢獻者 | [GPL-3.0-or-later](https://github.com/aibasel/downward#license) | 前置條件、動作與狀態轉移。 |
 | TOON，Johann Schopplich 與貢獻者 | [MIT](https://github.com/toon-format/toon) | 共享欄位與值去重。 |
 | LLMLingua，Microsoft 與論文作者 | [MIT 實作](https://github.com/microsoft/LLMLingua) · [論文索引](https://llmlingua.com/) | 以資訊保留度評估壓縮。拍板輸出維持 JSON 及精確控制值。 |
+| blender-skills，© 2026 EL4CTEO | [MIT，9e2c3aa](https://github.com/EL4CTEO/blender-skills/blob/9e2c3aa216bafc7561287b1dcd3a40a09e69f508/LICENSE) · [固定版本說明](https://github.com/EL4CTEO/blender-skills/blob/9e2c3aa216bafc7561287b1dcd3a40a09e69f508/README.md) | **inspiration**。參考按需背景 Blender、UV/PBR、骨架及階段品檢。上游要求 Blender 5.2+，MCP 選配。未移植程式或安裝上游依賴。 |
+| blender-skills，© 2026 blender-skills contributors（arjun988） | [MIT，904f095](https://github.com/arjun988/blender-skills/blob/904f095d8f36a6e72adaebb08d07f884a074743d/LICENSE) · [固定版本說明](https://github.com/arjun988/blender-skills/blob/904f095d8f36a6e72adaebb08d07f884a074743d/README.md) | **inspiration**。參考從 blockout 到正式資產的分段工作流。上游執行使用 BlenderMCP，拍板用既有背景 bpy。未移植程式或安裝上游依賴。 |

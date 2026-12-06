@@ -44,8 +44,9 @@ class TestArtDirection(unittest.TestCase):
         original = lantern_direction() | {"locks": {}}
         dual = original | {"emotional_arc": [{"emotion": "Apprehension", "frame": 0, "shot": "wide"}]}
 
-        def provider(task, request, schema, *, validate):
+        def provider(task, request, schema, *, validate, stage):
             self.assertEqual(task, "art_direction")
+            self.assertEqual(stage, "plan")
             with self.assertRaises(ValueError):
                 scene_plan._validate_shape(dual, schema, task)
             return validate(original)

@@ -69,10 +69,18 @@ class TestStagedDirection(unittest.TestCase):
             transitions = controls["transition_out"]["anyOf"]
             self.assertEqual([rule["properties"]["type"]["enum"] for rule in transitions], [["cut"], ["fade_black"]])
             self.assertEqual(transitions[0]["properties"]["duration_frames"], {"const": 0})
-            return {"keyframes": [{"frame": 0, "location": [0, -20, 0], "target": [0, 0, 0]}],
+            camera = {"keyframes": [{"frame": 0, "location": [0, -20, 0], "target": [0, 0, 0]}],
                     "lens_mm": 24, "subject_id": "hero", "dof": {"enabled": False, "focus_target": "hero", "fstop": 4},
                     "framing": {"rule": "center", "screen_offset": [0, 0], "roll_deg": 0},
                     "movement": {"type": "static", "easing": "linear", "motivation": "Hold the reveal"}}
+            if calls.count(stage) == 1:
+                return camera | {"production_strategy": {"mode": "hybrid", "allow": []}}
+            self.assertIn("a generative strategy requires an explicit edit scope", context["messages"][-1]["content"])
+            self.assertIn('mode "deterministic-first" with allow []', context["messages"][-1]["content"])
+            deterministic, generated = controls["production_strategy"]["anyOf"]
+            self.assertEqual(deterministic["properties"]["allow"]["maxItems"], 0)
+            self.assertEqual(generated["properties"]["allow"]["minItems"], 1)
+            return camera
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(work, "ROOT", Path(tmp)), \
                 patch.object(local_art_review, "plan", side_effect=answer):
@@ -83,7 +91,7 @@ class TestStagedDirection(unittest.TestCase):
             self.assertIn("hero", error.exception.context_provenance["failure"])
             plan, report = director.draft(spec, [], None, 30, packet=packet)
             self.assertEqual(calls, ["storyboard_timeline", "storyboard_set", "storyboard_subjects", "storyboard_geometry",
-                                     "storyboard_geometry", "storyboard_geometry", "storyboard_camera_1"])
+                                     "storyboard_geometry", "storyboard_geometry", "storyboard_camera_1", "storyboard_camera_1"])
             self.assertTrue(all(stage["reused"] for stage in report["stages"][:3]))
             self.assertEqual(plan["shots"][0]["shot_size"], "CU")
             self.assertEqual(plan["shots"][0]["description"], "The triangle fills the doorway.")

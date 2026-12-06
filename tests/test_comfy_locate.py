@@ -28,11 +28,33 @@ class ComfyLocateTest(unittest.TestCase):
                 found = [item for item in comfy_locate.locate() if item["comfyui"] == str(comfy.resolve())]
             self.assertEqual(len(found), 1)
             self.assertTrue(found[0]["usable"])
-            self.assertTrue(found[0]["python"].endswith("python_embeded\python.exe")
+            self.assertTrue(found[0]["python"].endswith(r"python_embeded\python.exe")
                             or found[0]["python"].endswith("python_embeded/python.exe"))
             saved = comfy_locate.save(found[0], config)
             self.assertEqual(saved["models"], "D:/models")
             self.assertEqual(json.loads(config.read_text(encoding="utf-8"))["comfyui"], str(comfy.resolve()))
+            self.assertTrue((comfy / "extra_model_paths.yaml").is_file())
+
+    def test_extra_model_paths_follow_the_shared_weight_store(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            runtime = root / "runtime" / "comfyui-v0.99.0"
+            runtime.mkdir(parents=True)
+            models = root / "shared"
+            models.mkdir()
+            target = comfy_locate.extra_model_paths(runtime, models)
+            text = target.read_text(encoding="utf-8")
+            self.assertIn(f"base_path: {models.as_posix()}", text)
+            self.assertIn("is_default: true", text)
+            for name in ("diffusion_models", "text_encoders", "vae", "background_removal", "foley"):
+                self.assertIn(f"  {name}: {name}", text)
+            unchanged = target.stat().st_mtime_ns
+            comfy_locate.extra_model_paths(runtime, models)
+            self.assertEqual(target.stat().st_mtime_ns, unchanged)
+            other = root / "other"
+            other.mkdir()
+            comfy_locate.extra_model_paths(runtime, other)
+            self.assertIn(f"base_path: {other.as_posix()}", target.read_text(encoding="utf-8"))
 
     def test_ls5_paths_are_never_offered(self):
         self.assertTrue(comfy_locate._excluded(Path("D:/LS5/ComfyUI")))
@@ -47,6 +69,34 @@ class ComfyLocateTest(unittest.TestCase):
             runtime, python = comfy_locate.configured(root)
             self.assertEqual(runtime, Path("C:/Comfy/ComfyUI").resolve())
             self.assertEqual(python, Path("C:/Comfy/python.exe").resolve())
+
+    def test_model_folder_choices_follow_existing_config_and_comfy_locations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            comfy = self.portable(root)
+            portable = comfy / "models"
+            desktop = root / "Desktop 安裝"
+            shared = root / "共用模型"
+            appdata = root / "AppData"
+            config = root / "installed/config"
+            for folder in (portable, desktop / "models", shared / "vae", shared / "text_encoders", appdata / "ComfyUI", config):
+                folder.mkdir(parents=True)
+            (appdata / "ComfyUI/config.json").write_text(json.dumps({"basePath": str(desktop)}), encoding="utf-8")
+            (comfy / "extra_model_paths.yaml").write_text(f'shared:\n  base_path: "{shared}"\n  vae: vae\n'
+                                                        '  text_encoders: |\n    text_encoders\n', encoding="utf-8")
+            custom = root / "preferred"
+            local_file = config / "tools.local.json"
+            with (mock.patch.dict(os.environ, {"APPDATA": str(appdata)}),
+                  mock.patch.object(comfy_locate, "configured", return_value=(root / "default", root / "python.exe"))):
+                installs = [{"comfyui": str(comfy), "usable": True}]
+                self.assertEqual(comfy_locate.model_folder_choices(config.parent, installs=installs),
+                                 [desktop / "models", portable, shared, config.parent / "models"])
+                local_file.write_text(json.dumps({"models": str(custom)}), encoding="utf-8")
+                self.assertEqual(comfy_locate.model_folder_choices(config.parent, installs=installs)[0], custom)
+                (comfy / "extra_model_paths.yaml").unlink()
+                local_file.unlink()
+                (appdata / "ComfyUI/config.json").unlink()
+                self.assertEqual(comfy_locate.model_folder_choices(config.parent, installs=[]), [config.parent / "models"])
 
 
 if __name__ == "__main__":

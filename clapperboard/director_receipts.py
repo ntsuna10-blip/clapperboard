@@ -213,6 +213,7 @@ def _count_completed(tasks: dict, receipt: dict, entry: dict) -> None:
 
 def statistics(work_id: str) -> dict:
     result = {"completed": 0, "pending": 0, "reused": 0, "tasks": {}}
+    stages = {}
     for path in _directory(work_id).glob("*/receipt.json"):
         receipt = _read(path, work_id)
         if receipt is None:
@@ -223,9 +224,20 @@ def statistics(work_id: str) -> dict:
         if receipt["status"] == "pending":
             fields += ("retry_command", "reason")
         entry = {name: receipt[name] for name in fields}
+        detail = receipt.get("report") if receipt["status"] == "completed" else receipt.get("context")
+        if isinstance(detail, dict):
+            director = detail.get("director") or {}
+            routes = detail.get("stage_providers") or (director.get("stage_providers") if isinstance(director, dict) else None)
+            for stage, route in (routes.items() if isinstance(routes, dict) else ()):
+                if not isinstance(route, dict) or not all(isinstance(route.get(key), str) for key in ("provider", "reason")):
+                    continue
+                at = receipt.get("called_at") or receipt["updated_at"]
+                if stage not in stages or (at, receipt["key"]) > (stages[stage]["at"], stages[stage]["key"]):
+                    stages[stage] = {"provider": route["provider"], "reason": route["reason"],
+                                     "at": at, "key": receipt["key"], "status": receipt["status"]}
         if receipt["status"] == "completed":
             entry["called_at"] = receipt.get("called_at") or receipt["updated_at"]
             _count_completed(result["tasks"], receipt, entry)
         else:
             _count_task(result["tasks"], receipt["task"], entry)
-    return result
+    return result | ({"stages": stages} if stages else {})

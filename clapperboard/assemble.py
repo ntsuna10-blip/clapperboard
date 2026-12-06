@@ -335,8 +335,19 @@ def prepare_shots(work_id: str, take: str, music: str | None, dialogue: str | No
             authored = authored_shots.get(shot_id, {})
             if (shot.get("object_continuity", {}) != contract
                     or shot.get("production_strategy") != authored.get("production_strategy")
-                    or (contract or scene_state.requires_scoped_generation(authored)) and "image_first" in source_config):
+                    or contract and "image_first" in source_config):
                 raise produce.ProduceError(f"{shot_id}: source does not match the current object continuity")
+            if scene_state.requires_scoped_generation(authored) and "image_first" in source_config:
+                from clapperboard import scoped_visual, visual
+
+                motion = image_first.motion_record(source_config, shot_id)
+                if motion is None:
+                    raise produce.ProduceError(f"{shot_id}: source has no scoped motion")
+                motion_path = work.external_path(run, "image-first.receipt.json")
+                if produce.sha256(motion_path) != motion["receipt_sha256"]:
+                    raise produce.ProduceError(f"{shot_id}: scoped motion receipt changed")
+                path, checksum = scoped_visual.verify_motion(work_id, shot_id, visual.load(motion_path), motion["frames"])
+                evidence[path] = checksum
             source_renderer = source_config["plugins"]["renderer"]
             storyboard_renderer.verify_cross_shot_state(shot, source_renderer.get("object_continuity", {}))
             storyboard_renderer.verify_cross_shot_state(shot, scene_objects)
@@ -447,6 +458,7 @@ def deliver(work_id: str, cut: dict, expected: dict[Path, str]) -> dict:
     data = json.dumps(cut, indent=2, ensure_ascii=False).encode("utf-8")
     receipt_path = edit.assemble(path, cut_data=data)
     receipt = json.loads(receipt_path.read_bytes())
+    produce.Run._index_delivery(receipt_path, expected)
     return {"cut": str(path), "receipt": str(receipt_path), "outputs": receipt["outputs"],
             "technical_qc": receipt["technical_qc"]["pass"],
             **({"object_consistency": receipt["object_consistency"]} if "object_consistency" in receipt else {}),

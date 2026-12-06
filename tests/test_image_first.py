@@ -5,7 +5,7 @@ from pathlib import Path
 from contextlib import contextmanager, nullcontext
 from unittest.mock import Mock, patch
 
-from clapperboard import art_direction, visual
+from clapperboard import art_direction, comfy_locate, visual
 
 
 class LocalModelProvenanceTests(unittest.TestCase):
@@ -398,6 +398,89 @@ class CroppedAnchorTests(unittest.TestCase):
         self.assertEqual(node["crop_region"], crop)
         self.assertEqual(graph[node["image"][0]]["inputs"]["image"], "appearance.png")
 
+class AutomaticProductionTests(unittest.TestCase):
+    def test_missing_art_and_assets_prepares_reviewed_keyframe_once(self):
+        from clapperboard import art_direction, director, image_first, review_cascade, visual, work
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            run = root / "render"
+            batch = root / "image-first"
+            shot = {"id": "s1", "description": "A woman leaves a photo on the board"}
+            inputs = {"route": "generated-keyframes", "anchors": [],
+                      "config": {"plugins": {"renderer": {"shots": [shot]}}}}
+            direction = {"theme": "Memory", "visual_language": "Photographic", "camera_style": "Locked",
+                         "lighting_motivation": "Dusk", "source": {"sha256": "direction"}}
+            spec = {"locked": {"width": 640, "height": 360}}
+
+            def generate(work_id, spec, shot, destination, inputs, description, references):
+                self.assertIn("Photographic", description)
+                self.assertEqual(references, [])
+                self.assertTrue(adopt.called)
+                self.assertTrue(authorize.called)
+                image = destination / "frame.png"
+                image.write_bytes(b"candidate")
+                receipt = destination / "receipt.json"
+                visual.save(receipt, {"work": work_id, "shot": "s1", "art_direction_sha256": "direction",
+                                      "purpose": visual.FORMAL_VISUAL, "outputs": [
+                                          {"path": image.name, "sha256": image_first.sha256(image)}],
+                                      "decision": {"state": "PENDING"}})
+                return receipt
+
+            with (patch.object(work, "manifest", return_value=spec),
+                  patch.object(work, "manifest_path", return_value=root / "work.json"),
+                  patch.object(work, "run_dir", return_value=run),
+                  patch.object(image_first.object_continuity, "current_plan", return_value={"objects": [{}]}),
+                  patch.object(art_direction, "active", side_effect=lambda _: direction if adopt.called else None),
+                  patch.object(art_direction, "advise", return_value={"result": direction, "key": "proposal"}),
+                  patch.object(art_direction, "adopt") as adopt,
+                  patch.object(director, "authorize_generated_production") as authorize,
+                  patch.object(image_first, "_production_inputs", return_value=inputs),
+                  patch.object(image_first, "_production_still", side_effect=generate) as still,
+                  patch.object(review_cascade, "review", return_value={
+                      "decisions": [{"id": "s1", "decision": "ADOPT", "note": "Photo is visible"}],
+                      "T2": {"provider": {"name": "local-qwen4-basalt"}, "key": "vision"},
+                  }) as review,
+                  patch.object(work, "pilot") as native):
+                self.assertTrue(image_first.prepare_production("film", "take-001"))
+                self.assertTrue(image_first.prepare_production("film", "take-001"))
+                native.assert_not_called()
+                still.assert_called_once()
+                review.assert_called_once()
+            pilot = visual.load(batch / "pilot.json")
+            evidence = visual.load(Path(pilot["shots"][0]["endpoints"]["start"]))
+            self.assertEqual(evidence["decision"]["director_receipt"], "vision")
+            self.assertEqual(evidence["decision"]["provenance"], "local-qwen4-basalt")
+
+    def test_asset_backed_and_art_directed_scene_keeps_native_route(self):
+        from clapperboard import art_direction, image_first, work
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with (patch.object(work, "manifest", return_value={}),
+                  patch.object(work, "manifest_path", return_value=root / "work.json"),
+                  patch.object(work, "run_dir", return_value=root / "render"),
+                  patch.object(image_first.object_continuity, "current_plan",
+                               return_value={"objects": [{"asset": {"sha256": "asset"}}]}),
+                  patch.object(image_first, "_has_production_assets", return_value=True),
+                  patch.object(art_direction, "active", return_value={"source": {"adopted_by": "user"}}),
+                  patch.object(art_direction, "advise") as advise):
+                self.assertFalse(image_first.prepare_production("film", "take-001"))
+                advise.assert_not_called()
+                self.assertFalse((root / "image-first").exists())
+
+    def test_tiered_review_does_not_adopt_pending_or_rejected_motion(self):
+        from clapperboard import image_first, review_cascade
+
+        for report in ({"status": "DIRECTOR_PENDING", "key": "pending"},
+                       {"status": "COMPLETE", "key": "rejected",
+                        "decisions": [{"id": "s1", "decision": "REVISE", "note": "Photo is missing"}]}):
+            with self.subTest(status=report["status"]), patch.object(review_cascade, "review", return_value=report):
+                with self.assertRaisesRegex(image_first.ProduceError, report["key"]):
+                    image_first._production_review("film", {}, {"id": "s1"}, Path("actual.mp4"), "sha",
+                                                   "video", "The photo stays visible.", {"frames": 36})
+
+
 class NativeGraphSchemaTests(unittest.TestCase):
     def test_vace_performance_uses_a_separate_identity_anchor(self):
         from clapperboard import image_first
@@ -427,7 +510,7 @@ class NativeGraphSchemaTests(unittest.TestCase):
             [k for k in qwen_node["inputs"] if k.startswith("images.")], ["images.image_1", "images.image_2"]
         )
         self.assertIn("negative", flux_node["inputs"])
-        runtime = Path(__file__).resolve().parents[1] / "runtime/comfyui-v0.45.0"
+        runtime = comfy_locate.DEFAULT_RUNTIME
         self.assertIn(
             'names = [f"{prefix}{i}" for i in range(max)]',
             (runtime / "comfy_api/latest/_io.py").read_text(encoding="utf-8"),

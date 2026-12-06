@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import math
+import os
 from pathlib import Path
 import re
 import secrets
@@ -393,7 +394,8 @@ def visual_session(work_id, endpoint, timeout, spec=None):
 
 
 def visual_task(work_id, session, task, context, schema, validate, *, model=None, retry_command=None,
-                include_receipt=False):
+                include_receipt=False, stage=None):
+    route = session.route(stage, task=task, images=bool(context.get("review_images"))) if stage else None
     if work_id:
         from clapperboard import art_direction
 
@@ -402,6 +404,7 @@ def visual_task(work_id, session, task, context, schema, validate, *, model=None
             "context": context, "schema": schema, "model": model, "endpoint": session.endpoint,
             "art_direction_sha256": art_direction.version_hash(direction),
             "selection": session.receipt_selection(),
+            **({"stage_provider": route} if stage else {}),
         })
         saved = director_receipts.load(work_id, key)
         if saved is not None:
@@ -414,13 +417,16 @@ def visual_task(work_id, session, task, context, schema, validate, *, model=None
                 director_receipts.reuse(work_id, key)
                 return plan, saved["report"] | ({"key": key} if include_receipt else {})
     try:
-        plan = session.perform(task, context, schema, validate=validate, model=model)
+        plan = session.perform(task, context, schema, validate=validate, model=model, **({"stage": stage} if stage else {}))
     except director_providers.ProviderUnavailable as exc:
         if work_id:
-            director_receipts.pending(work_id, key, task, retry_command or [], exc.reason)
+            director_receipts.pending(work_id, key, task, retry_command or [], exc.reason,
+                                      **({"context": {"stage_providers": session.stage_routes}} if stage else {}))
             raise ProduceError("導演任務等待重試。可用 director status 查看重試命令") from exc
         raise
     report = {"provider": session.last_provider}
+    if stage:
+        report["stage_providers"] = session.stage_routes
     if session.explicit:
         report["director"] = session.receipt()
     if work_id:
@@ -739,7 +745,7 @@ def free_comfy_memory(base):
 
 @contextmanager
 def comfy_server(python, model_root, run, cpu=False, model_files=None, *, custom_node=None, metrics=None, on_wait=None,
-                 ram_mib=None):
+                 ram_mib=None, child_env=None):
     from contextlib import ExitStack
     from clapperboard import gpu_process
 
@@ -756,7 +762,8 @@ def comfy_server(python, model_root, run, cpu=False, model_files=None, *, custom
         log = stack.enter_context(log_path.open("wb"))
         launch = lease.popen if lease else subprocess.Popen
         process = launch(command, cwd=RUNTIME, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                         **({"env": {**os.environ, **child_env}} if child_env else {}))
         base = f"http://127.0.0.1:{port}"
         ready = False
         try:
@@ -935,6 +942,15 @@ def decide(args, facets):
             from clapperboard import art_direction, work
 
             work_id = getattr(args, "work", None)
+            if receipt.get("kind") == "scoped-image-repair":
+                from clapperboard.scoped_visual import verify_review_evidence
+
+                binding = receipt["binding"]
+                if ((work_id and work_id != binding["work"])
+                        or work.workflow_output_status(args.run, receipt)["first_error"]):
+                    raise ValueError("Scoped repair failed work binding or integrity verification")
+                work_id = binding["work"]
+                verify_review_evidence(work_id, receipt)
             if workflow_run:
                 from clapperboard.produce import digest as data_digest
 
@@ -993,8 +1009,9 @@ def cli(argv=None):
     )
     parser.add_argument("--library", type=Path, default=ROOT / "knowledge" / "sources", help="視覺知識索引目錄")
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
-    facets = load(CONFIG / "facets.json")
-    profiles = load(CONFIG / "models.json")
+    facets_path, profiles_path = CONFIG / "facets.json", CONFIG / "models.json"
+    facets = load(facets_path) if facets_path.is_file() else {}
+    profiles = load(profiles_path) if profiles_path.is_file() else {}
 
     ingest = commands.add_parser("import", help="保留原檔並建立索引")
     ingest.add_argument("path", type=Path)
@@ -1007,7 +1024,7 @@ def cli(argv=None):
 
     lookup = commands.add_parser("search", help="搜尋視覺知識")
     lookup.add_argument("intent")
-    lookup.add_argument("--facet", choices=facets)
+    lookup.add_argument("--facet", choices=facets or None)
     lookup.add_argument("--model", help="依匯入時指定的模型名稱篩選")
     lookup.add_argument("--limit", type=int, default=5, choices=range(1, 51), metavar="1–50")
 
@@ -1025,7 +1042,7 @@ def cli(argv=None):
 
     brief = commands.add_parser("compose", help="組合出圖 brief")
     brief.add_argument("intent")
-    brief.add_argument("--model", choices=profiles, default="krea2")
+    brief.add_argument("--model", choices=profiles or None, default="krea2")
     brief.add_argument("--select", action="append", default=[], metavar="類別=ID")
     brief.add_argument("--lock", action="append", default=[], metavar="類別=值")
     brief.add_argument("--from-run", type=Path)
@@ -1086,6 +1103,8 @@ def cli(argv=None):
                 result = enrich_shot_brief(result, args.endpoint, args.timeout, work_id=args.work,
                                            retry_command=retry_command)
         elif args.command == "compose":
+            if not profiles:
+                raise ValueError(f"Visual brief composition requires {profiles_path}")
             result = compose(args, facets, profiles, library(args.library), retry_command=retry_command)
         elif args.command == "generate":
             result = generate(args)

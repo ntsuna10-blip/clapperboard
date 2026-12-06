@@ -36,7 +36,11 @@ class LocalArtReviewTest(unittest.TestCase):
             session = providers.Session(self.spec, progress_dir=Path(tmp))
             response = {"model": ai_review.DEFAULT_MODEL_ALIAS,
                         "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(self.result)}}]}
-            with patch.object(local_art_review, "_basalt", return_value=nullcontext("token")) as runtime, \
+            def vision_server(directory, provenance, **kwargs):
+                provenance["vision_enabled"] = True
+                return nullcontext("token")
+
+            with patch.object(local_art_review, "_basalt", side_effect=vision_server) as runtime, \
                     patch.object(ai_review, "post_chat", return_value=response) as post, \
                     patch.object(providers, "agent_plan", side_effect=AssertionError("must not invoke primary")):
                 self.assertEqual(session.perform("art_review", request, self.schema), self.result)
@@ -55,6 +59,8 @@ class LocalArtReviewTest(unittest.TestCase):
 
                 self.assertEqual(expand(compact), self.schema)
                 self.assertEqual((payload["temperature"], payload["seed"]), (0, 42))
+                self.assertEqual(payload["messages"][-1]["content"][0],
+                                 {"type": "text", "text": "Review the actual images"})
                 sent = session.receipt()["delegates"][0]["provider"]["sent_images"]
                 for label, part in zip(request["review_images"], payload["messages"][-1]["content"][2::2], strict=True):
                     data = base64.b64decode(part["image_url"]["url"].split(",", 1)[1])
@@ -91,6 +97,35 @@ class LocalArtReviewTest(unittest.TestCase):
             start.assert_called_once()
             self.assertEqual([call.args[1]["session_id"] for call in post.call_args_list],
                              ["clapperboard-staged"] * 2)
+
+    def test_motion_review_inlines_sampled_frames_once(self):
+        schema = scene_plan._object({"answer": scene_plan._string(100)})
+        answer = {"answer": "REVISE: the photo remains in the frame."}
+        response = {"model": ai_review.DEFAULT_MODEL_ALIAS,
+                    "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(answer)}}]}
+        labels = ("opening", "final")
+        image = {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(PNG).decode()}}
+        context = {"messages": [{"role": "user", "content": "Review the actual shot."}],
+                   "review_images": {label: {"time": index, "video_sha256": "source"}
+                                     for index, label in enumerate(labels)}}
+
+        def server(directory, provenance, **kwargs):
+            # Health and execution provenance do not configure chat serialization.
+            provenance.update(vision_enabled=True, encode_review_images=True)
+            return nullcontext("token")
+
+        for stage, tier in (("consult", None), ("shot_review", "T1"), ("shot_review", "T2")):
+            with (self.subTest(stage=stage, tier=tier),
+                  patch.object(local_art_review, "_basalt", side_effect=server),
+                  patch.object(local_art_review, "_image", return_value=(image, {})) as prepare,
+                  patch.object(ai_review, "post_chat", return_value=response) as post):
+                session = providers.Session({"director": providers.initial()})
+                self.assertEqual(session.perform("vision", context, schema, stage=stage, tier=tier), answer)
+                self.assertEqual(prepare.call_count, len(labels))
+                parts = post.call_args.args[1]["messages"][-1]["content"]
+                self.assertEqual(parts[0], {"type": "text", "text": "Review the actual shot."})
+                self.assertEqual(parts[2::2], [image, image])
+                self.assertEqual(session.last_provider["input_mode"], "video_frames")
 
     def test_policy_and_no_fallback_after_delegate_failure(self):
         self.assertTrue(providers.Session(self.spec).has_delegate("art_review"))

@@ -82,6 +82,8 @@ def video_frames(path, times, directory, checksum):
 @contextmanager
 def _basalt(directory, provenance, *, gpu_wait_seconds=gpu.PATIENT, prefix_cache=False, max_context=None):
     config = ai_review.preflight(verify_model_hash=True)
+    if verification := config["model"].get("verification"):
+        provenance["weight_verification"] = verification
     if config["status"] != "READY":
         raise ProduceError("Basalt preflight blocked: " + ", ".join(config["blockers"]))
     provenance["weight_sha256"] = config["model"]["sha256"]
@@ -94,6 +96,10 @@ def _basalt(directory, provenance, *, gpu_wait_seconds=gpu.PATIENT, prefix_cache
     started = time.monotonic()
     resources = provenance.setdefault("resources", {})
     with gpu_process.guarded_process(engine="basalt", timeout=gpu_wait_seconds, metrics=resources) as lease:
+        if verification and verification.get("identity") and not ai_review.basalt_integrity.identity_matches(
+            verification["identity"]
+        ):
+            raise ProduceError("Basalt preflight blocked: MODEL_CHANGED_DURING_VERIFICATION")
         provenance["gpu_wait_seconds"] = lease.metrics["wait_s"]
         # Use a private server so an existing process or a Windows TIME_WAIT cannot supply the request.
         with socket.socket() as reservation:
@@ -173,7 +179,7 @@ def plan(task, context, schema, options):
     from clapperboard import director_providers
 
     images = context.get("review_images") or {}
-    if task in {"art_review", "vision"} and not images:
+    if (task == "vision" or context.get("schema_name") == "fitted_pilot_art_review") and not images:
         raise ProduceError("This local Qwen4 task requires images or sampled video frames")
     if len(images) > 8:
         raise ProduceError("Local Qwen4 accepts at most eight images in a single request")
@@ -205,7 +211,8 @@ def plan(task, context, schema, options):
         started = time.monotonic()
         try:
             return director_providers.openai_plan(task, context, transmitted_schema, {
-                **provenance, "timeout": options["timeout"], "require_model": True,
+                "endpoint": provenance["endpoint"], "model": provenance["model"],
+                "timeout": options["timeout"], "require_model": True,
                 "response_provenance": provenance, "api_key": token, **sampling})
         finally:
             provenance["inference_wall_seconds"] = round(time.monotonic() - started, 3)

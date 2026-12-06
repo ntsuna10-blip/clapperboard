@@ -69,9 +69,11 @@ class EndpointVisibilityTests(unittest.TestCase):
         return managed.start()
 
     def vision(self, _, req, schema, **options):
+        self.assertEqual(options.get("stage"), "shot_review")
         image = req["review_images"]["pilot"]
         self.session.last_provider = {"name": director_providers.BASALT,
             "sent_images": {"pilot": {"source_sha256": image["sha256"]}}}
+        self.session.stage_routes = {"shot_review": {"provider": director_providers.BASALT, "reason": "primary_director"}}
         result = {"decision": self.decision, "reason": "The runner is centered."}
         if self.decision == "ADOPT":
             result["boxes"] = {"runner": [0.25, 0.25, 0.75, 0.75]}

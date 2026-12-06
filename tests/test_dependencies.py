@@ -1,3 +1,7 @@
+import hashlib
+import io
+import json
+import tarfile
 import tempfile
 from urllib.error import HTTPError
 import unittest
@@ -172,7 +176,7 @@ class DependenciesTest(unittest.TestCase):
         defaults = {
             "video_upscale": ("relayvsr-2x", "lanczos"),
             "image_edit": ("flux2-klein-4b", "flux3-klein-distilled"),
-            "keyframe_render": ("flux2-klein-4b", "flux3-klein-distilled"),
+            "keyframe_render": ("tela-h3-still", "flux2-klein-4b"),
             "video_flf": ("wan2.2-14b-flf", "ltx-2.5-22b-distilled"),
         }
 
@@ -203,20 +207,54 @@ class DependenciesTest(unittest.TestCase):
 
         return measured
 
-    def test_unresolved_foley_component_license_blocks_download_with_consent(self):
+    def test_foley_requires_consent_before_downloading_pinned_official_weights(self):
         with (
             patch.object(dependencies, "_runtime_missing", return_value=[]),
             patch.object(dependencies, "_download_file") as download,
         ):
             result = dependencies.ensure("audio_foley", preferred="hunyuanvideo-foley-xl",
-                                         accept_license=True, hw={}, _roots=[])
+                                         hw={}, _roots=[])
         self.assertFalse(result["ready"])
-        self.assertEqual(
-            {item["slot"] for item in result["blockers"] if item["code"] == "component_license_unresolved"},
-            {"sync", "vae"},
-        )
-        self.assertEqual(result["model_pins"]["sync"][0]["pin_status"], "UNRESOLVED_COMPONENT_LICENSE")
+        self.assertIn("test_only_noncommercial", {item["code"] for item in result["blockers"]})
+        pins = result["model_pins"]
+        self.assertEqual(pins["checkpoint"][0]["repository"], "tencent/HunyuanVideo-Foley")
+        self.assertEqual(pins["sync"][0]["revision"], pins["checkpoint"][0]["revision"])
+        self.assertTrue(all(option["sha256"] for slot in pins.values() for option in slot))
+        self.assertEqual(pins["clap"][0]["license"], "Apache-2.0")
         download.assert_not_called()
+
+    def test_local_foley_conversions_are_recognized_as_pinned_alternatives(self):
+        core = {
+            "checkpoint": ("hunyuanvideo_foley_xl_fp8_e4m3fn.safetensors", 3754152400,
+                           "37df8a9ad46a9b52f8e073e3d71394e40352478400369ba7db56d793dd0e99b4"),
+            "sync": ("synchformer_state_dict_fp16.safetensors", 474981066,
+                     "4876e7dc86cd255bcf79540d93838362aed2e8a9d6f4574a92728c9fc699f511"),
+            "vae": ("vae_128d_48k_fp16.safetensors", 743210820,
+                    "216fdd5a4c9774417b209a5d1754db5326c9f47375b232cce1333c13b3f239ab"),
+        }
+        with (tempfile.TemporaryDirectory() as tmp,
+              patch.object(dependencies, "_runtime_missing", return_value=[])):
+            root = Path(tmp).resolve()
+            candidate = dependencies.CAPABILITIES["audio_foley"][1]
+            slots = dependencies.candidate_slots(candidate)
+            for slot, (name, size, digest) in core.items():
+                pin = next(option for option in slots[slot] if option["path"] == f"foley/{name}")
+                self.assertEqual((pin["repository"], pin["revision"], pin["size"], pin["sha256"]),
+                                 ("phazei/HunyuanVideo-Foley", "f94bbf32576f02b37715f54cdba3a5e82910dde7",
+                                  size, digest))
+                self.assertTrue(pin["url"].endswith("/" + name))
+            def local(option, roots, **_):
+                if option["path"].endswith(".pth"):
+                    return None, 0
+                return root / option["path"], option["size"]
+
+            with patch.object(dependencies, "_model_file", side_effect=local):
+                result = dependencies.resolve("audio_foley", preferred=candidate["id"],
+                                              hw={}, _roots=[root], accept_license=True, allow_large=True)
+            self.assertTrue(result["ready"])
+            for slot, (name, _, digest) in core.items():
+                self.assertEqual(Path(result["files"][slot]).name, name)
+                self.assertEqual(result["model_artifacts"][slot]["expected_sha256"], digest)
 
     def test_missing_pinned_stack_obeys_capacity_before_downloading(self):
         model = {"path": "a.bin", "size": dependencies.REGULAR_WEIGHTS + 1}
@@ -321,6 +359,82 @@ class DependenciesTest(unittest.TestCase):
                 self.assertEqual((root / "ready.bin").read_bytes(), b"existing")
                 self.assertTrue(guard.called)
 
+    def test_download_resumes_after_a_dropped_connection(self):
+        import ssl
+
+        payload = b"0123456789abcdef"
+
+        class Interrupted:
+            status = 206
+
+            def __init__(self):
+                self.sent = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self, amount=-1):
+                if self.sent >= 6:
+                    raise ssl.SSLError("record layer failure")
+                chunk = payload[self.sent:min(self.sent + amount, 6)]
+                self.sent += len(chunk)
+                return chunk
+
+        class Resumed:
+            status = 206
+
+            def __init__(self):
+                self.sent = 6
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self, amount=-1):
+                chunk = payload[self.sent:self.sent + amount]
+                self.sent += len(chunk)
+                return chunk
+
+        responses = iter((Interrupted(), Resumed()))
+        requests = []
+
+        def fake_urlopen(request, timeout=None):
+            requests.append(request)
+            return next(responses)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "weights.safetensors"
+            with (patch.object(dependencies.urllib.request, "urlopen", side_effect=fake_urlopen),
+                  patch.object(dependencies.time, "sleep", return_value=None)):
+                dependencies._download("https://example.invalid/weights", target)
+            self.assertEqual(target.read_bytes(), payload)
+            self.assertFalse(target.with_name(target.name + ".part").exists())
+        self.assertEqual(len(requests), 2)
+        self.assertIsNone(requests[0].get_header("Range"))
+        self.assertEqual(requests[1].get_header("Range"), "bytes=6-")
+
+    def test_model_folder_change_rewrites_the_comfyui_extra_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            runtime = root / "ComfyUI"
+            runtime.mkdir()
+            config = root / "config" / "tools.local.json"
+            weights = root / "weights"
+            with (patch.object(dependencies.comfy_locate, "LOCAL_CONFIG", config),
+                  patch.object(dependencies.comfy_locate, "configured", return_value=(runtime, root / "python.exe")),
+                  patch.object(dependencies, "models_root", return_value=weights)):
+                dependencies.set_model_folder(str(weights))
+            target = runtime / "extra_model_paths.yaml"
+            text = target.read_text(encoding="utf-8")
+            self.assertIn(f"base_path: {weights.as_posix()}", text)
+            self.assertIn("is_default: true", text)
+            self.assertEqual(json.loads(config.read_text(encoding="utf-8"))["models"], str(weights))
+
     def test_install_refuses_when_comfyui_already_exists(self):
         with tempfile.TemporaryDirectory() as tmp:
             comfy = Path(tmp)
@@ -346,6 +460,66 @@ class DependenciesTest(unittest.TestCase):
             self.assertRegex(model["sha256"], "^[0-9a-f]{64}$")
             self.assertRegex(model["license_sha256"], "^[0-9a-f]{64}$")
             self.assertTrue(model["url"].startswith("https://huggingface.co/"))
+
+
+class PinnedCustomNodeTests(unittest.TestCase):
+    @staticmethod
+    def archive(directory: Path, root: str, name: str = "node.tar.gz") -> Path:
+        source = directory / "payload" / root / "__init__.py"
+        source.parent.mkdir(parents=True)
+        source.write_text("NODE = True\n", encoding="utf-8")
+        target = directory / name
+        with tarfile.open(target, "w:gz") as tar:
+            tar.add(source.parent, arcname=root)
+        return target
+
+    def install(self, directory: Path, archive: Path, sha256: str, verify):
+        return dependencies._install_node(io.StringIO(), directory / "work", directory / "runtime",
+                                          "demo-node", "https://example.invalid/node.tar.gz", sha256, verify)
+
+    def test_downloads_verifies_and_reuses_a_pinned_node(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "work").mkdir()
+            archive = self.archive(root, "demo-node-0123456")
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            verified = []
+
+            def verify(target):
+                verified.append(target)
+                self.assertTrue((target / "__init__.py").is_file())
+
+            with patch.object(dependencies, "_download", return_value=archive) as download:
+                target = self.install(root, archive, digest, verify)
+                self.assertEqual(target, (root / "runtime" / "custom_nodes" / "demo-node").resolve())
+                download.assert_called_once()
+                self.install(root, archive, digest, verify)
+                download.assert_called_once()
+            self.assertEqual(len(verified), 2)
+
+    def test_rejects_a_mismatched_archive_checksum(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "work").mkdir()
+            archive = self.archive(root, "demo-node-0123456")
+            with patch.object(dependencies, "_download", return_value=archive):
+                with self.assertRaisesRegex(RuntimeError, "checksum mismatch"):
+                    self.install(root, archive, "0" * 64, lambda target: None)
+            self.assertFalse((root / "runtime" / "custom_nodes" / "demo-node").exists())
+
+    def test_rejects_archive_paths_that_escape_the_node(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "work").mkdir()
+            archive = root / "evil.tar.gz"
+            with tarfile.open(archive, "w:gz") as tar:
+                info = tarfile.TarInfo("../escape.txt")
+                info.size = 1
+                tar.addfile(info, io.BytesIO(b"x"))
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            with patch.object(dependencies, "_download", return_value=archive):
+                with self.assertRaisesRegex(RuntimeError, "Unsafe custom node archive"):
+                    self.install(root, archive, digest, lambda target: None)
 
 
 if __name__ == "__main__":

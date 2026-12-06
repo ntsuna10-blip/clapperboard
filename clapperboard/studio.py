@@ -12,6 +12,8 @@ import re
 import secrets
 import subprocess
 import sys
+import threading
+import time
 import webbrowser
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,7 +21,7 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from clapperboard import assemble, audio_check, director_providers, director_receipts, external_budget, mesh, plan_fit, shot_review, subtitles, work
-from clapperboard.produce import ProduceError
+from clapperboard.produce import ProduceError, WORK_STAGES, digest, produce_work, write_json
 
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
 STUDIO_ART = {
@@ -105,7 +107,7 @@ def take_path(work_id: str, take: str) -> Path:
     return project_path(work.run_dir(work_id, take))
 
 
-def take_names(work_id: str, legacy: bool) -> list[str]:
+def take_names(work_id: str, legacy: bool, *, include_image_first=False) -> list[str]:
     root = project_path(work.ROOT / "runs" if legacy else work.ROOT / "runs" / "works" / work_id)
     if not root.is_dir():
         return []
@@ -119,8 +121,11 @@ def take_names(work_id: str, legacy: bool) -> list[str]:
             continue
         try:
             run = take_path(work_id, name)
-            if run.is_dir() and (run / "timeline.json").is_file():
-                candidates.append((run.stat().st_mtime_ns, name))
+            evidence = run / "timeline.json"
+            if include_image_first and not legacy and not evidence.is_file():
+                evidence = project_path(run.parent / "image-first" / "request.json")
+            if evidence.is_file():
+                candidates.append((evidence.parent.stat().st_mtime_ns, name))
         except (OSError, ValueError):
             continue
     return [name for _, name in sorted(candidates, reverse=True)]
@@ -1160,8 +1165,29 @@ if (workflowOperation) {
 
 """
 SCRIPT_HASH = base64.b64encode(hashlib.sha256(SCRIPT.encode()).digest()).decode()
-CSP = ("default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; "
-       f"script-src 'sha256-{SCRIPT_HASH}'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+BROWSER_SESSION = """
+const studioSession = document.querySelector('[data-studio-session]');
+if (studioSession) {
+  const token = studioSession.dataset.studioSession;
+  const tab = crypto.randomUUID();
+  const data = action => new URLSearchParams({token, tab, action});
+  const pulse = () => fetch('/session', {method:'POST', body:data('open'), keepalive:true}).catch(() => {});
+  const url = new URL(location.href);
+  if (url.searchParams.has('token')) {
+    url.searchParams.delete('token');
+    history.replaceState(null, '', url);
+  }
+  pulse();
+  window.addEventListener('pageshow', pulse);
+  window.addEventListener('pagehide', () => navigator.sendBeacon('/session', data('close')));
+  setInterval(pulse, 15000);
+}
+if (document.querySelector('[data-studio-refresh]')) setTimeout(() => location.reload(), 5000);
+"""
+BROWSER_SESSION_HASH = base64.b64encode(hashlib.sha256(BROWSER_SESSION.encode()).digest()).decode()
+CSP = ("default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; "
+       f"script-src 'sha256-{SCRIPT_HASH}' 'sha256-{BROWSER_SESSION_HASH}'; form-action 'self'; "
+       "base-uri 'none'; frame-ancestors 'none'")
 
 
 def art_review_item(packet, item, token, state):
@@ -1310,10 +1336,7 @@ def consult_panel(work_id, spec, post_fields, shots, receipt_key):
         return ""
     tasks = {"chat": "對話", "script": "編劇", "vision": "圖片理解", "art_brief_answer": "藝術建議",
              "edit_advice": "剪輯建議", "repair_advice": "局部修復建議"}
-    options = "".join(option(task, title, "chat") for task, title in tasks.items()
-                      if session.task_provider(task) == director_providers.BASALT)
-    if not options:
-        return ""
+    options = "".join(option(task, title, "chat") for task, title in tasks.items())
     status = ""
     pending = False
     if session.current["provider"] == director_providers.BASALT:
@@ -1342,10 +1365,11 @@ def consult_panel(work_id, spec, post_fields, shots, receipt_key):
     answer = ""
     if receipt_key and re.fullmatch(r"[0-9a-f]{64}", receipt_key):
         record = director_receipts.load(work_id, receipt_key)
-        if record and record["task"] in tasks and record["report"]["provenance"]["name"] == director_providers.BASALT:
+        if record and record["task"] in tasks and not record["report"].get("advisory_only"):
             answer = f'<p style="white-space: pre-wrap">{escape(record["plan"]["answer"])}</p>'
+    title = "本機 Qwen4 導演" if session.current["provider"] == director_providers.BASALT else "AI 導演諮詢"
     return (f'<details id="local-director" class="panel"{" open" if answer or pending else ""}>'
-            f'<summary>本機 Qwen4 導演</summary>{status}{answer}'
+            f'<summary>{title}</summary>{status}{answer}'
             f'<form class="toolbar" method="post" action="/director/consult">{hidden(post_fields)}'
             f'<label>任務<select name="task">{options}</select></label>'
             f'<label>代表幀<select name="still">{stills}</select></label>'
@@ -1823,6 +1847,102 @@ def workflow_target(work_id, target=""):
     return target
 
 
+SETUP_CAPABILITIES = {
+    "director_llm": "AI 導演與分鏡", "keyframe_render": "生成關鍵畫面", "video_i2v": "讓畫面動起來",
+    "audio_foley": "生成音效",
+}
+FIRST_FILM_CAPABILITIES = ("director_llm", "keyframe_render", "video_i2v")
+
+
+def setup_download_form(token, capability, item):
+    pins = item.get("setup_downloads", ())
+    if not pins:
+        return ""
+    terms = "".join(f'<li>{escape(Path(pin["path"]).name)} · {pin["size"] / 2**30:.2f} GiB · '
+                    f'<a href="{escape(pin["license_url"])}">{escape(pin["license"])}</a></li>' for pin in pins)
+    fields = {"token": token, "action": "resolve-models", "capability": capability,
+              "candidate": item["id"], "selection": digest(list(pins))}
+    return (f'<ul>{terms}</ul><form class="toolbar" action="/dependencies" method="post">{hidden(fields)}'
+            '<label><input type="checkbox" name="consent" value="yes" required> 我同意上述授權與下載</label>'
+            '<button>下載缺少的權重</button></form>')
+
+
+def setup_models_form(token, current, choices=()):
+    suggested = choices[0] if choices else current
+    options = "".join(f'<option value="{escape(path)}">' for path in choices)
+    return (f'<form class="toolbar" method="post" action="/dependencies">'
+            f'{hidden({"token": token, "action": "models"})}<label>模型資料夾'
+            f'<input name="path" list="model-folders" value="{escape(suggested)}" required maxlength="480"></label>'
+            f'<datalist id="model-folders">{options}</datalist>'
+            '<button>設定模型資料夾</button></form>')
+
+
+def setup_panel(token, info):
+    from clapperboard import dependencies, tool_paths
+
+    comfy = info["comfyui"]
+    # Resolved at call time so a configured or test runtime can substitute these paths.
+    from clapperboard.produce import FFMPEG, FFPROBE
+    capabilities = info.get("capabilities", {})
+    rows = []
+    for key, label in SETUP_CAPABILITIES.items():
+        capability = capabilities.get(key)
+        if capability is None:
+            continue
+        ready = capability["status"] == "READY"
+        steps = list(dict.fromkeys(item.get("next_step") or dependencies.setup_hint(item)
+                                  for item in capability.get("blockers", ())))
+        if capability.get("missing"):
+            steps.append(dependencies.setup_hint({"code": "model_missing"}))
+        reason = "".join(f'<p class="muted">{escape(step)}</p>' for step in steps)
+        download = setup_download_form(token, key, capability)
+        rows.append(f'<li><strong>{label}</strong> · {"已就緒" if ready else "需設定"}{reason}{download}</li>')
+    blender = tool_paths.blender_path().is_file()
+    ffmpeg = all(path.is_file() for path in (FFMPEG, FFPROBE))
+    jobs = info.get("ffmpeg_job", {}), info.get("blender_job", {})
+    analysis = info.get("image_analysis", {}).get("available", True)
+    ready = blender and ffmpeg and all(capabilities.get(key, {}).get("status") == "READY"
+                                       for key in FIRST_FILM_CAPABILITIES)
+    engines = []
+    if not blender:
+        engines.append(f'<li><form class="toolbar" method="post" action="/dependencies">'
+                       f'{hidden({"token": token, "action": "install-blender"})}<label><input type="checkbox" '
+                       'name="consent" value="yes" required> 同意以 winget 安裝 Blender（GPL，約 400 MB）</label>'
+                       '<button>一鍵安裝 Blender</button></form>'
+                       '<span class="muted">或到 <a href="https://www.blender.org/download/">blender.org 下載</a>後重新開啟。</span></li>')
+    if not ffmpeg:
+        engines.append(f'<li><form class="toolbar" method="post" action="/dependencies">'
+                       f'{hidden({"token": token, "action": "install-ffmpeg"})}'
+                       '<button>下載 FFmpeg（安裝程式已就緒，可重試）</button></form>'
+                       '<span class="muted">從 BtbN/FFmpeg-Builds 取得 GPL 版，記錄來源與 SHA-256。</span></li>')
+    if not analysis:
+        engines.append('<li>Blender 試拍審查缺少 NumPy 與 Pillow。請使用含影像分析元件的安裝包，'
+                       '或在開發環境執行 <code>python -m pip install -e ".[analysis]"</code>。</li>')
+    if not comfy["available"]:
+        usable = next((item for item in comfy["found"] if item["usable"]), None)
+        if usable:
+            fields = {"token": token, "action": "use", "path": usable["comfyui"], "python": usable["python"]}
+            engines.append(f'<li><form class="toolbar" method="post" action="/dependencies">{hidden(fields)}'
+                           f'<span>{escape(usable["comfyui"])}</span><button>使用既有 ComfyUI</button></form></li>')
+        else:
+            engines.append(f'<li><form class="toolbar" method="post" action="/dependencies">'
+                           f'{hidden({"token": token, "action": "install"})}<label><input type="checkbox" name="consent" '
+                           'value="yes" required> 同意下載 ComfyUI（GPL-3.0）與相容 PyTorch，約 3–6 GB</label>'
+                           '<button>安裝 ComfyUI</button></form></li>')
+    jobs_display = (("安裝", comfy.get("install", {})), ("下載", info.get("download_job", {})),
+                    ("FFmpeg", jobs[0]), ("Blender", jobs[1]))
+    for label, job in jobs_display:
+        if job.get("state") == "running":
+            engines.append(f'<li data-studio-refresh>{label}中，可先使用 Studio。</li>')
+        elif job.get("error"):
+            engines.append(f'<li>{label}失敗：{escape(job["error"])}。修正後重試。</li>')
+    opened = "" if ready and comfy["available"] else " open"
+    label = "可開始製片" if ready else "現在能做什麼／還缺什麼"
+    return (f'<details class="panel" id="first-start"{opened}><summary>首次啟動 · {label}</summary>'
+            f'<ul>{"".join(engines + rows)}</ul>{setup_models_form(token, info["models_root"], info.get("model_folder_choices", ()))}'
+            '<a href="/dependencies">查看全部引擎與模型</a></details>')
+
+
 def dependencies_page(token, *, result=None):
     from clapperboard import dependencies
 
@@ -1860,11 +1980,26 @@ def dependencies_page(token, *, result=None):
             f'<form class="toolbar" action="/dependencies" method="post">{hidden({"token": token, "action": "install-tela"})}'
             '<label><input type="checkbox" name="consent" value="yes" required> 已閱讀並同意 Tela 與 MiniMax-H3 授權</label>'
             '<button>安裝 Tela</button></form>')
+    def resolver_label(ready, missing_items, blockers, artifacts, *, ok_label):
+        has_local_variant = any(a.get("source") == "local_variant" for a in (artifacts or {}).values())
+        if ready:
+            return f"{ok_label}（含本機異版）" if has_local_variant else ok_label
+        hints = " ".join(dict.fromkeys(b.get("next_step") or dependencies.setup_hint(b) for b in (blockers or ())))
+        if missing_items:
+            next_step = dependencies.setup_hint({"code": "model_missing"})
+            return f"缺 {len(missing_items)} 個權重。{next_step} {hints}".strip()
+        if hints:
+            return f"未就緒：{hints}"
+        return "未就緒"
+
     capabilities = "".join(
-        f'<li>{escape(name)} ? {escape(item["id"])} ? {"就緒" if item["status"] == "READY" else "未就緒"}</li>'
+        f'<li>{escape(name)} · {escape(item["id"])} · '
+        f'{escape(resolver_label(item["status"] == "READY", item.get("missing"), item.get("blockers"), item.get("model_artifacts"), ok_label="就緒"))}'
+        f'{setup_download_form(token, name, item)}</li>'
         for name, item in info.get("capabilities", {}).items())
     profiles = "".join(
-        f'<li>{escape(name)} · {"齊全" if p["available"] else "缺 " + str(len(p["missing_or_invalid"])) + " 個權重"}</li>'
+        f'<li>{escape(name)} · '
+        f'{escape(resolver_label(p["available"], p.get("missing_or_invalid"), p.get("blockers"), p.get("model_artifacts"), ok_label="齊全"))}</li>'
         for name, p in info["profiles"].items())
     downloads = "".join(
         f'<li>{escape(name)} · {escape(m["license"])} · <a href="{escape(m["license_url"])}">授權全文</a> · '
@@ -1873,12 +2008,13 @@ def dependencies_page(token, *, result=None):
            '<label><input type="checkbox" name="consent" value="yes" required> 已閱讀並同意授權</label><button>下載</button></form>')
         + "</li>" for name, m in info["downloads"].items())
     dl = info["download_job"]
+    refresher = ' data-studio-refresh' if not result and (job.get("state") == "running" or dl.get("state") == "running") else ""
     dl_line = (f'<p>下載狀態：{escape(dl.get("model"))} {escape(dl.get("state"))}{" · " + escape(dl["error"]) if dl.get("error") else ""}</p>'
                if dl.get("state") != "idle" else "")
     notice = f'<p class="panel">{escape(result)}</p>' if result else ""
     return f"""<!doctype html>
 <html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>引擎與模型</title><style>{studio_style()}</style></head><body><main>
+<title>引擎與模型</title><style>{studio_style()}</style></head><body><main{refresher}>
 <header class="creation panel"><div><p class="brand">拍板 Studio</p><h1>引擎與模型</h1><p>選配元件只在你同意後下載，既有安裝優先沿用。</p></div>
 <nav><a href="/">返回作品</a><a href="/dependencies">重新整理</a></nav></header>{notice}
 <section class="panel"><h2>ComfyUI · {state}</h2><p>目前設定 <code>{escape(comfy["path"])}</code></p><p>顯示卡：{gpu}</p>{job_line}
@@ -1890,7 +2026,9 @@ def dependencies_page(token, *, result=None):
 <p><code>{escape(tela_info["binary"])}</code></p>
 <p>{escape(tela_info["license"])} <a href="{escape(tela_info["license_url"])}">授權全文</a></p>
 <ul>{"".join(tela_modes)}</ul>{tela_install}</section>
-<section class="panel"><h2>模型</h2><p>模型根目錄 <code>{escape(info["models_root"])}</code></p><ul>{profiles}</ul>
+<section class="panel"><h2>能力解析</h2><ul>{capabilities}</ul></section>
+<section class="panel"><h2>模型</h2><p>模型根目錄 <code>{escape(info["models_root"])}</code></p>
+{setup_models_form(token, info["models_root"], info.get("model_folder_choices", ()))}<ul>{profiles}</ul>
 <p class="muted">缺少的權重請依授權自行取得，放入模型根目錄後執行「環境檢查」。下列模型有固定來源與校驗值，可直接下載：</p><ul>{downloads}</ul>{dl_line}</section>
 </main></body></html>"""
 
@@ -2156,7 +2294,107 @@ def workflow_action(work_id, form):
                          operations=operations or None, expected_head=version)
 
 
-def home_page():
+PRODUCTION_LABELS = {"direct": "AI 導演規劃分鏡", "pilot": "製作試拍", "review": "審查試拍",
+                     "render": "渲染畫面", "deliver": "組片與品檢"}
+PRODUCTION_SIZES = {"640x360": "16:9 橫式", "360x640": "9:16 直式", "480x480": "1:1 方形"}
+PRODUCTION_DURATIONS = ("2", "4", "6", "8", "12")
+PRODUCTION_TAKE = "studio-001"
+
+
+def production_state(work_id):
+    path = project_path(work.local_manifest(work_id).with_name("studio-production.json"))
+    if not path.is_file():
+        return None
+    job = json.loads(path.read_bytes())
+    if (job.get("work") != work_id or not isinstance(job.get("take"), str)
+            or job.get("stage") not in WORK_STAGES):
+        raise ValueError("製片進度檔不符合此作品。請先審閱既有產物。")
+    take_path(work_id, job["take"])
+    return job
+
+
+def cli_production_state(work_id, take):
+    run = take_path(work_id, take)
+    current = work.status(work_id, take)
+    state = current["state"]
+    if state == "REVIEW_REQUIRED":
+        stage = "deliver"
+    elif (run / "render.launch.json").is_file() or (run / "image-first.receipt.json").is_file():
+        stage = "render"
+    elif state == "PILOT_READY" or (run / "pilot_contact.jpg").is_file():
+        stage = "review"
+    elif state in ("NOT_STARTED", "INCOMPLETE"):
+        stage = "pilot"
+    else:
+        raise ValueError("此 take 沒有可接續的製片階段。")
+    return {"work": work_id, "take": take, "stage": stage, "state": "ready"}
+
+
+def production_audio(work_id):
+    source = project_path(work.manifest_path(work_id).parent)
+    audio = source / "audio"
+    roots = [source]
+    if audio.is_dir() and audio.resolve() == audio:
+        roots.append(audio)
+    return sorted(path.relative_to(source).as_posix() for root in roots for path in root.iterdir()
+                  if path.suffix.lower() == ".wav" and path.is_file() and path.resolve() == path)
+
+
+def production_resume_form(work_id, spec, job, token):
+    fields = {"token": token or "", "action": "resume", "work": work_id}
+    if job:
+        fields["take"] = job["take"]
+        takes = ""
+    else:
+        choices = []
+        for take in take_names(work_id, spec["production"].get("legacy_flat_runs", False), include_image_first=True):
+            try:
+                existing = cli_production_state(work_id, take)
+            except DATA_ERRORS:
+                continue
+            choices.append(option(take, f'{take} · {PRODUCTION_LABELS[existing["stage"]]}', ""))
+        if not choices:
+            return ""
+        takes = f'<label>接續的 take<select name="take" required>{option("", "選擇 take", "")}{"".join(choices)}</select></label>'
+    tracks = production_audio(work_id)
+    audio = ""
+    if tracks:
+        selected = (job or {}).get("music", "")
+        options = option("", "不加入音軌", selected)
+        options += "".join(option(track, track, selected) for track in tracks)
+        audio = f'<label>音樂／音效／混音底軌<select name="music">{options}</select></label>'
+    return (f'<form class="toolbar" method="post" action="/production">{hidden(fields)}'
+            f'{takes}{audio}<button>接續製片</button></form>')
+
+
+def production_card(work_id, job, token, active):
+    if not job:
+        return ""
+    take = job["take"]
+    state = job["state"]
+    waiting = "等待共用 GPU" if job.get("queued") else "進行中"
+    label = {"done": "已交付 · 待使用者驗收", "error": "需要處理"}.get(state, waiting if active else "可以接續")
+    frames = job.get("frames")
+    frame_label = f' · {frames[0]} / {frames[1]} 幀' if frames else ""
+    status = f'<p role="status"{" data-studio-refresh" if active else ""}>{label} · {PRODUCTION_LABELS[job["stage"]]}{frame_label}</p>'
+    if job.get("error"):
+        status += f'<p class="tone-fail">{escape(job["error"])}</p><a href="/dependencies">查看環境與缺件</a>'
+    if state == "done":
+        delivery_link = "/delivery?" + urlencode({"work": work_id, "id": job["receipt_id"]})
+        playback = f'<a class="primary" href="{escape(delivery_link)}">交付</a>'
+        folder = (f'<form method="post" action="/open-delivery">'
+                  f'{hidden({"token": token, "id": job["receipt_id"]})}<button>開啟成片資料夾</button></form>')
+    else:
+        playback = folder = ""
+    review = f'<a href="/work/{escape(work_id)}/?{escape(urlencode({"take": take}))}#review">審閱</a>'
+    if job["stage"] in ("direct", "pilot"):
+        review = ""
+    return status + f'<div class="toolbar">{review}{playback}{folder}</div>'
+
+
+def home_page(token=None, active=()):
+    from clapperboard import dependencies
+
     runs = project_path(work.ROOT / "runs" / "works")
     links = []
     for folder in sorted(runs.iterdir()) if runs.is_dir() else ():
@@ -2165,22 +2403,40 @@ def home_page():
                 continue
             project_path(work.manifest_path(folder.name))
             spec = work.manifest(folder.name)
+            job = production_state(folder.name)
+            busy = folder.name in active
+            details = production_card(folder.name, job, token, busy)
+            if not busy and (job is None or job["state"] != "done"):
+                details += production_resume_form(folder.name, spec, job, token)
         except (*DATA_ERRORS, AttributeError):
             continue
         work_id = escape(folder.name)
         links.append(f'<li><a href="/work/{work_id}/">{escape(spec.get("title") or folder.name)}</a> '
-                     f'<code>{work_id}</code></li>')
+                     f'<code>{work_id}</code>{details}</li>')
     if links:
         content = f'<ul>{"".join(links)}</ul>'
     else:
-        command = 'clapperboard new first-film --local-files --premise "一盞燈籠漂過夜色" --duration 2 --size 640x360 --fps 24'
-        content = ('<p>尚無作品。在終端機執行以下命令建立作品，然後重新整理。</p>'
-                   f'<div class="command"><code>{escape(command)}</code><button type="button" data-copy>複製</button></div>')
+        content = '<p>尚無作品。</p>'
+    setup = ""
+    if token:
+        try:
+            setup = setup_panel(token, dependencies.status())
+        except DATA_ERRORS as exc:
+            setup = (f'<p class="panel">無法讀取環境：{escape(exc)}。'
+                     '<a href="/dependencies">檢查設定</a>，或執行 <code>clapperboard doctor</code>。</p>')
+    lengths = "".join(option(value, f"{value} 秒", "4") for value in PRODUCTION_DURATIONS)
+    sizes = "".join(option(value, label, "640x360") for value, label in PRODUCTION_SIZES.items())
     return f"""<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>拍板 Studio</title><style>{studio_style()}</style></head>
 <body><main><header class="creation panel"><h1>拍板 Studio</h1>
-<nav><a href="/dependencies">引擎與模型</a></nav></header>
+<nav><a href="/dependencies">引擎與模型</a><a href="/delivery">交付</a></nav></header>{setup}
+<section class="panel" aria-labelledby="new-title"><h2 id="new-title">新作品</h2>
+<form class="toolbar" action="/production" method="post">{hidden({"token": token or "", "action": "new"})}
+<label>片名<input name="title" required maxlength="100"></label>
+<label>一句話題材<input name="premise" required maxlength="600"></label>
+<label>片長<select name="duration">{lengths}</select></label><label>畫幅<select name="size">{sizes}</select></label>
+<button class="primary">開始製片</button></form></section>
 <section class="panel" aria-labelledby="works-title"><h2 id="works-title">作品</h2>{content}</section>
 </main><script>{SCRIPT}</script></body></html>"""
 
@@ -2212,7 +2468,67 @@ class StudioServer(ThreadingHTTPServer):
             work.manifest(work_id)
         self.work_id = work_id
         self.token = secrets.token_urlsafe(32)
+        self.production_lock = threading.RLock()
+        self.active_productions = set()
+        self.browser_bound = False
+        self.browser_tabs = {}
+        self.browser_until = 0
         super().__init__(("127.0.0.1", port), StudioHandler)
+
+    def browser_event(self, action, tab):
+        if not self.browser_bound:
+            return
+        with self.production_lock:
+            if action == "open":
+                self.browser_tabs[tab] = time.monotonic() + 120
+            else:
+                self.browser_tabs.pop(tab, None)
+                self.browser_until = time.monotonic() + 4
+
+    def service_actions(self):
+        if self.browser_bound:
+            with self.production_lock:
+                now = time.monotonic()
+                self.browser_tabs = {tab: until for tab, until in self.browser_tabs.items() if until > now}
+                if not self.browser_tabs and now >= self.browser_until:
+                    self.browser_bound = False
+                    threading.Thread(target=self.shutdown, daemon=True).start()
+
+    def start_production(self, work_id, job):
+        with self.production_lock:
+            if self.active_productions:
+                raise ValueError("已有作品製片中，請在首頁查看進度。")
+            path = project_path(work.local_manifest(work_id).with_name("studio-production.json"))
+            self.active_productions.add(work_id)
+
+        def update(stage, **progress):
+            job.update(stage=stage, state="running", error=None, frames=None, queued=False)
+            job.update(progress)
+            write_json(path, job, final_lf=True)
+
+        def run():
+            from clapperboard.produce import sha256
+
+            try:
+                result = produce_work(work_id, job["take"], job["stage"], update, music=job.get("music"))
+                receipt = project_path(Path(result["receipt"]))
+                job.update(state="done", error=None, receipt_id=sha256(receipt))
+            except DATA_ERRORS as exc:
+                job.update(state="error", error=str(exc))
+            finally:
+                try:
+                    write_json(path, job, final_lf=True)
+                finally:
+                    with self.production_lock:
+                        self.active_productions.discard(work_id)
+
+        try:
+            update(job["stage"])
+            threading.Thread(target=run, daemon=True).start()
+        except BaseException:
+            with self.production_lock:
+                self.active_productions.discard(work_id)
+            raise
 
 
 class StudioHandler(BaseHTTPRequestHandler):
@@ -2233,6 +2549,10 @@ class StudioHandler(BaseHTTPRequestHandler):
                 data = STUDIO_URL.sub(lambda match: match[1] + prefix + b"/", data)
             if location and location.startswith("/"):
                 location = self.work_prefix + location
+        if media_type.startswith("text/html") and (self.server.browser_bound or b"data-studio-refresh" in data):
+            session = (f'<span hidden data-studio-session="{escape(self.server.token)}"></span>'
+                       if self.server.browser_bound else "")
+            data = data.replace(b"</body>", f"{session}<script>{BROWSER_SESSION}</script></body>".encode("utf-8"), 1)
         self.send_response(code)
         self.send_header("Content-Type", media_type)
         self.send_header("Content-Length", str(len(data)))
@@ -2370,7 +2690,13 @@ class StudioHandler(BaseHTTPRequestHandler):
         if path == "/works" or (path == "/" and self.work_id is None):
             self.work_prefix = ""
             try:
-                body = home_page().encode("utf-8")
+                token = params.get("token")
+                if token is not None and (not token.isascii() or not secrets.compare_digest(token, self.server.token)):
+                    self.reply(403)
+                    return
+                with self.server.production_lock:
+                    active = set(self.server.active_productions)
+                body = home_page(self.server.token, active).encode("utf-8")
             except DATA_ERRORS as exc:
                 self.show_error(400, str(exc))
                 return
@@ -2490,10 +2816,10 @@ class StudioHandler(BaseHTTPRequestHandler):
         if path is None:
             return
         self.path = path
-        if self.work_id is None and self.path not in ("/dependencies", "/delivery"):
+        if self.work_id is None and self.path not in ("/dependencies", "/delivery", "/production", "/session", "/open-delivery"):
             self.reply(404)
             return
-        if self.path not in ("/review", "/art-review", "/director", "/director/consult", "/director/delegate", "/workflow", "/delivery", "/theater", "/dependencies", *EXTERNAL_ROUTES):
+        if self.path not in ("/review", "/art-review", "/director", "/director/consult", "/director/delegate", "/workflow", "/delivery", "/theater", "/dependencies", "/session", "/production", "/open-delivery", *EXTERNAL_ROUTES):
             self.reply(404)
             return
         origin = self.headers.get("Origin")
@@ -2517,6 +2843,64 @@ class StudioHandler(BaseHTTPRequestHandler):
         if not token.isascii() or not secrets.compare_digest(token, self.server.token):
             self.reply(403)
             return
+        if self.path == "/session":
+            action, tab = form.get("action"), form.get("tab", "")
+            if action not in ("open", "close") or not re.fullmatch(r"[a-f0-9-]{36}", tab):
+                self.reply(400)
+                return
+            self.server.browser_event(action, tab)
+            self.reply(204)
+            return
+        if self.path == "/production":
+            try:
+                with self.server.production_lock:
+                    if self.server.active_productions:
+                        raise ValueError("已有作品製片中，請在首頁查看進度。")
+                    if form.get("action") == "new":
+                        title, premise = form["title"].strip(), form["premise"].strip()
+                        duration, size = form.get("duration", "4"), form.get("size", "640x360")
+                        if not 0 < len(title) <= 100 or not 0 < len(premise) <= 600:
+                            raise ValueError("請輸入片名與一句話題材。")
+                        if duration not in PRODUCTION_DURATIONS or size not in PRODUCTION_SIZES:
+                            raise ValueError("請從表單選擇片長與畫幅。")
+                        slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:36].rstrip("-") or "film"
+                        work_id = f"{slug}-{secrets.token_hex(4)}"
+                        project_path(work.local_manifest(work_id))
+                        work.new(work_id, premise, duration, size, 24, local=True, title=title)
+                        job = {"work": work_id, "take": PRODUCTION_TAKE, "stage": "direct"}
+                    elif form.get("action") == "resume":
+                        work_id = form["work"]
+                        work.manifest(work_id)
+                        job = production_state(work_id)
+                        if job is None:
+                            job = cli_production_state(work_id, form["take"])
+                        elif job["state"] == "done" or form.get("take", job["take"]) != job["take"]:
+                            raise ValueError("此作品沒有待接續的製片流程。")
+                        if "music" in form:
+                            track = form["music"]
+                            if track and track not in production_audio(work_id):
+                                raise ValueError("請選擇此作品中現有的 WAV 音軌。")
+                            job["music"] = track or None
+                    else:
+                        raise ValueError("無法辨識製片動作。")
+                    self.server.start_production(work_id, job)
+                self.reply(303, location="/works")
+            except DATA_ERRORS as exc:
+                self.show_error(400, str(exc))
+            return
+        if self.path == "/open-delivery":
+            from clapperboard import delivery
+
+            try:
+                path = project_path(delivery.checked_media(delivery.find(form["id"]), "video")).parent
+                if sys.platform != "win32":
+                    raise ValueError(f"成片資料夾：{path}")
+                os.startfile(str(path))
+            except DATA_ERRORS as exc:
+                self.show_error(400, str(exc))
+                return
+            self.reply(303, location="/delivery?" + urlencode({"id": form["id"]}))
+            return
         if self.path == "/dependencies":
             from clapperboard import dependencies
             try:
@@ -2524,6 +2908,18 @@ class StudioHandler(BaseHTTPRequestHandler):
                 if action == "use":
                     dependencies.set_comfyui(form["path"], form.get("python") or None)
                     message = "已儲存 ComfyUI 設定。"
+                elif action == "models":
+                    saved = dependencies.set_model_folder(form["path"])
+                    message = f'已儲存模型資料夾。目前使用：{saved["effective"]}'
+                elif action == "resolve-models" and form.get("consent") == "yes":
+                    capability, candidate = form["capability"], form["candidate"]
+                    resolved = dependencies.resolve(capability, preferred=candidate, _check_sources=False)
+                    pins = dependencies.setup_downloads(resolved)
+                    if not pins or digest(pins) != form.get("selection"):
+                        raise ValueError("可下載的模型已變更。請重新整理頁面並再次確認授權。")
+                    dependencies.start(dependencies.install_setup_models, capability, candidate,
+                                       {pin["path"] for pin in pins})
+                    message = "已開始下載權重，完成前可重新整理查看狀態。"
                 elif action == "install" and form.get("consent") == "yes":
                     dependencies.start(dependencies.install_comfyui)
                     message = "已開始安裝 ComfyUI，完成前可重新整理查看狀態。"
@@ -2535,6 +2931,12 @@ class StudioHandler(BaseHTTPRequestHandler):
                 elif action == "download" and form.get("consent") == "yes":
                     dependencies.start(dependencies.download_model, form["model"])
                     message = "已開始下載模型。"
+                elif action == "install-ffmpeg":
+                    dependencies.start(dependencies.install_ffmpeg)
+                    message = "已開始下載 FFmpeg，完成後重新整理即可。"
+                elif action == "install-blender" and form.get("consent") == "yes":
+                    dependencies.start(dependencies.install_blender)
+                    message = "已開始以 winget 安裝 Blender，完成後重新整理即可。"
                 else:
                     raise ValueError("需要勾選同意")
                 body = dependencies_page(self.server.token, result=message).encode("utf-8")
@@ -2555,9 +2957,6 @@ class StudioHandler(BaseHTTPRequestHandler):
         if self.path == "/director/consult":
             try:
                 work_id = self.work_id
-                session = director_providers.Session(work.manifest(work_id))
-                if session.task_provider(form["task"]) != director_providers.BASALT:
-                    raise ValueError("Studio 諮詢需要本機 Qwen4 路由")
                 images = []
                 if form.get("still"):
                     run = take_path(work_id, form["take"])
@@ -2680,6 +3079,7 @@ def main(argv=None) -> int:
     )
     parser.add_argument("work", nargs="?", help="作品識別名稱，省略時顯示 Studio 首頁")
     parser.add_argument("--port", type=int, default=8090, help="本機埠號，0 由系統選擇")
+    parser.add_argument("--open", action="store_true", help="開啟預設瀏覽器，關閉 Studio 分頁後停止服務")
     args = parser.parse_args(argv)
     if not 0 <= args.port <= 65535:
         parser.error("--port 必須介於 0 與 65535")
@@ -2689,11 +3089,17 @@ def main(argv=None) -> int:
 
             url = f"http://127.0.0.1:{server.server_port}/"
             ready(url)
-            if args.work is None and sys.stdout.isatty():
+            if args.open or (args.work is None and sys.stdout.isatty()):
                 try:
-                    webbrowser.open(url)
+                    if args.open:
+                        server.browser_bound = True
+                        server.browser_until = time.monotonic() + 60
+                        if not webbrowser.open(url + "?" + urlencode({"token": server.token})):
+                            server.browser_bound = False
+                    else:
+                        webbrowser.open(url)
                 except (OSError, webbrowser.Error):
-                    pass  # The printed URL still works when no browser is registered.
+                    server.browser_bound = False  # The printed URL remains available.
             server.serve_forever()
     except KeyboardInterrupt:
         pass

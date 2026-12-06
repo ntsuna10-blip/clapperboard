@@ -235,6 +235,10 @@ def run(config_path, frames_path, output, isolate):
     scene.render.use_compositing = True
     scene.render.compositor_device = "CPU"
     scene.view_layers[0].use_pass_object_index = True
+    with_passes = pilot and "geometry_passes" in rows[0]
+    if with_passes:
+        import observed_geometry_passes
+        observed_geometry_passes.enable(scene.view_layers[0])
     tree = bpy.data.node_groups.new("Observed object index", "CompositorNodeTree")
     scene.compositing_node_group = tree
     tree.interface.new_socket(name="Image", in_out="OUTPUT", socket_type="NodeSocketColor")
@@ -274,15 +278,22 @@ def run(config_path, frames_path, output, isolate):
                                                   static_assets, shape_envelopes)
         path = output / f"{row['shot']}-{frame:04}.png"
         scene.render.filepath = str(path)
-        if bpy.ops.render.render(write_still=True) != {"FINISHED"}:
+        passes = None
+        if with_passes:
+            passes = observed_geometry_passes.render(bpy, scene, tree, layers, output, path, row["subjects"],
+                                                    ids, divide.outputs[0], row["geometry_passes"])
+        elif bpy.ops.render.render(write_still=True) != {"FINISHED"}:
             raise RuntimeError(f"Index pass failed at {frame}")
         records.append({"shot": shot["id"], "frame": frame, "rgb_sha256": row["sha256"],
                         "mask": path.name, "mask_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-                        **({"subject_bounds_world": bounds, "static_asset_bounds_world": asset_boxes} if pilot else {})})
+                        **({"subject_bounds_world": bounds, "static_asset_bounds_world": asset_boxes} if pilot else {}),
+                        **({"geometry_passes": passes} if passes else {})})
     manifest = {"config_sha256": hashlib.sha256(config_bytes).hexdigest(),
                 "frames_sha256": hashlib.sha256(frames_bytes).hexdigest(),
                 "worker_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                 "camera_visible_subset": isolate, "object_ids": ids, "records": records}
+    if with_passes:
+        manifest["geometry_worker_sha256"] = hashlib.sha256(Path(observed_geometry_passes.__file__).read_bytes()).hexdigest()
     (output / (frames_path.stem + ".index.json")).write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     (output / "ids.json").write_text(json.dumps(ids, indent=2), encoding="utf-8")
 

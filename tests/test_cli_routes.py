@@ -71,6 +71,12 @@ def invoke(*args):
 
 
 class TestCLIRoutes(unittest.TestCase):
+    def test_native_visual_command_without_optional_knowledge_directory(self):
+        with tempfile.TemporaryDirectory() as missing, patch("clapperboard.visual.CONFIG", Path(missing)):
+            result = invoke("visual", "workflow", "routes", "--capability", "audio_foley")
+        self.assertEqual(result.exit_code, 0, result.stderr)
+        self.assertIn("audio_foley", json.loads(result.stdout))
+
     @classmethod
     def setUpClass(cls):
         cls.routes = discover_routes()

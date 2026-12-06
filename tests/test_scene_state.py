@@ -55,6 +55,36 @@ class TestSceneState(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no authorized visible pixels"):
             scene_state.scope_mask(unauthorized, 2, 1, front, ["content"], through)
 
+    def test_explicit_object_scope_cannot_replace_a_persistent_prop(self):
+        from clapperboard import scene_state
+
+        scope = {"mode": "hybrid", "allow": [
+            {"object": "can", "attributes": ["appearance"]},
+            {"object": "shelf", "attributes": ["appearance"]},
+        ]}
+        masks = {"can": bytes((255, 0)), "shelf": bytes((0, 255))}
+        self.assertEqual(scene_state.scope_mask(scope, 2, 1, masks, ["can"]), bytes((0, 255)))
+        self.assertEqual(scene_state.scope_mask(scope, 2, 1, masks, ["can", "shelf"], allow_empty=True), b"\0\0")
+
+    def test_protecting_an_assembly_also_protects_descendants_in_later_shots(self):
+        from clapperboard import scene_state
+
+        plan = {"objects": [{"id": "shelf"}, {"id": "can", "parent": "shelf"},
+                            {"id": "lid", "parent": "can"}, {"id": "background"}],
+                "object_continuity": {"objects": [{"id": "shelf", "shots": ["shot_1"]}]}}
+        self.assertEqual(scene_state.persistent_ids(plan), ["can", "lid", "shelf"])
+
+    def test_t0_counts_appearance_drift_without_changing_protected_pixels(self):
+        from clapperboard import scene_state
+
+        base = bytes([0, 0, 0, 5, 5, 5, 0, 0, 0])
+        candidate = bytes([255] * 9)
+        out, proof = scene_state.composite(base, candidate, bytes((0, 0, 255)),
+                                           {"can": bytes((255, 255, 0))})
+        self.assertEqual(out, base[:6] + candidate[6:])
+        self.assertEqual(proof["protected_objects"]["can"], {"candidate_changed_pixels": 2,
+                                                              "output_changed_pixels": 0})
+
     def test_storyboard_patch_never_rerenders_frames_outside_range(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory

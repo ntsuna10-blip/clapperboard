@@ -173,6 +173,53 @@ class TheaterOperationsTests(unittest.TestCase):
         self.assertEqual(restored["status"], "COMMITTED")
         self.assertEqual(work.manifest(self.name)["production"]["scene_plan"], self.original["scene_plan"])
 
+    def test_world_retains_unlisted_prop_and_resolves_its_assembly(self):
+        self.plan["object_continuity"]["objects"][0]["shots"] = ["shot_1"]
+        self.plan["objects"][0]["parent"] = "carrier"
+        self.plan["objects"].append(dict(self.plan["objects"][0], id="carrier", parent=None))
+        del self.plan["objects"][-1]["parent"]
+        write_json(self.path.parent / self.original["scene_plan"], self.plan)
+
+        report = theater_semantics.understand(self.name, shot="shot_2", frame=14)
+        authority = report["authority"]
+        self.assertEqual(authority["objects"]["hero"]["state"]["location"], [0, 0, 0])
+        self.assertEqual(authority["objects"]["hero"]["parent"], "carrier")
+        self.assertEqual(authority["objects"]["hero"]["material"]["ref"], "material:stage/blue")
+        self.assertEqual(report["visibility"]["shot_2"]["objects"]["hero"]["status"], "UNMEASURED")
+        self.assertEqual(report["layers"]["Observed"], [])
+
+    def test_locked_shot_rejects_carried_prop_change_from_another_shot(self):
+        self.plan["object_continuity"]["objects"][0]["shots"] = ["shot_2"]
+        candidate = copy.deepcopy(self.plan)
+        candidate["object_continuity"]["changes"] = [{"id": "hero", "frame": 2, "visible": False}]
+        with self.assertRaisesRegex(ProduceError, "locked.*shot_1"):
+            theater._protect(self.name, work.manifest(self.name), self.plan, candidate)
+
+    def test_prop_reference_view_resolves_the_adopted_payload_and_rejects_drift(self):
+        from clapperboard import art_direction
+        from test_art_direction import lantern_direction
+
+        reference = self.path.parent / "front.png"
+        reference.write_bytes(b"front of canonical prop")
+        receipt = self.path.parent / "front.receipt.json"
+        write_json(receipt, {"purpose": visual.FORMAL_VISUAL, "decision": {"state": "ADOPT"},
+                             "outputs": [{"path": reference.name, "sha256": sha256(reference)}]})
+        pin = sha256(receipt)
+        art_direction.adopt(self.name, lantern_direction() | {"anchors": [
+            {"kind": "prop", "name": "same-can", "receipt": receipt.name, "sha256": pin},
+        ]}, "Director", "Reviewer")
+        self.plan["object_continuity"]["objects"][0]["reference_views"] = [
+            {"view": "front", "anchor": "same-can", "sha256": pin},
+        ]
+        scene_plan.validate(self.plan)
+        write_json(self.path.parent / self.original["scene_plan"], self.plan)
+        view = theater_semantics.understand(self.name, "shot_2")
+        self.assertEqual(view["authority"]["objects"]["hero"]["reference_views"],
+                         {"front": {"ref": "anchor:stage/same-can", "sha256": pin}})
+        reference.write_bytes(b"a different prop")
+        with self.assertRaisesRegex(ProduceError, "anchor evidence changed"):
+            theater_semantics.understand(self.name, "shot_2")
+
     def test_publication_honors_the_latest_receipt_bound_user_review(self):
         candidate = self.revised()
         production = self.bundle("candidate", candidate)
@@ -337,6 +384,37 @@ class TheaterOperationsTests(unittest.TestCase):
         affected = theater_semantics.affected(self.name, evidence_snapshot["sha256"])
         self.assertEqual(affected["shot_working_sets"], [])
         self.assertIn("evidence:stage/first/whole/video", affected["removed"])
+
+    def test_geometry_evidence_links_shot_and_semantic_objects_without_approving(self):
+        from PIL import Image
+
+        self.take("geometry", self.original, self.plan, accepted=False)
+        sample = {"path": "fixture", "sha256": "1" * 64}
+        image = self.path.parent / "outside.png"
+        Image.new("L", (2, 2)).save(image)
+        mask = {"path": str(image), "sha256": sha256(image), "members": ["hero"]}
+        geometry = {"native": sample, "depth": sample, "normal": sample, "pose": sample,
+                    "masks": {"hero": mask}, "objects": {"hero": {"ray_visible_fraction": 0,
+                                                                  "bounds_xyxy": [1.1, 0.2, 1.6, 0.8]}}}
+        target = "evidence:stage/geometry/shot_1/geometry"
+        with (patch("clapperboard.pilot_observed.read_geometry", return_value=geometry) as read,
+              patch("clapperboard.shot_review.evidence", return_value=({"sha256": "2" * 64, "frame": 5}, self.path)),
+              patch("clapperboard.shot_review.accepted", return_value=None)):
+            observation = theater.read(target)
+            self.assertEqual(observation["status"], "OK")
+            self.assertIn("object:stage/hero", observation["relations"])
+            self.assertIn("shot:stage/shot_1", observation["relations"])
+            understood = theater_semantics.understand(self.name, "shot_1", take="geometry")
+            self.assertEqual(understood["layers"]["Accepted"], [])
+            self.assertTrue(any(item["modality"] == "geometry" for item in understood["layers"]["Observed"]))
+            self.assertEqual(understood["visibility"]["shot_1"]["objects"]["hero"]["status"], "OUT_OF_FRAME")
+            self.assertTrue(understood["authority"]["objects"]["hero"]["state"]["visible"])
+            read.reset_mock()
+            changed = copy.deepcopy(self.plan)
+            changed["shots"][0]["description"] = "A different composition."
+            write_json(self.path.parent / self.original["scene_plan"], changed)
+            self.assertEqual(theater.read(target)["status"], "MISSING")
+            read.assert_not_called()
 
     def test_semantic_delivery_acceptance_uses_latest_review_bound_to_receipt(self):
         first = self.take("previous", self.original, self.plan)

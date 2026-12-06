@@ -171,8 +171,34 @@ def _summary(shot, task, framing_locked=False):
     return result
 
 
+def _geometry_evidence(work_id, take, shot):
+    from clapperboard import theater
+
+    ref = context_refs.reference("evidence", work_id, take, shot["id"], "geometry")
+    record = theater.read(ref)
+    proof = record.get("value", {})
+    if record["status"] != "OK" or proof.get("status") != "CURRENT":
+        raise ProduceError(f"{shot['id']}: no current geometry evidence for {take}; measure the current pilot")
+    pin = ref + "@" + record["sha256"]
+    subject_ids = {row["id"] for row in shot.get("visible_subjects", ())}
+    subject_ids.update(value for value in (shot.get("subject_id"), shot.get("dof", {}).get("focus_target")) if value)
+    objects = {}
+    for identity, row in proof["objects"].items():
+        if subject_ids and identity not in subject_ids:
+            continue
+        objects[identity] = {
+            "bounds_xyxy": row["bounds_xyxy"],
+            "in_frustum_vertices": row["in_frustum_vertices"],
+            "ray_visible_fraction": row["ray_visible_fraction"],
+            "has_cryptomatte": identity in proof["controls"]["masks"],
+        }
+    return {"ref": pin, "frame": proof["edit_frame"], "rgb_sha256": proof["source_rgb_sha256"],
+            "limitations": "Ray visibility measures geometric first hits, not opacity or perceived recognizability.",
+            "objects": objects}
+
+
 def compile_context(work_id, shot_id=None, task="direct", budget=None, *, spec=None,
-                    fresh=False, query=None, records=None):
+                    fresh=False, query=None, records=None, evidence_take=None):
     budget = TASK_BUDGETS.get(task, DEFAULT_BUDGET) if budget is None else budget
     if task not in TASKS or budget < 0:
         raise ValueError("Invalid context task or budget")
@@ -184,6 +210,8 @@ def compile_context(work_id, shot_id=None, task="direct", budget=None, *, spec=N
     if shot_id is not None and index is None:
         raise ProduceError(f"Unknown shot: {shot_id}")
     selected = [shots[index]] if index is not None else shots
+    if evidence_take is not None and (index is None or task != "revise"):
+        raise ProduceError("Geometry take evidence requires a single-shot revision")
     art = _brief_art(direction)
     references = [context_refs.reference("work", work_id)]
     anchor_entries, asset_entries = [], []
@@ -227,6 +255,10 @@ def compile_context(work_id, shot_id=None, task="direct", budget=None, *, spec=N
     theater_state, theater_provenance = theater.prompt_state(work_id, spec, (path or manifest, plan, shots), selected)
     if theater_state:
         content["persistent_object_state"] = theater_state
+    if evidence_take is not None:
+        measured = _geometry_evidence(work_id, evidence_take, selected[0])
+        content["geometry_evidence"] = measured
+        references.append(measured["ref"])
     locked = spec["locked"]
     if task in {"direct", "revise", "assemble"} and (locked["width"] >= 1280 or locked["height"] > 720):
         from clapperboard.image_first import resolution_profile
@@ -269,7 +301,7 @@ def compile_context(work_id, shot_id=None, task="direct", budget=None, *, spec=N
     explicit = re.findall(r"\bR(?:0[1-9]|[1-5][0-9]|60)\b", query or "", re.I)
     research = list(_research(query or automatic, rounds + [token.upper() for token in explicit]))
     records = visual.library(visual.ROOT / "knowledge" / "sources") if records is None else records
-    knowledge = [(row, False) for row in operational_knowledge.context_entries(task, query or automatic)]
+    knowledge = [(row, False) for row in operational_knowledge.context_entries(task, query or automatic, work_id=work_id)]
     style = [(row, False) for row in style_research.context_entries(
         task, " ".join(filter(None, (automatic, query))), rounds=rounds)]
     matches = style + research + knowledge + list(_lessons(query or automatic, records, task))

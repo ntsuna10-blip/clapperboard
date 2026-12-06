@@ -103,6 +103,8 @@ def _planner_operations(result):
 
 
 def _planner_session(spec, selected, timeout):
+    if selected is None:
+        return director_providers.Session(spec, timeout=timeout)
     if selected == "deepseek":
         external_budget.require(spec, "deepseek")
         direction = {"provider": "deepseek", "delegates": []}
@@ -115,7 +117,7 @@ def _planner_session(spec, selected, timeout):
 
 @director_providers.exclusive
 def direct_workflow(work_id, graph, instruction, target, *, parent=None, local_url=None,
-                    allowed_classes=(), provider="basalt", timeout=120, retry_command=None):
+                    allowed_classes=(), provider=None, timeout=120, retry_command=None):
     info = read_object_info(target, local_url, work_id=work_id, classes=_classes(graph) | set(allowed_classes))
     if not info:
         raise ValueError("請提供目前節點或至少一種可用的 --node-class")
@@ -142,14 +144,14 @@ def direct_workflow(work_id, graph, instruction, target, *, parent=None, local_u
         return result
 
     result, director = visual.visual_task(work_id, session, "non_art_edit", context, schema, validate,
-                                          retry_command=retry_command)
+                                          retry_command=retry_command, stage="plan")
     operations = _planner_operations(result)
     version = workflow.save(work_id, workflow.apply(graph, operations, info), object_info=info,
                             parent=parent, operations=operations)
     return {"version": version, "director": director}
 
 
-def _work_inputs(work_id, graph, bindings):
+def _work_inputs(work_id, graph, bindings, *, layer_inputs=None):
     declared = {node["inputs"]["image"] for node in graph.values() if node["class_type"] == "LoadImage"}
     source = work.manifest_path(work_id).parent.resolve()
     inputs = {}
@@ -159,7 +161,7 @@ def _work_inputs(work_id, graph, bindings):
                 or not re.fullmatch(r"[A-Za-z0-9_.-]+\.(?:png|jpg|jpeg|webp)", name, re.IGNORECASE)
                 or not relative or Path(relative).is_absolute()):
             raise ValueError("--input 須指定圖中使用的安全檔名=作品來源相對路徑")
-        path = work.external_path(source, relative)
+        path = (layer_inputs or {}).get(relative) or work.external_path(source, relative)
         if not path.is_file() or path.stat().st_size > 32 * 1024 * 1024:
             raise ValueError("參考圖不存在或超過 32 MiB")
         inputs[name] = path
@@ -178,6 +180,22 @@ def routes(capability=None):
     from clapperboard import dependencies
 
     return dependencies.workflow_routes(capability)
+
+
+def resolved_routes(capability=None, *, hw=None, _roots=None):
+    from clapperboard import dependencies
+
+    base = routes(capability)
+    measured = dependencies.hardware() if hw is None else hw
+    keys = ("status", "ready", "missing", "blockers", "model_artifacts")
+    return {
+        cap: [
+            {**row, "resolver": {k: resolved[k] for k in keys}}
+            for row in items
+            if (resolved := dependencies.resolve(cap, preferred=row["id"], hw=measured, _roots=_roots, _check_sources=False))
+        ]
+        for cap, items in base.items()
+    }
 
 
 def select_route(args):
@@ -205,6 +223,9 @@ def execute_native(args):
     run = _run_directory(args.work, args.run_id)
     foley = args.capability == "audio_foley"
     audio = foley or args.capability == "audio_sfx"
+    video = getattr(args, "video", None)
+    if video and (not foley or args.source):
+        raise ValueError("--video is only available for audio_foley, without --source")
     start = getattr(args, "at_frame", None)
     count = getattr(args, "cue_frames", None)
     if foley:
@@ -224,8 +245,16 @@ def execute_native(args):
         if args.source or not args.prompt or not args.prompt.strip() or not 1 <= seconds <= 1000:
             raise ValueError("SFX requires a prompt, 1–1000 seconds, and no image source")
         if not args.accept_license:
-            raise ValueError("Confirm the Stable Audio and Gemma terms with --accept-license")
+            terms = "Tencent Hunyuan personal-use and component terms" if video else "Stable Audio and Gemma terms"
+            raise ValueError(f"Confirm the {terms} with --accept-license")
         references = []
+        if video:
+            root = work.manifest_path(args.work).parent.resolve()
+            if Path(video).is_absolute():
+                raise ValueError("--video must be relative to the work source")
+            clip = work.external_path(root, video)
+            sound.foley_video_source(clip, count, fps, args.timeout)
+            references = [{"path": str(clip), "sha256": sha256(clip)}]
         params = {"seed": args.seed, "prompt": args.prompt, "seconds": seconds}
     else:
         if not args.source or args.prompt is not None:
@@ -235,21 +264,31 @@ def execute_native(args):
         source = _work_inputs(args.work, declared, [f"{reference_name}={args.source}"])[reference_name]
         references = [{"path": str(source), "sha256": sha256(source)}]
         params = {"seed": args.seed}
+    preferred = "hunyuanvideo-foley-xl" if video else "stable-audio-3-sfx" if foley else None
+    roots = ([dependencies.safe_model_path(args.model_root)] if video else
+             dependencies.execution_roots(args.model_root, runtime=visual.RUNTIME))
     resources = dependencies.require(
-        args.capability, allow_large=args.allow_large, accept_license=args.accept_license,
-        _roots=dependencies.execution_roots(args.model_root, runtime=visual.RUNTIME),
+        args.capability, preferred=preferred, allow_large=args.allow_large,
+        accept_license=args.accept_license, _roots=roots,
     )
     models = resources["files"]
+    options = {}
+    if video:
+        options = {"custom_node": sound.checked_foley_node(visual.RUNTIME),
+                   "child_env": sound.foley_environment(models), "require_pins": True}
     kind = "audio" if audio else "image"
 
     def build(inputs):
+        if video:
+            return sound.video_foley_workflow(models, inputs[0], args.prompt, count, fps, args.seed)
         if audio:
             return sound.sfx_workflow(models, args.prompt, seconds, args.seed)
         return depth_control.control_workflow(inputs[0], models["model"], depth=args.capability == "depth_control")
 
     binding = {"work": args.work, "target": "local", "capability": args.capability,
                "candidate": resources["id"], "kind": kind, "count": 1}
-    result = image_first.execute(args, run, models, references, build, params, resources=resources, kind=kind)
+    result = image_first.execute(args, run, models, references, build, params,
+                                 resources=resources, kind=kind, **options)
     if foley:
         raw = result["outputs"][0]
         source = work.external_path(run, raw["path"])
@@ -257,6 +296,12 @@ def execute_native(args):
                                                 cue_frames=count, name="foley.wav")]
         result["raw_output"] = raw
         binding["cue"] = {"start": start, "end": start + count, "fps": fps}
+        if video:
+            binding["video_sha256"] = references[0]["sha256"]
+            result["usage"] = "TEST_ONLY"
+            result["custom_node"] = {"commit": sound.FOLEY_NODE_COMMIT,
+                                     "archive_sha256": sound.FOLEY_NODE_ARCHIVE_SHA256,
+                                     "tree_sha256": sound.FOLEY_NODE_TREE_SHA256}
     record = {**result, "kind": "comfy-workflow-run", "binding": binding, "binding_sha256": digest(binding),
               "decision": {"state": "PENDING", "locks": {}}}
     if not audio:
@@ -266,12 +311,10 @@ def execute_native(args):
 
 
 @director_providers.exclusive
-def _review_candidate(args, image, sha):
+def _review_candidate(work_id, args, image, sha):
     from clapperboard import scene_plan
 
-    session = director_providers.Session(work.manifest(args.work), timeout=args.timeout)
-    if session.task_provider("vision") != director_providers.BASALT:
-        raise ValueError("Workflow image review requires the work's configured local vision provider")
+    session = director_providers.Session(work.manifest(work_id), timeout=args.timeout)
     context = {
         "messages": [
             {"role": "system", "content": "Review this single generated image against the instruction. "
@@ -280,7 +323,7 @@ def _review_candidate(args, image, sha):
              "This is a director decision, not user acceptance."},
             {"role": "user", "content": args.note},
         ],
-        "review_images": {"Workflow output": {"path": str(image), "sha256": sha}},
+        "review_images": {"workflow_output": {"path": str(image), "sha256": sha}},
     }
     schema = scene_plan._object({"decision": {"type": "string", "enum": ["ADOPT", "REVISE"]},
                                  "note": scene_plan._string(1500)})
@@ -290,55 +333,141 @@ def _review_candidate(args, image, sha):
             raise ValueError("The director must provide a decision and a concrete note")
         return result
 
-    retry = [sys.executable, "-m", "clapperboard", "visual", "workflow", "review", args.work,
+    retry = [sys.executable, "-m", "clapperboard", "visual", "workflow", "review", work_id,
              "--run-id", args.run_id, "--note", args.note, "--timeout", str(args.timeout)]
-    return visual.visual_task(args.work, session, "vision", context, schema, validate,
-                              retry_command=retry, include_receipt=True)
+    return visual.visual_task(work_id, session, "vision", context, schema, validate,
+                              retry_command=retry, include_receipt=True, stage="shot_review")
+
+
+def _review_input(work_id, run_id, kinds):
+    run = _run_directory(work_id, run_id)
+    receipt_path = work.external_path(run, "receipt.json")
+    record = visual.load(receipt_path)
+    binding = record.get("binding", {})
+    kind = binding.get("kind")
+    scoped = record.get("kind") == "scoped-image-repair"
+    if (record.get("kind") not in ("comfy-workflow-run", "scoped-image-repair") or binding.get("work") != work_id
+            or kind not in kinds or binding.get("count") != 1 or record.get("usage") == "TEST_ONLY"
+            or (not scoped and digest(binding) != record.get("binding_sha256"))):
+        raise ValueError("Review requires a single eligible, work-bound output")
+    if record.get("requires_scoped_compositing"):
+        raise ValueError("Composite the candidate with workflow repair before review")
+    if scoped:
+        from clapperboard.scoped_visual import verify_review_evidence
+
+        verify_review_evidence(work_id, record)
+    if record.get("decision", {}).get("provenance") == "user":
+        raise ValueError("A user workflow decision is already recorded")
+    if status := work.workflow_output_status(run, record)["first_error"]:
+        raise ValueError(f"Workflow output failed verification: {status}")
+    output = record["outputs"][0]
+    media = work.external_path(run, output["path"])
+    allowed = {"image": {".png", ".jpg", ".jpeg", ".webp"}, "video": {".mp4", ".mov", ".webm"}}
+    if media.suffix.lower() not in allowed[kind]:
+        raise ValueError("Workflow review requires supported visual media")
+    return receipt_path, record, media, output["sha256"]
+
+
+def _keyframe_binding(work_id, shot_id):
+    from clapperboard import art_direction, object_continuity, scene_plan, scene_state
+
+    spec = work.manifest(work_id)
+    authority = object_continuity.current_plan(work.manifest_path(work_id).parent.resolve(), spec)
+    shot = next((row for row in authority.get("shots", ()) if row["id"] == shot_id), None)
+    if not shot:
+        raise ValueError(f"Unknown authored shot: {shot_id}")
+    if scene_state.persistent_ids(authority) or scene_state.requires_scoped_generation(shot):
+        raise ValueError(f"{shot_id}: protected or scoped shot cannot use an unscoped keyframe")
+    return {"work": work_id, "shot": shot_id, "plan_shot_sha256": scene_plan.checksum(shot),
+            "art_direction_sha256": art_direction.version_hash(art_direction.active(spec))}
+
+
+def _publish_review(work_id, run_id, snapshot, decision, report, kinds, *, keyframe=None):
+    from clapperboard import art_direction
+
+    receipt_path, record, _, _ = snapshot
+    if decision["decision"] == "ADOPT":
+        direction = art_direction.active(work.manifest(work_id))
+        visual.require_formal(visual.visual_purpose(record), bool(direction and direction.get("procedural_formal")))
+    with visual.exclusive(receipt_path.with_name(".decision.lock")):
+        _, current, _, _ = _review_input(work_id, run_id, kinds)
+        if current != record:
+            raise ValueError("Workflow receipt changed during review")
+        if keyframe is not None:
+            if keyframe != _keyframe_binding(work_id, keyframe["shot"]):
+                raise ValueError("Authored shot changed during keyframe review")
+            if record.get("keyframe", keyframe) != keyframe:
+                raise ValueError("Workflow output is already bound to a different keyframe")
+        previous = record.get("decision", {"state": "PENDING", "locks": {}})
+        update = {"state": decision["decision"], "note": decision["note"], "locks": previous.get("locks", {}),
+                  "provenance": report["provider"], "director_receipt": report["key"],
+                  **({"stage_providers": report["stage_providers"]} if "stage_providers" in report else {})}
+        changed = update != previous
+        if changed:
+            record.setdefault("decision_history", []).append(previous)
+            record["decision"] = update
+        if keyframe is not None and update["state"] == "ADOPT" and "keyframe" not in record:
+            record.update(keyframe=keyframe)
+            changed = True
+        if changed:
+            visual.save(receipt_path, record)
+    return update
 
 
 def review_run(args):
-    from clapperboard import art_direction
+    from clapperboard import review_cascade
 
-    spec = work.manifest(args.work)
+    work_id = args.work
+    spec = work.manifest(work_id)
     if not args.note.strip() or len(args.note) > 4000 or args.timeout < 1:
         raise ValueError("Provide a review instruction of 1–4000 characters and a positive timeout")
-    run = _run_directory(args.work, args.run_id)
-    receipt_path = work.external_path(run, "receipt.json")
+    runs = [args.run_id] if isinstance(args.run_id, str) else args.run_id
+    shot_id = getattr(args, "keyframe_shot", None)
+    resume = getattr(args, "resume_preflight", None)
+    keyframe = _keyframe_binding(work_id, shot_id) if shot_id else None
+    kinds = {"image"} if keyframe else {"image", "video"}
+    if len(runs) == 1 and not (keyframe or resume or getattr(args, "tiered", False)) and "review_budget" not in director_providers.selection(spec):
+        snapshot = _review_input(work_id, runs[0], {"image"})
+        _, _, image, checksum = snapshot
+        review_cascade.technical_gate({"path": str(image), "sha256": checksum, "kind": "image"}, spec)
+        # Preserve the explicit single-candidate review path without adding a screening call.
+        args.run_id = runs[0]
+        decision, report = _review_candidate(work_id, args, image, checksum)
+        return _publish_review(work_id, runs[0], snapshot, decision, report, {"image"})
 
-    def verified_receipt():
-        record = visual.load(receipt_path)
-        binding = record.get("binding", {})
-        if (record.get("kind") != "comfy-workflow-run" or binding.get("work") != args.work
-                or binding.get("kind") != "image" or binding.get("count") != 1
-                or digest(binding) != record.get("binding_sha256") or record.get("usage") == "TEST_ONLY"):
-            raise ValueError("Review requires a single eligible, work-bound image")
-        if record.get("decision", {}).get("provenance") == "user":
-            raise ValueError("A user workflow decision is already recorded")
-        if status := work.workflow_output_status(run, record)["first_error"]:
-            raise ValueError(f"Workflow output failed verification: {status}")
-        output = record["outputs"][0]
-        image = work.external_path(run, output["path"])
-        if image.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"}:
-            raise ValueError("Workflow review requires an image output")
-        return record, image, output["sha256"]
-
-    record, image, sha = verified_receipt()
-    decision, report = _review_candidate(args, image, sha)
-    if decision["decision"] == "ADOPT":
-        direction = art_direction.active(spec)
-        visual.require_formal(visual.visual_purpose(record), bool(direction and direction.get("procedural_formal")))
-    with visual.exclusive(run / ".decision.lock"):
-        current, _, _ = verified_receipt()
-        if current != record:
-            raise ValueError("Workflow receipt changed during review")
-        previous = record.get("decision", {"state": "PENDING", "locks": {}})
-        update = {"state": decision["decision"], "note": decision["note"], "locks": previous.get("locks", {}),
-                  "provenance": report["provider"], "director_receipt": report["key"]}
-        if update != previous:
-            record.setdefault("decision_history", []).append(previous)
-            record["decision"] = update
-            visual.save(receipt_path, record)
-    return update
+    snapshots, rows = {}, []
+    for run_id in runs:
+        try:
+            snapshot = _review_input(work_id, run_id, kinds)
+            if keyframe and snapshot[1]["binding"].get("shot") != shot_id:
+                raise ValueError("Workflow was not run for the requested keyframe shot")
+        except (OSError, ValueError, ProduceError) as exc:
+            rows.append({"id": run_id, "sha256": digest(run_id), "rejected": str(exc)})
+            continue
+        snapshots[run_id] = snapshot
+        _, record, path, pin = snapshot
+        binding = record["binding"]
+        expected = {key: binding[key] for key in ("width", "height", "frames", "fps", "seconds") if key in binding}
+        expected.update(record.get("review_quality", {}))
+        rows.append({"id": run_id, "path": str(path), "sha256": pin, "kind": binding["kind"], "expected": expected,
+                     "technical_qc": record.get("technical_qc", {}),
+                     "scoped_qc": record.get("scope_qc", record.get("scoped_qc", {})),
+                     "character_embedding_similarity": record.get("character_embedding_similarity"),
+                     "critical": bool(keyframe) or record.get("critical_shot", False) is True})
+    top_k = getattr(args, "top_k", 3)
+    retry = [sys.executable, "-m", "clapperboard", "visual", "workflow", "review", work_id,
+             "--tiered", "--note", args.note, "--top-k", str(top_k), "--timeout", str(args.timeout)]
+    for run_id in runs:
+        retry.extend(("--run-id", run_id))
+    if keyframe:
+        retry.extend(("--keyframe-shot", shot_id))
+    result = review_cascade.review(work_id, spec, rows, args.note, top_k=top_k, timeout=args.timeout, retry=retry,
+                                   **({"resume": resume} if resume is not None else {}))
+    if result["status"] == "COMPLETE":
+        result["published"] = [_publish_review(work_id, decision["id"], snapshots[decision["id"]], decision,
+                                               result["T2"], kinds, keyframe=keyframe)
+                               for decision in result["decisions"]]
+    return result
 
 
 def run_control(args):
@@ -421,11 +550,42 @@ def execute_version(args):
             raise ValueError("--shot 不在此作品分鏡")
     if args.target == "cloud":
         external_budget.require(spec, "comfy-cloud")
-    inputs = _work_inputs(args.work, graph, args.input)
+    layer_run = getattr(args, "layer_run", None)
+    layer_inputs = {}
+    if layer_run:
+        if not args.shot or args.kind != "image":
+            raise ValueError("--layer-run requires --shot and an image output")
+        from clapperboard import scoped_visual
+        from clapperboard.produce import sha256
+
+        directory = _run_directory(args.work, layer_run)
+        receipt = work.external_path(directory, "receipt.json")
+        raw = receipt.read_bytes()
+        layer = json.loads(raw)
+        layer_inputs = {"@base": scoped_visual._checked(directory, layer["base"])}
+        if "edit_mask" in layer:
+            layer_inputs["@edit-mask"] = scoped_visual._checked(directory, layer["edit_mask"])
+    inputs = _work_inputs(args.work, graph, args.input, layer_inputs=layer_inputs)
+    source = work.manifest_path(args.work).parent.resolve()
+    input_pins = {name: {"path": path.relative_to(source).as_posix() if path.is_relative_to(source) else path.name,
+                         "sha256": visual.digest(path.read_bytes())} for name, path in inputs.items()}
     binding = {"work": args.work, "shot": args.shot, "target": args.target, "version": args.version,
                "output": args.output, "kind": args.kind, "count": args.count,
-               "inputs": {name: {"path": path.relative_to(work.manifest_path(args.work).parent.resolve()).as_posix(),
-                                 "sha256": visual.digest(path.read_bytes())} for name, path in inputs.items()}}
+               "inputs": input_pins}
+    if layer_run:
+        reachable, pending = set(), [args.output]
+        while pending:
+            node_id = pending.pop()
+            if node_id not in reachable:
+                reachable.add(node_id)
+                pending.extend(str(value[0]) for value in graph[node_id]["inputs"].values() if workflow._link(value))
+        used = {node["inputs"]["image"] for node_id in reachable
+                if (node := graph[node_id])["class_type"] == "LoadImage"}
+        scoped_visual.require_layer_inputs(directory, layer, args.work, args.shot,
+                                           {name: item for name, item in input_pins.items() if name in used})
+        binding["layer"] = {"run": layer_run, "sha256": visual.digest(raw)}
+        if sha256(receipt) != binding["layer"]["sha256"]:
+            raise ValueError("Layer receipt changed before submission")
     run.mkdir(parents=True, exist_ok=True)
     receipt = work.external_path(run, "receipt.json")
     with visual.exclusive(run / ".decision.lock"):
@@ -461,6 +621,7 @@ def execute_version(args):
         )
         record = {"schema": 1, "kind": "comfy-workflow-run", "binding": binding,
                   "binding_sha256": digest(binding), "decision": {"state": "PENDING", "locks": {}},
+                  **({"requires_scoped_compositing": True} if layer_run else {}),
                   **({"usage": "TEST_ONLY"} if evaluation else {}), **result}
         visual.save(receipt, record)
         return record
@@ -483,6 +644,7 @@ def add_command(commands):
     native.add_argument("capability", choices=NATIVE_ROUTES)
     native.add_argument("--run-id", required=True)
     native.add_argument("--source", help="Image path relative to the work source")
+    native.add_argument("--video", help="Work-relative MP4 cut to the specified Foley cue")
     native.add_argument("--prompt", help="Sound effect prompt")
     native.add_argument("--seconds", type=float, help="SFX generation duration (default 4 seconds)")
     native.add_argument("--at-frame", type=int, help="Foley cue start in the locked timeline (zero-based)")
@@ -493,11 +655,28 @@ def add_command(commands):
     native.add_argument("--python", type=Path)
     native.add_argument("--model-root", type=Path, default=visual.models_root())
     native.add_argument("--allow-large", action="store_true")
-    review = actions.add_parser("review", help="Record the configured vision director's decision on one workflow image")
+    review = actions.add_parser("review", help="Review one workflow image or screen a batch of visual candidates")
     review.add_argument("work")
-    review.add_argument("--run-id", required=True)
+    review.add_argument("--run-id", required=True, action="append", help="Repeat for up to eight candidates")
+    review.add_argument("--tiered", action="store_true", help="Screen before final review even for one candidate")
+    review.add_argument("--keyframe-shot", help="Bind an adopted workflow image to the current shot for motion")
+    review.add_argument("--resume-preflight", help="Retry the same Basalt review after verifying the model hash")
+    review.add_argument("--top-k", type=int, default=3, help="Number of high-confidence passes sent for final review")
     review.add_argument("--note", required=True)
     review.add_argument("--timeout", type=int, default=180)
+    scoped = actions.add_parser("scoped-motion", help="Review and publish scoped motion over an adopted base shot")
+    for field in ("work", "shot", "take"):
+        scoped.add_argument(field)
+    scoped.add_argument("--run-id", required=True)
+    scoped.add_argument("--frames", type=Path, required=True, help="Directory containing ordered 0000.png frames")
+    scoped.add_argument("--mattes", type=Path, help="Optional ordered PNG mattes, intersected with the authored scope")
+    scoped.add_argument("--detail-frame", action="append", default=[], metavar="FRAME,X,Y,W,H",
+                        help="Evidence crop from the reviewed clip (up to three)")
+    scoped.add_argument("--resume-preflight")
+    scoped.add_argument("--base-take", required=True)
+    scoped.add_argument("--base-shot", required=True)
+    scoped.add_argument("--base-first", type=int, required=True)
+    scoped.add_argument("--crop", nargs=4, type=int, required=True, metavar="PIXEL")
     for name in ("catalog", "validate", "import", "edit", "direct", "show", "history", "restore",
                  "recipe-save", "run", "layers", "repair", "consistency", "status", "cancel", "resume"):
         command = actions.add_parser(name)
@@ -521,7 +700,7 @@ def add_command(commands):
             choice.add_argument("--recipe")
         if name == "direct":
             command.add_argument("--instruction", required=True)
-            command.add_argument("--provider", choices=("basalt", "deepseek"), default="basalt")
+            command.add_argument("--provider", choices=("basalt", "deepseek"), help="明確指定供應者，預設沿用作品導演")
             command.add_argument("--timeout", type=int, default=120)
         if name == "recipe-save":
             command.add_argument("name")
@@ -535,6 +714,7 @@ def add_command(commands):
             command.add_argument("--shot")
             command.add_argument("--output", required=True)
             command.add_argument("--kind", choices=("image", "video"), default="image")
+            command.add_argument("--layer-run", help="Use verified @base and @edit-mask inputs for a scoped shot edit")
             command.add_argument("--input", action="append", default=[], metavar="名稱=作品來源相對路徑")
             command.add_argument("--count", type=int, choices=range(1, 17), default=1)
             command.add_argument("--timeout", type=int, default=900)
@@ -561,13 +741,29 @@ def add_command(commands):
 def cli(args):
     action = args.workflow_action
     if action == "routes":
-        return routes(args.capability)
+        return resolved_routes(args.capability)
     if action == "select":
         return select_route(args)
     if action == "native":
         return execute_native(args)
     if action == "review":
         return review_run(args)
+    if action == "scoped-motion":
+        from clapperboard import scoped_visual
+
+        retry = [sys.executable, "-m", "clapperboard", "visual", "workflow", "scoped-motion",
+                 args.work, args.shot, args.take, "--run-id", args.run_id, "--frames", str(args.frames.resolve()),
+                 "--base-take", args.base_take, "--base-shot", args.base_shot, "--base-first", str(args.base_first),
+                 "--crop", *map(str, args.crop)]
+        if args.mattes is not None:
+            retry.extend(("--mattes", str(args.mattes.resolve())))
+        details = [list(map(int, item.split(","))) for item in args.detail_frame]
+        retry.extend(f"--detail-frame={','.join(map(str, detail))}" for detail in details)
+        return scoped_visual.admit_motion(args.work, args.shot, args.take,
+                                          _run_directory(args.work, args.run_id), args.frames,
+                                          base_take=args.base_take, base_shot=args.base_shot,
+                                          base_first=args.base_first, crop=args.crop, mattes=args.mattes,
+                                          retry=retry, resume=args.resume_preflight, detail_frames=details)
     if action in {"layers", "repair", "consistency"}:
         from clapperboard import scoped_visual
         from subprocess import SubprocessError
@@ -609,8 +805,10 @@ def cli(args):
         operations = workflow.load_recipe(args.work, args.recipe) if args.recipe else visual.load(args.operations)
         return commit_operations(args.work, graph, operations, args.target, parent=args.base, local_url=args.comfy_url)
     retry = [sys.executable, "-m", "clapperboard", "visual", "workflow", "direct", args.work,
-             "--instruction", args.instruction, "--target", args.target, "--provider", args.provider,
+             "--instruction", args.instruction, "--target", args.target,
              "--timeout", str(args.timeout)]
+    if args.provider:
+        retry += ["--provider", args.provider]
     if args.base:
         retry += ["--base", args.base]
     if args.comfy_url:

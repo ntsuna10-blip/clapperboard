@@ -40,6 +40,42 @@ NVFP4 = {  # Blackwell SM120 checkpoints from sfumato-ai/MiniMax-H3-NVFP4 (pinne
         "https://huggingface.co/sfumato-ai/MiniMax-H3-NVFP4/resolve/10a77d08dde3111d99c5f5cb20206183dd826333/dit/minimax-h3-fl2va-nvfp4.safetensors",
         "3128710e4f35bf059a66aa2ffa35c3c85054ded666a80ade8792f37d871b6f1a", 12830127120),
 }
+# Single-file INT8 conversions behind every mode (pinned revision, size and LFS SHA-256). The author's own
+# INT8 bucket is gated; these are the public Comfy-Org conversions the release's quickstart downloads.
+H3_PINS = (
+    ("Comfy-Org/MiniMax-H3", "4b53a35191437de05370da548e59aeabe2a5a09a",
+     "text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+     "text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors", 27141342152,
+     "bc2ced0fbea64757fa9acddccfc0b3f4819d1dcf1da6c124d690d368be283923"),
+    ("Comfy-Org/MiniMax-H3", "4b53a35191437de05370da548e59aeabe2a5a09a",
+     "vae/minimax_h3_video_vae_int8_convrot.safetensors",
+     "vae/minimax_h3_video_vae_int8_convrot.safetensors", 2811065184,
+     "52a2c8c73583c86e4f41cdcce3a6ad0ea562987bc0bf3d60a0cef5f5c8e60c0e"),
+    ("Comfy-Org/MiniMax-H3", "4b53a35191437de05370da548e59aeabe2a5a09a",
+     "vae/minimax_h3_audio_vae_fp32.safetensors",
+     "vae/minimax_h3_audio_vae_fp32.safetensors", 605254808,
+     "8e505d95dd1561d47abd43d4238fd40d9bb1ae9e147ed0a4cba778d76ae4db48"),
+    ("Comfy-Org/MiniMax-H3", "4b53a35191437de05370da548e59aeabe2a5a09a",
+     "diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+     "diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors", 20970379616,
+     "e889202c41dafb67b10d67b97f0d8541508036a6090af23425a5c2615d03c47a"),
+    ("Comfy-Org/MiniMax-H3-Image", "a70325ac34ca5c0c83df578bb5e02237460c1d8d",
+     "diffusion_models/minimax_h3_image_pruned_int8_convrot.safetensors",
+     "diffusion_models/minimax_h3_image_pruned_int8_convrot.safetensors", 20979314802,
+     "83eb140f1ff95c068f8a6886e6d3f3d0d4ab2e07bb2fe6d2ef992a51146ee622"),
+    ("Comfy-Org/MiniMax-H3-Image", "a70325ac34ca5c0c83df578bb5e02237460c1d8d",
+     "vae/minimax_h3_image_vae_fp16.safetensors",
+     "vae/minimax_h3_image_vae_fp16.safetensors", 1168505312,
+     "d80e9c2e5cfc9844869961ff5a58c9a9e52182df6bfb30b26018dd7f348721af"),
+    ("H3-Tiny/MiniMax-H3-Tiny-ComfyUI", "d2fcb8e74751895630ffa54107b9f0cd0c952ee0",
+     "minimax_h3_tiny_17b_fewstep_ref2va_int8_convrot.safetensors",
+     "diffusion_models/minimax_h3_tiny_17b_fewstep_ref2va_int8_convrot.safetensors", 18057583936,
+     "6bf0ee7c3927dbcbac9fa58f10c394ae8a53f66e9328869ad06fd9b3c6e5ecb3"),
+)
+MODE_WEIGHTS = {
+    local: (f"https://huggingface.co/{repository}/resolve/{revision}/{remote}", sha256, size)
+    for repository, revision, remote, local, size, sha256 in H3_PINS
+}
 VIDEO_BASE = BASE
 FL2VA = {"checkpoint": "diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors", "base": VIDEO_BASE,
          "flags": ["--quant", "dit=int8", "--quant", "text=int4", "--quant", "vae-video-dec=int8"]}
@@ -195,7 +231,8 @@ def status() -> dict:
         files = [*mode["base"], mode["checkpoint"]]
         root = next((root for root in roots if all((root / p).is_file() for p in files)), roots[0])
         missing = [p for p in files if not (root / p).is_file()]
-        total = sum((root / p).stat().st_size if (root / p).is_file() else NVFP4.get(p, (0, 0, 0))[2] for p in files)
+        total = sum((root / p).stat().st_size if (root / p).is_file()
+                    else (MODE_WEIGHTS | NVFP4).get(p, (0, 0, 0))[2] for p in files)
         modes[name] = {"available": exe.is_file() and not missing, "missing": missing, "model_root": str(root),
                        "weights_gb": round(total / 1e9, 1), "tier": "regular" if total <= REGULAR_WEIGHTS else "large"}
     return {"engine": "tela", "version": VERSION, "binary": str(exe), "installed": exe.is_file(),
@@ -234,19 +271,33 @@ def install() -> dict:
     return status()
 
 
-def fetch_weights() -> dict:
-    """Download the pinned NVFP4 checkpoints (resumable) and keep them only if the SHA-256 matches."""
-    from clapperboard.dependencies import _download
+def fetch_weights(*, optional_nvfp4: bool = False) -> dict:
+    """Download the pinned mode weights (resumable) and keep each file only if size and SHA-256 match.
 
-    done = {}
-    for relative, (url, expected, size) in NVFP4.items():
-        target = models_root() / relative
-        if not (target.is_file() and target.stat().st_size == size and _sha256(target) == expected):
-            _download(url, target)
-            if _sha256(target) != expected:
-                target.unlink()
-                raise ValueError(f"SHA-256 不符：{relative}")
-        done[relative] = expected
+    One downloader at a time: the shared store keeps a guard file so a second invocation fails fast
+    instead of racing another process onto the same .part and leaving a size-correct, hash-wrong file.
+    """
+    from clapperboard.dependencies import _download
+    from clapperboard.produce import _lock_guard
+
+    root = models_root()
+    root.mkdir(parents=True, exist_ok=True)
+    guard_path = root / ".fetch-weights.guard"
+    with guard_path.open("a+b") as guard:
+        try:
+            _lock_guard(guard)
+        except OSError as exc:
+            raise ValueError(f"另一個 tela fetch-weights 正在下載（{guard_path}）；同一時間只允許一個下載器") from exc
+        done = {}
+        pins = MODE_WEIGHTS | NVFP4 if optional_nvfp4 else MODE_WEIGHTS
+        for relative, (url, expected, size) in pins.items():
+            target = root / relative
+            if not (target.is_file() and target.stat().st_size == size and _sha256(target) == expected):
+                _download(url, target)
+                if target.stat().st_size != size or _sha256(target) != expected:
+                    target.unlink()
+                    raise ValueError(f"SHA-256 不符：{relative}")
+            done[relative] = expected
     return done
 
 
@@ -333,7 +384,8 @@ def main(argv=None) -> int:
     sub.add_parser("status")
     inst = sub.add_parser("install", help=f"下載官方 {VERSION} Windows 版並核對 SHA-256")
     inst.add_argument("--accept-license", action="store_true")
-    fw = sub.add_parser("fetch-weights", help="選配：下載 NVFP4 FL2VA 檢查點（12.8 GB，核對 SHA-256）；預設沿用已安裝的 INT8")
+    fw = sub.add_parser("fetch-weights", help="下載已釘選來源與 SHA-256 的各模式權重（續傳）；已存在且核對通過者略過")
+    fw.add_argument("--nvfp4", action="store_true", help="另下載選配的 Blackwell NVFP4 FL2VA 檢查點（12.8 GB）")
     fw.add_argument("--accept-license", action="store_true")
     r = sub.add_parser("render", help="以共用 GPU 仲裁執行一次 Tela 生成")
     r.add_argument("mode", choices=sorted(MODES))
@@ -366,7 +418,7 @@ def main(argv=None) -> int:
         if not a.accept_license:
             print(f"{LICENSE_SUMMARY}\n同意後加上 --accept-license。")
             return 2
-        result = fetch_weights()
+        result = fetch_weights(optional_nvfp4=a.nvfp4)
     elif a.action == "install":
         if not a.accept_license:
             print(f"{LICENSE_SUMMARY}\n授權全文：{LICENSE_URL}\n同意後加上 --accept-license。")

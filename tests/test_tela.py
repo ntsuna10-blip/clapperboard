@@ -1,3 +1,4 @@
+import hashlib
 import re
 import tempfile
 import unittest
@@ -78,6 +79,58 @@ class TelaPromptTest(unittest.TestCase):
         with patch.object(tela, "status", return_value=large):
             with self.assertRaisesRegex(ValueError, "allow-large"):
                 tela.render("t2v", "p", "out.mp4")
+
+    def test_every_mode_weight_is_pinned_to_its_upstream_bytes(self):
+        for mode in tela.MODES.values():
+            for relative in (*mode["base"], mode["checkpoint"]):
+                self.assertIn(relative, tela.MODE_WEIGHTS, relative)
+        for relative, (url, checksum, size) in tela.MODE_WEIGHTS.items():
+            self.assertTrue(url.startswith("https://huggingface.co/"), relative)
+            self.assertRegex(checksum, r"^[0-9a-f]{64}$")
+            self.assertGreater(size, 0)
+            self.assertTrue(relative.endswith(".safetensors"))
+
+    def test_fetch_weights_refuses_a_second_downloader(self):
+        from clapperboard.produce import _lock_guard
+
+        kept = b"kept"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "diffusion_models").mkdir()
+            (root / "diffusion_models/kept.safetensors").write_bytes(kept)
+            pins = {"diffusion_models/kept.safetensors": (
+                "https://example.invalid/kept", hashlib.sha256(kept).hexdigest(), len(kept))}
+            with (patch.object(tela, "MODE_WEIGHTS", pins),
+                  patch.object(tela, "models_root", return_value=root)):
+                with (root / ".fetch-weights.guard").open("a+b") as guard:
+                    _lock_guard(guard)
+                    with self.assertRaisesRegex(ValueError, "只允許一個下載器"):
+                        tela.fetch_weights()
+
+    def test_fetch_weights_skips_verified_files_and_checks_new_ones(self):
+        kept, fresh = b"kept", b"fresh bytes"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "diffusion_models").mkdir(parents=True)
+            (root / "diffusion_models/kept.safetensors").write_bytes(kept)
+            pins = {
+                "diffusion_models/kept.safetensors": (
+                    "https://example.invalid/kept", hashlib.sha256(kept).hexdigest(), len(kept)),
+                "vae/fresh.safetensors": (
+                    "https://example.invalid/fresh", hashlib.sha256(fresh).hexdigest(), len(fresh)),
+            }
+
+            def fake_download(url, target, **kwargs):
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(fresh)
+                return target
+
+            with (patch.object(tela, "MODE_WEIGHTS", pins),
+                  patch.object(tela, "models_root", return_value=root),
+                  patch("clapperboard.dependencies._download", side_effect=fake_download) as download):
+                done = tela.fetch_weights()
+        self.assertEqual(download.call_count, 1)
+        self.assertEqual(done, {relative: checksum for relative, (_, checksum, _) in pins.items()})
 
 
 if __name__ == "__main__":

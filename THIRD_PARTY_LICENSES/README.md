@@ -60,7 +60,7 @@ are outside the reviewed package. [GNU licensing FAQ](https://www.gnu.org/licens
 | Wan2.2 I2V/TI2V, Wan 2.1/2.2 VAE, VACE 1.3B, Depth Anything 3 | external | Apache-2.0 evidence for reviewed artifacts. |
 | ACE-Step 1.5 Turbo, Stable Audio 3 Small SFX, T5Gemma | external | Component-specific MIT or custom conditions in [model inventory](models.md). Stable Audio entry records historical validation. |
 | TripoSR, TripoSG, BiRefNet, Real-ESRGAN weights | external | Exact artifact licenses and test scope in [model inventory](models.md). |
-| HunyuanVideo-Foley XL | external | Custom territorial terms. Resolver use is blocked while Synchformer and audio VAE grants remain unresolved. |
+| HunyuanVideo-Foley XL | external | Custom territorial terms. The resolver uses the pinned official weights and requires consent for personal-use evaluation. |
 | MiniMax-H3 | external | Tela uses separately provisioned weights under the applicable model terms. See [model inventory](models.md). The evaluated NCNN route remains historical. |
 | Four Krea Turbo Studio images | external | Local copies with TEST_ONLY/PENDING receipts. Studio defaults to core CSS and optionally reads separately supplied hash-matching files. No package copies. |
 | Private Dimension Zero source/film, Poly Haven HDRI, terrain tiles and fonts | external | Private work materials remain outside package artifacts. For reusable inputs credit sources and verify individual grants. |
@@ -75,7 +75,7 @@ are outside the reviewed package. [GNU licensing FAQ](https://www.gnu.org/licens
 | Krea 2 Identity Edit V2 | **Noncommercial evaluation only** under the existing permissions. A separate written commercial license from the adapter author is required for commercial use, alongside applicable Krea terms. |
 | Krea 2 Turbo | Community terms apply to the model, derivatives and outputs. Commercial use under that grant requires revenue below US$1 million under the agreement's calculation, or the applicable enterprise license. The four optional local Studio PNGs have `TEST_ONLY` / `PENDING` receipts. Their release status remains open. |
 | Actual Klein-path FLUX.2 VAE | The receipt's exact VAE matches bytes in a noncommercial-tagged FLUX.2 [dev] repack. It differs from the same-name VAE in the Apache Klein repack. Applicable file-specific grant unresolved. |
-| HunyuanVideo-Foley XL | **Territorial restriction:** the recorded license excludes the EU, UK and South Korea. The weights are an unadopted candidate. |
+| HunyuanVideo-Foley XL | **Territorial restriction:** the recorded license excludes the EU, UK and South Korea. Video-conditioned Foley is a local, opt-in evaluation route. |
 | MiniMax H3 | **Territorial restriction:** the examined license excludes the EU, UK, South Korea and US. The evaluated H3 NCNN route was not adopted. |
 | Mosael; third-party research, prompts and media | Mosael's examined proprietary terms authorize evaluation, learning and personal noncommercial use. Image, prompt and research rights are separate from repository source licenses. See the provenance register for unresolved items. |
 

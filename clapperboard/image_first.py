@@ -15,7 +15,7 @@ from clapperboard import (
     art_direction, cloud_visual, dependencies, external_budget, motion_controls, object_continuity, scene_builder,
     scene_state, upscale, visual, work,
 )
-from clapperboard.produce import ProduceError, _lock_guard, sha256
+from clapperboard.produce import FFMPEG, ProduceError, _lock_guard, sha256
 from clapperboard.tool_paths import models_root
 from clapperboard.visual import add_node, loaders
 
@@ -235,6 +235,8 @@ def execute(
     spec=None,
     resources=None,
     kind="image",
+    child_env=None,
+    require_pins=False,
 ):
     python = args.python or visual.DEFAULT_PYTHON
     cloud = external_budget.visual_backend(spec or {}) == "comfy-cloud"
@@ -276,11 +278,13 @@ def execute(
                 raise ValueError(f"Missing local model: {value}")
             if key == "upscale":
                 upscale.checked_weight(path)
-            else:
+            elif not require_pins or path.suffix.lower() == ".safetensors":
                 visual.check_model_source(path)
             paths[key] = path
             model_hashes[key] = sha256(path)
             artifact = (resources or {}).get("model_artifacts", {}).get(key, {})
+            if require_pins and artifact.get("expected_sha256") != model_hashes[key]:
+                raise ValueError(f"Model SHA-256 does not match the pinned artifact: {path}")
             if artifact:
                 model_artifacts[key] = {**artifact, "sha256": model_hashes[key]}
                 if expected := artifact.get("expected_sha256"):
@@ -354,6 +358,7 @@ def execute(
             custom_node=custom_node,
             metrics=metrics,
             ram_mib=ram_mib,
+            **({"child_env": child_env} if child_env else {}),
         ) as base:
             outputs = visual.run_workflow(base, graph, run, count, args.timeout, output=output, kind=kind)
     finally:
@@ -434,7 +439,7 @@ def generate_shot_image(args):
         provider = "klein"
     authority = object_continuity.current_plan(work.manifest_path(args.work).parent.resolve(), spec)
     shot = next((row for row in authority.get("shots", ()) if row["id"] == args.shot), {})
-    if object_continuity.for_shot(authority, args.shot) or scene_state.requires_scoped_generation(shot):
+    if scene_state.persistent_ids(authority) or scene_state.requires_scoped_generation(shot):
         raise ValueError(f"{args.shot}: protected objects require the deterministic Blender shot")
     if test_anchor:
         anchors = [visual.adopted_reference(test_anchor, test_only=True) | {"kind": "character", "name": "character identity, wardrobe and hairstyle"}]
@@ -484,8 +489,7 @@ def generate_shot_image(args):
         )
         models = resources["files"]
         builder = {"flux3-klein-distilled": flux3_klein_workflow, "qwen-image-2.1-turbo": qwen_image_21_workflow}.get(
-            resources["id"]
-        )
+            resources["id"])
         crops = [item.get("crop") for item in references]
 
         def graph(images):
@@ -721,6 +725,8 @@ def motion_configuration(work_id, spec, control_take=None):
         shot | ({"object_continuity": contract} if (contract := object_continuity.for_shot(authority, shot["id"])) else {})
         for shot in shots
     ], "storyboard": storyboard}
+    if active := scene_state.persistent_ids(authority):
+        renderer["protected_world_objects"] = active
     direction = art_direction.active(spec)
     if direction:
         renderer["art_direction_sha256"] = art_direction.version_hash(direction)
@@ -771,6 +777,8 @@ def published_integrity(run, config, *, shot_id=None):
 def publish_motion_batch(destination, spec, config, renders, receipt):
     if destination.exists():
         raise ValueError("Take already exists; choose a fresh take")
+    if renders and config["plugins"]["renderer"].get("protected_world_objects"):
+        raise ValueError("Generated motion cannot publish over a world with protected props")
     indexed = {result["shot"]: (result, directory) for result, directory in renders}
     checksum = sha256(receipt)
     installed = {}
@@ -785,10 +793,13 @@ def publish_motion_batch(destination, spec, config, renders, receipt):
             count = shot["end_frame"] - shot["start_frame"] + 1
             if shot_id in indexed:
                 object_continuity.require_generation(config["plugins"]["renderer"], shot_id)
-                if scene_state.requires_scoped_generation(shot):
-                    raise ValueError(f"{shot_id}: unscoped generated motion is outside the director's strategy")
                 result, generation = indexed[shot_id]
                 frames = result["outputs"]
+                if scene_state.requires_scoped_generation(shot):
+                    from clapperboard import scoped_visual
+
+                    scoped_visual.verify_motion(result["work"], shot_id, visual.load(receipt),
+                                                [frame["sha256"] for frame in frames])
                 if len(frames) != count:
                     raise ValueError("Motion frame count differs from the locked shot")
                 installed[shot_id] = {"shot": shot_id, "purpose": visual.FORMAL_VISUAL,
@@ -858,7 +869,14 @@ def scene_motion(path, shot_id, frames, fps):
 def motion_reference(path, work_id, shot_id, direction_hash):
     reference = visual.adopted_reference(path)
     still = visual.load(path)
-    if (still.get("work"), still.get("shot"), still.get("art_direction_sha256")) != (
+    binding = still
+    if keyframe := still.get("keyframe"):
+        from clapperboard import workflow_commands
+
+        if keyframe != workflow_commands._keyframe_binding(work_id, shot_id):
+            raise ValueError("Workflow keyframe does not match the current authored shot")
+        binding = keyframe
+    if (binding.get("work"), binding.get("shot"), binding.get("art_direction_sha256")) != (
         work_id, shot_id, direction_hash
     ) or sha256(path) != reference["sha256"] or len(reference["outputs"]) != 1:
         raise ValueError("Expected one adopted formal shot image for the current work, shot and art direction")
@@ -871,6 +889,8 @@ def generate_shot_video(args, *, publish=True):
     spec = work.manifest(args.work)
     backend = external_budget.visual_backend(spec)
     config = motion_configuration(args.work, spec, args.control_take)
+    if config["plugins"]["renderer"].get("protected_world_objects"):
+        raise ValueError(f"{args.shot}: unscoped motion cannot replace a world with protected props")
     object_continuity.require_generation(config["plugins"]["renderer"], args.shot)
     from clapperboard import shot_review
 
@@ -1086,6 +1106,175 @@ def fresh_attempt(root, name):
     return attempt
 
 
+def _production_inputs(work_id, spec):
+    root = work.manifest_path(work_id).parent.resolve()
+    plan = work.storyboard_renderer.source_file(root, spec["production"]["scene_plan"], ".json")
+    return {"route": "generated-keyframes", "config": motion_configuration(work_id, spec),
+            "plan": str(plan), "plan_sha256": sha256(plan),
+            "visual_backend": external_budget.visual_backend(spec), "delivery_upscale": upscale.setting(spec),
+            "anchors": art_direction.anchor_references(art_direction.active(spec), root)}
+
+
+def _has_production_assets(root, spec, authority):
+    objects = [obj for obj in authority["objects"] if "asset" in obj]
+    if not objects:
+        return False
+    plan = work.storyboard_renderer.source_file(root, spec["production"]["scene_plan"], ".json")
+    build = visual.load(plan.with_name(scene_builder.BUILD))
+    if build["files"][plan.name] != sha256(plan):
+        raise ProduceError("Directed scene plan does not match its build receipt")
+    for obj in objects:
+        asset = obj["asset"]
+        snapshot = scene_builder.asset_snapshot(plan.parent, obj["id"], asset)
+        pin = build.get("assets", {}).get(obj["id"], {}).get("sha256")
+        if not pin or not snapshot.is_file() or sha256(snapshot) != pin or asset.get("sha256", pin) != pin:
+            raise ProduceError(f"{obj['id']}: the directed asset snapshot is missing or has changed")
+    return True
+
+
+def _production_review(work_id, spec, shot, path, checksum, kind, description, expected):
+    from clapperboard import review_cascade
+
+    subject = "keyframe" if kind == "image" else "complete shot"
+    instruction = (f"Review the {subject} for shot {shot['id']}. Require visible subjects, story action, "
+                   "composition, lighting and continuity described below. Do not accept geometric proxies or "
+                   f"missing story details. {description}")[:4000]
+    result = review_cascade.review(work_id, spec, [
+        {"id": shot["id"], "path": str(path), "sha256": checksum, "kind": kind,
+         "expected": expected, "critical": True},
+    ], instruction, top_k=1)
+    decision = next((row for row in result.get("decisions", []) if row["id"] == shot["id"]), {})
+    if decision.get("decision") != "ADOPT":
+        reason = decision.get("note") or result["status"]
+        raise ProduceError(f"{shot['id']} {subject}: {reason} (review {result['key']})")
+    return {"state": "ADOPT", "note": decision["note"], "locks": {},
+            "provenance": result["T2"]["provider"]["name"], "director_receipt": result["T2"]["key"]}
+
+
+def _production_still(work_id, spec, shot, root, inputs, description, references):
+    marker = root / "keyframe.json"
+    run = work.external_path(root, visual.load(marker)["run"]) if marker.is_file() else root / "keyframe"
+    path = visual.receipt_path(run)
+    if not path.is_file():
+        run = fresh_attempt(root, run.name)
+        path = visual.receipt_path(run)
+        visual.save(marker, {"run": run.name})
+        width, height = resolution_profile(spec["locked"])["still"]
+        args = Namespace(work=work_id, shot=shot["id"], python=None, model_root=models_root(),
+                         seed=None, steps=20, timeout=900, count=1)
+        if references:
+            if inputs["visual_backend"] != "local":
+                raise ProduceError("A cloud reference-backed candidate needs an explicit authorized workflow")
+            preferred = {"klein": "flux2-klein-4b", "flux3": "flux3-klein-distilled"}.get(
+                spec["production"].get("shot_image_provider"))
+            models = dependencies.require(
+                "image_edit", preferred=preferred,
+                _compatible=("flux2-klein-4b", "flux3-klein-distilled"),
+                _roots=dependencies.execution_roots(args.model_root, runtime=visual.RUNTIME))
+            seed = secrets.randbits(64)
+            prompt = description + " Preserve the identity and appearance of the named references: " + ", ".join(
+                ref["role"] for ref in references) + ". Use the framing of the current shot description."
+            crops = [ref.get("crop") for ref in references]
+            files = models["files"]
+            def graph(images):
+                if models["id"] == "flux3-klein-distilled":
+                    return flux3_klein_workflow(images, prompt, width, height, seed, models=files, crops=crops)
+                return klein_workflow(images, prompt, width, height, seed, crops=crops)
+            result = execute(args, run, files, references, graph,
+                             {"width": width, "height": height, "seed": seed}, resources=models)
+            result["model"] = models["id"]
+        else:
+            brief = root / "brief.json"
+            visual.save(brief, {"model": "krea2", "positive": description, "negative": "",
+                                "locks": {}, "knowledge": {}, "rewrite": {}})
+            args.brief, args.run, args.width, args.height = brief, run, width, height
+            result = visual.generate(args)
+    else:
+        result = visual.load(path)
+    if "work" not in result:
+        result.update(work=work_id, shot=shot["id"],
+                      art_direction_sha256=inputs["config"]["plugins"]["renderer"]["art_direction_sha256"])
+        visual.save(path, result)
+    return path
+
+
+def prepare_production(work_id, take):
+    """Prepare the existing image-first batch when the directed scene lacks production assets."""
+    from clapperboard import director
+
+    batch = batch_directory(work_id, take)
+    request = batch / "request.json"
+    spec = work.manifest(work_id)
+    root = work.manifest_path(work_id).parent.resolve()
+    direction = art_direction.active(spec)
+    if not request.is_file():
+        authority = object_continuity.current_plan(root, spec)
+        if not authority:
+            return False
+        if scene_state.persistent_ids(authority):
+            return False
+        if (direction and not direction["source"].get("proposed_by", "").startswith("production:")
+                and _has_production_assets(root, spec, authority)):
+            return False
+        if work.run_dir(work_id, take).exists():
+            raise ProduceError("Preserve the existing proxy take and resume with a fresh image-first take")
+    batch.mkdir(parents=True, exist_ok=True)
+    with visual.exclusive(batch / ".batch.lock"):
+        spec = work.manifest(work_id)
+        if request.is_file():
+            inputs = visual.load(request)
+            if inputs.get("route") != "generated-keyframes":
+                return True
+            if inputs != _production_inputs(work_id, spec):
+                raise ProduceError("Production inputs changed; use a new take")
+        else:
+            if not art_direction.active(spec):
+                proposal = art_direction.advise(work_id, "propose", production=True)
+                art_direction.adopt(work_id, proposal["result"], f"production:{proposal['key']}", "director",
+                                    only_if_missing=True)
+            director.authorize_generated_production(work_id)
+            spec = work.manifest(work_id)
+            inputs = _production_inputs(work_id, spec)
+            for shot in inputs["config"]["plugins"]["renderer"]["shots"]:
+                object_continuity.require_generation(inputs["config"]["plugins"]["renderer"], shot["id"])
+            visual.save(request, inputs)
+        if (batch / "pilot.json").is_file():
+            return True
+        direction = art_direction.active(spec)
+        references = []
+        for anchor in inputs["anchors"]:
+            references.extend(row | {"role": anchor.get("name", anchor["kind"])} |
+                              ({"crop": anchor["crop"]} if "crop" in anchor else {}) for row in anchor["outputs"])
+        entries = []
+        for shot in inputs["config"]["plugins"]["renderer"]["shots"]:
+            shot_id = shot["id"]
+            shot_root = work.external_path(batch, shot_id)
+            shot_root.mkdir(exist_ok=True)
+            description = " ".join((shot["description"], direction["visual_language"], direction["camera_style"],
+                                    direction["lighting_motivation"], direction["theme"]))
+            path = _production_still(work_id, spec, shot, shot_root, inputs, description, references)
+            with visual.exclusive(path.with_name(".decision.lock")):
+                candidate = visual.load(path)
+                if candidate["decision"]["state"] in ("REJECT", "REVISE"):
+                    raise ProduceError(f"{shot_id}: the current keyframe was rejected; retain it and revise the shot")
+                if candidate["decision"]["state"] != "ADOPT":
+                    row, = candidate["outputs"]
+                    image = work.external_path(path.parent, row["path"])
+                    width, height = resolution_profile(spec["locked"])["still"]
+                    candidate["decision"] = _production_review(work_id, spec, shot, image, row["sha256"],
+                                                               "image", description, {"width": width, "height": height})
+                    visual.save(path, candidate)
+                reference = motion_reference(path, work_id, shot_id, art_direction.version_hash(direction))
+            entries.append({"shot": shot_id, "endpoints": {"start": str(path)}})
+            if not inputs["anchors"]:
+                # Reuse the latest accepted depiction as a reference, without reusing its composition.
+                references = [reference | {"role": "recurring subjects, wardrobe and location when present"}]
+        if inputs != _production_inputs(work_id, work.manifest(work_id)):
+            raise ProduceError("Production inputs changed during preparation; use a new take")
+        visual.save(batch / "pilot.json", {"work": work_id, "take": take, "shots": entries})
+        return True
+
+
 def pilot_batch(work_id, take):
     started = time.monotonic()
     run = work.run_dir(work_id, take)
@@ -1105,7 +1294,8 @@ def pilot_batch(work_id, take):
         entries = []
         for shot in config["plugins"]["renderer"]["shots"]:
             shot_id = shot["id"]
-            if shot.get("object_continuity") or scene_state.requires_scoped_generation(shot):
+            if (config["plugins"]["renderer"].get("protected_world_objects") or shot.get("object_continuity")
+                    or scene_state.requires_scoped_generation(shot)):
                 entries.append({"shot": shot_id, "status": "DETERMINISTIC_RENDER_REQUIRED"})
                 continue
             root = work.external_path(batch, shot_id)
@@ -1219,29 +1409,26 @@ def _endpoint_vision(work_id, spec, shot, image, inputs, cached_only):
         if cached_only:
             raise ProduceError(f"{shot['id']}: run pilot-visibility on the image-first take")
         session = director_providers.Session(spec, timeout=180, progress_dir=director_receipts.attempt_directory(work_id, key))
-        if session.task_provider("vision") != director_providers.BASALT:
-            raise ProduceError("Endpoint visibility requires local Qwen4")
         request = {"messages": [{"role": "system", "content": prompt},
                                 {"role": "user", "content": json.dumps({"description": shot["description"],
                                  "targets": inputs["targets"], "endpoint": inputs["endpoint"]}, ensure_ascii=False)}],
                    "review_images": {"pilot": image}, "schema_name": task, "gpu_wait_seconds": 180,
                    "no_thinking": True, "max_tokens": 650}
-        result = session.perform("vision", request, schema)
+        result = session.perform("vision", request, schema, stage="shot_review")
         provenance = session.last_provider
-        if (provenance.get("name") != director_providers.BASALT
-                or provenance.get("sent_images", {}).get("pilot", {}).get("source_sha256") != image["sha256"]):
-            raise ProduceError("Qwen4 did not receive the adopted endpoint")
+        if provenance.get("sent_images", {}).get("pilot", {}).get("source_sha256") != image["sha256"]:
+            raise ProduceError("The director did not receive the adopted endpoint")
         scene_plan._validate_shape(result, schema, "endpoint verdict")
         for left, top, right, bottom in result.get("boxes", {}).values():
             if not left < right or not top < bottom:
                 raise ProduceError("Endpoint subject box has no area")
         receipt = director_receipts.save(work_id, key, task, result,
-                    {"input_sha256": digest(inputs), "provenance": provenance}, create_only=True)
+                    {"input_sha256": digest(inputs), "provenance": provenance,
+                     "stage_providers": session.stage_routes}, create_only=True)
     result = receipt["plan"]
     scene_plan._validate_shape(result, schema, "endpoint verdict")
     provenance = receipt["report"]["provenance"]
     if (receipt["task"] != task or receipt["report"]["input_sha256"] != digest(inputs)
-            or provenance.get("name") != director_providers.BASALT
             or provenance.get("sent_images", {}).get("pilot", {}).get("source_sha256") != image["sha256"]):
         raise ProduceError("Endpoint vision evidence does not match these pixels")
     return key, result
@@ -1391,7 +1578,14 @@ def render_batch(work_id, take):
     with visual.exclusive(batch / ".batch.lock"):
         inputs = visual.load(batch / "request.json")
         pilot = visual.load(batch / "pilot.json")
-        visibility = _require_endpoint_visibility(work_id, take, batch, inputs, pilot)
+        generated = inputs.get("route") == "generated-keyframes"
+        visibility = None if generated else _require_endpoint_visibility(work_id, take, batch, inputs, pilot)
+
+        def current_inputs():
+            return _production_inputs(work_id, work.manifest(work_id)) if generated else batch_inputs(work_id)
+
+        if generated and current_inputs() != inputs:
+            raise ProduceError("Production inputs changed; use a new take")
         if (target / "image-first.receipt.json").is_file():
             from clapperboard import shot_review
 
@@ -1405,7 +1599,7 @@ def render_batch(work_id, take):
             if visibility and visibility != published.get("pilot_visibility"):
                 raise ProduceError("Published image-first visibility proof differs")
             return published | {"reused": True}
-        if batch_inputs(work_id) != inputs:
+        if not generated and current_inputs() != inputs:
             raise ValueError("Directed plan or anchors changed; use a new take")
         config = inputs["config"]
         # Preflight every adopted endpoint before starting any GPU job.
@@ -1415,10 +1609,10 @@ def render_batch(work_id, take):
             key = shot["shot"]
             if shot.get("status") == "DETERMINISTIC_RENDER_REQUIRED":
                 continue
-            controls[key] = Path(shot["control"])
-            paths[key] = [Path(shot["endpoints"][end]) for end in ("start", "end")]
+            controls[key] = Path(shot["control"]) if not generated else None
+            paths[key] = [Path(shot["endpoints"][end]) for end in (("start",) if generated else ("start", "end"))]
             refs[key] = [motion_reference(path, work_id, key, direction) for path in paths[key]]
-            if refs[key][0]["sha256"] == refs[key][1]["sha256"]:
+            if not generated and refs[key][0]["sha256"] == refs[key][1]["sha256"]:
                 raise ValueError(f"{key}: endpoints must be distinct")
             if visibility and any(ref["receipt_sha256"] != visibility[key]["endpoints"][label]["image_receipt_sha256"]
                                   for label, ref in zip(("start", "end"), refs[key], strict=True)):
@@ -1426,7 +1620,9 @@ def render_batch(work_id, take):
         if not paths:
             raise ValueError("This take has only protected shots; use the deterministic Blender pilot and render")
         renders, results = [], {}
-        for key, (start, end) in paths.items():
+        for key, endpoints in paths.items():
+            start, *tail = endpoints
+            end = tail[0] if tail else None
             root = work.external_path(batch, key)
             marker = root / "wan.json"
             if marker.is_file():
@@ -1440,12 +1636,18 @@ def render_batch(work_id, take):
                 attempt = source.parent
             else:
                 attempt = root / "wan" if inputs.get("visual_backend") == "comfy-cloud" else fresh_attempt(root, "wan")
-                brief = visual.load(root / "brief.json")
+                if generated:
+                    shot = next(row for row in config["plugins"]["renderer"]["shots"] if row["id"] == key)
+                    description = shot["description"] + " One continuous take; preserve the adopted frame's identity."
+                else:
+                    brief = visual.load(root / "brief.json")
+                    description = (brief["shot"]["description"] + " One continuous take; preserve both endpoint "
+                                   "compositions and the subject identity.")
                 result = generate_shot_video(Namespace(
                     work=work_id, shot=key, take=take, image_receipt=start, end_image_receipt=end,
                     scene_plan=Path(inputs["plan"]), control_take=None,
                     control_receipt=controls[key],
-                    prompt=brief["shot"]["description"] + " One continuous take; preserve both endpoint compositions and the subject identity.",
+                    prompt=description,
                     steps=20, python=None, model_root=models_root(), seed=1701, timeout=1800, run=attempt,
                 ), publish=False)
                 source = attempt / "receipt.json"
@@ -1460,7 +1662,7 @@ def render_batch(work_id, take):
         manifest = work.manifest_path(work_id)
         with manifest.with_name(".director.guard").open("a+b") as guard:
             _lock_guard(guard)
-            if batch_inputs(work_id) != inputs or any(
+            if current_inputs() != inputs or any(
                 sha256(Path(ref["receipt"])) != ref["receipt_sha256"] for pair in refs.values() for ref in pair
             ):
                 raise ValueError("Plan, anchors or endpoint decisions changed during render")
@@ -1474,6 +1676,58 @@ def render_batch(work_id, take):
             visual.save(receipt, record)
             publish_motion_batch(target, work.manifest(work_id), config, renders, receipt)
         return record
+
+
+def review_production(work_id, take):
+    """Review the actual image-first frames and record director shot decisions before assembly."""
+    from clapperboard import shot_review
+
+    batch = batch_directory(work_id, take)
+    request = batch / "request.json"
+    if not request.is_file() or visual.load(request).get("route") != "generated-keyframes":
+        return None
+    run = work.run_dir(work_id, take)
+    spec = work.manifest(work_id)
+    if _production_inputs(work_id, spec) != visual.load(request):
+        raise ProduceError("Production inputs changed before motion review")
+    config = shot_review.configuration(run)
+    with visual.exclusive(batch / ".batch.lock"):
+        _, integrity = published_integrity(run, config)
+        if integrity["first_error"]:
+            raise ProduceError(integrity["first_error"])
+        settings = config["settings"]
+        fps = settings["fps"]
+        reviews = {}
+        offset = 0
+        for shot in config["plugins"]["renderer"]["shots"]:
+            shot_id = shot["id"]
+            count = shot["end_frame"] - shot["start_frame"] + 1
+            root = work.external_path(batch, shot_id)
+            media = root / "motion-review.mp4"
+            proof = root / "motion-review.json"
+            source = motion_record(config, shot_id)["frames"]
+            if proof.is_file():
+                evidence = visual.load(proof)
+                if evidence["frames"] != source or sha256(media) != evidence["sha256"]:
+                    raise ProduceError(f"{shot_id}: motion review evidence changed")
+            else:
+                frames = work.renderer_work_dir(run) / "frames"
+                subprocess.run([str(FFMPEG), "-nostdin", "-v", "error", "-xerror", "-y", "-framerate", str(fps),
+                                "-start_number", str(offset), "-i", str(frames / "%04d.png"), "-frames:v", str(count),
+                                "-c:v", "libx264", "-pix_fmt", "yuv420p", str(media)],
+                               check=True, timeout=180, capture_output=True)
+                evidence = {"frames": source, "sha256": sha256(media)}
+                visual.save(proof, evidence)
+            decision = _production_review(work_id, spec, shot, media, evidence["sha256"], "video",
+                                          shot["description"], {"frames": count, "fps": fps,
+                                          "width": settings["width"], "height": settings["height"]})
+            reviews[shot_id] = decision["director_receipt"]
+            if not shot_review.accepted(run, config, work_id, take, shot_id):
+                shot_review.review(work_id, take, shot_id, decision["provenance"], "adopt",
+                                   f"{decision['note']} (director receipt {decision['director_receipt']})",
+                                   respect_lock=True)
+            offset += count
+        return reviews
 
 
 def add_native_video_commands(commands):

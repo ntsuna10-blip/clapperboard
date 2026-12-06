@@ -8,6 +8,7 @@ import json
 import math
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -186,7 +187,8 @@ def render_score(run, spec, record, record_path, backend, *, lease):
     record["models"] = backend.verify()
     plan = plugins.plan(backend.plan, spec, run, "generate",
                         {"prompt": record["prompt"], "seed": record["seed"],
-                         "duration": max(10, math.ceil(record["frames"] / record["fps"]))})
+                         "duration": max(10, math.ceil(record["frames"] / record["fps"])),
+                         "checkpoint_root": record["models"].get("checkpoint_root")})
     start = time.monotonic()
     try:
         with (run / "generate.log").open("wb") as log:
@@ -229,6 +231,91 @@ def sfx_workflow(models, prompt, seconds, seed):
     audio = add_node(graph, "VAEDecodeAudio", vae=[checkpoint[0], 2], samples=sampled)
     save = add_node(graph, "SaveAudioAdvanced", audio=audio, filename_prefix="sfx", format="flac")
     return graph, save[0]
+
+
+
+FOLEY_NODE_NAME = "ComfyUI-HunyuanVideo-Foley"
+FOLEY_NODE_COMMIT = "afd2960b8ad9036a9f55a15daf514112ff68e010"
+FOLEY_NODE_ARCHIVE_SHA256 = "6101ee7aedc3ecd6f4a9366623db9efcc7b74850829d4093b6441fde2e06eab9"
+FOLEY_NODE_TREE_SHA256 = "dfa6f82e69c2a7d5a6457687628e039b14c7120a8bf742b00265612e96912730"
+
+
+def checked_foley_node(runtime):
+    node = Path(runtime) / "custom_nodes" / FOLEY_NODE_NAME
+    if not node.is_dir():
+        raise ValueError(f"The pinned Foley node is missing: {node}")
+    digest = hashlib.sha256()
+    paths = sorted(node.rglob("*"), key=lambda path: tuple(part.casefold() for part in path.relative_to(node).parts))
+    for path in paths:
+        if "__pycache__" in path.relative_to(node).parts:
+            continue
+        attributes = getattr(path.lstat(), "st_file_attributes", 0)
+        if path.is_symlink() or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError(f"The Foley node contains a linked path: {path}")
+        if path.is_file():
+            entry = f"{path.relative_to(node).as_posix()}\0{sha256(path)}\n"
+            digest.update(entry.encode("utf-8"))
+    if digest.hexdigest() != FOLEY_NODE_TREE_SHA256:
+        raise ValueError(f"The Foley node tree does not match commit {FOLEY_NODE_COMMIT}: {node}")
+    return node
+
+
+def foley_environment(models):
+    # The upstream node uses the two repository names rather than filesystem paths.
+    from clapperboard import visual
+
+    cache = Path(models["siglip"]).parents[3]
+    for model in ("siglip", "clap"):
+        path = Path(models[model])
+        repo = path.parents[2]
+        if repo.parent != cache:
+            raise ValueError("Both Foley encoders must use the same pinned local Hub cache")
+        ref = repo / "refs/main"
+        revision = path.parent.name
+        if ref.exists() and ref.read_text(encoding="utf-8").strip() != revision:
+            raise ValueError(f"Unexpected Foley encoder revision: {ref}")
+        if not ref.exists():
+            ref.parent.mkdir(parents=True, exist_ok=True)
+            visual.write(ref, (revision + "\n").encode("ascii"))
+    return {"HF_HUB_CACHE": str(cache), "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
+
+
+def foley_video_source(source, frames, fps, timeout):
+    from clapperboard.upscale import _video_probe
+
+    if source.suffix.lower() != ".mp4" or not source.is_file():
+        raise ValueError("Video Foley requires an existing work-relative MP4")
+    if not fps <= frames <= 10 * fps:
+        raise ValueError("Video Foley requires a locked cue of one to ten seconds")
+    try:
+        stream = _video_probe(source, timeout)
+        rate = Fraction(stream["avg_frame_rate"])
+        duration = int(stream["duration_ts"]) * Fraction(stream["time_base"])
+        matching = int(stream["nb_read_frames"]) == frames and rate == fps and duration * fps == frames
+    except (KeyError, StopIteration, ValueError, ZeroDivisionError, subprocess.SubprocessError) as exc:
+        raise ValueError("Could not verify the video Foley input timeline") from exc
+    if not matching:
+        raise ValueError("Video Foley requires an MP4 cut to the exact locked cue length and FPS")
+
+
+def video_foley_workflow(models, video, prompt, frames, fps, seed):
+    from clapperboard.upscale import _video_pixels
+    from clapperboard.visual import add_node
+
+    graph = {}
+    pixels = _video_pixels(graph, video)
+    model = add_node(graph, "HunyuanModelLoader", model_name=Path(models["checkpoint"]).name,
+                     precision="bf16", quantization="fp8_e4m3fn")
+    deps = add_node(graph, "HunyuanDependenciesLoader", vae_name=Path(models["vae"]).name,
+                    synchformer_name=Path(models["sync"]).name)
+    swap = add_node(graph, "HunyuanBlockSwap", blocks_to_swap=27,
+                    use_non_blocking=False, prefetch_blocks=1, block_swap_debug=False)
+    audio = add_node(graph, "HunyuanFoleySampler", image=pixels, hunyuan_model=model, hunyuan_deps=deps,
+                     frame_rate=float(fps), duration=frames / fps, prompt=prompt,
+                     negative_prompt="music, narration, clipping", cfg_scale=4.5, steps=25,
+                     sampler="euler", batch_size=1, seed=seed, force_offload=True, block_swap_args=swap)
+    out = add_node(graph, "SaveAudioAdvanced", audio=audio, filename_prefix="foley", format="flac")
+    return graph, out[0]
 
 
 def mix_delivery(video, wav, output_dir, *, gain_db=0.0, timeout=120):

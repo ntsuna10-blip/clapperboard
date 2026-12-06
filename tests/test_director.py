@@ -171,6 +171,7 @@ class TestDirector(unittest.TestCase):
         self.assertEqual(report["status"], "OK")
         self.assertEqual(report["director"], {
             "selection_revision": 4,
+            "stage_providers": {"plan": {"provider": "antigravity", "reason": "primary_director"}},
             "provider": {"name": "antigravity", "engine": "antigravity", "version": "fixture-cli 1.2.3",
                          "model": "fixture-planner"},
             "delegates": [{"task": "retrieval", "provider": {"name": "openai-compatible", "version": __version__,
@@ -200,6 +201,9 @@ class TestDirector(unittest.TestCase):
             library = work.ROOT / "library"
             library.mkdir()
             art_direction.adopt("quota-plan", lantern_direction() | {"locks": {}}, "Director", "Editor")
+            spec = work.manifest("quota-plan")
+            spec["director"]["delegates"] = [{"provider": director_providers.HTTP, "tasks": ["scene_plan"]}]
+            produce.write_json(path, spec)
             valid = model_plan(work.manifest("quota-plan"))
             reply = {"choices": [{"message": {"content": json.dumps(valid)}}]}
 
@@ -248,6 +252,7 @@ class TestDirector(unittest.TestCase):
             work.new("quota-repair", "A lantern", "5", "320x180", 24, provider="antigravity")
             art_direction.adopt("quota-repair", lantern_direction() | {"locks": {}}, "Director", "Editor")
             spec = work.manifest("quota-repair")
+            spec["director"]["delegates"] = [{"provider": director_providers.HTTP, "tasks": ["structured_repair"]}]
         valid = model_plan(spec)
         candidate = json.loads(json.dumps(valid))
         candidate["revision"] = 99
@@ -257,7 +262,7 @@ class TestDirector(unittest.TestCase):
         calls = []
         requests = []
 
-        def perform(session, task, context, schema, *, validate=None, primary_only=False):
+        def perform(session, task, context, schema, *, validate=None, primary_only=False, stage=None):
             calls.append((task, primary_only))
             requests.append(context["messages"])
             reply = candidate if len(calls) == 1 else altered if task == "structured_repair" else valid
@@ -281,7 +286,7 @@ class TestDirector(unittest.TestCase):
             before = work.manifest_path("quota-art").read_bytes()
             calls = []
 
-            def advise(session, task, context, schema, *, validate=None):
+            def advise(session, task, context, schema, *, validate=None, stage=None):
                 calls.append(task)
                 return validate(proposal)
 
@@ -328,7 +333,7 @@ class TestDirector(unittest.TestCase):
                 "closing_subtitle": "The end.",
             }
 
-            def respond(session, task, request, schema, *, validate, primary_only):
+            def respond(session, task, request, schema, *, validate, primary_only, stage=None):
                 self.assertEqual(task, "direct")
                 self.assertTrue(primary_only)
                 body = json.loads(request["messages"][-1]["content"])

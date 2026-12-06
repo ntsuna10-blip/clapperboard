@@ -2,6 +2,14 @@
 
 **Clapperboard — AI-Native Filmmaking System**
 
+## 三步快速開始
+
+1. 執行 `Setup.exe`。安裝時可選模型資料夾，也可稍後在 Studio 設定。
+2. 從開始功能表點開 **拍板 Studio**。預設瀏覽器會開啟首頁，依首頁提示沿用或安裝所需引擎與模型。
+3. 在 **新作品** 輸入片名與一句話題材，按 **開始製片**。在首頁看進度，完成後可審閱、開啟交付或前往成片資料夾。
+
+<!-- Studio 首頁截圖 -->
+
 拍板在 Windows 本機將分鏡建成 Blender 場景，執行背景試拍並供人工審閱，支援接續渲染，最後以 FFmpeg 交付 MP4、技術 QC 與可追溯收據。作者與維護者為林宏達。[產品理念](docs/PHILOSOPHY.md)
 
 > Clapperboard builds Blender scenes from storyboards, supports resumable rendering and human review, and delivers MP4 files with quality checks and receipts.
@@ -10,12 +18,14 @@ Studio 支援逐鏡審閱、採納、組接、音軌與字幕。導演與執行�
 
 ## 目前狀態
 
-此原始碼版本為 `3.2.1`，新增素材歸檔、工作流索引與無作品時的 Studio 首頁。`3.2.0` 已通過 Windows Sandbox 乾淨安裝、升級及反安裝驗證。使用者已驗收《最後一台販賣機》、《紅燈籠》v2 與《返航》。變更、已知限制與舊版接收者聲明見 [CHANGELOG](CHANGELOG.md)。
+此原始碼版本為 `3.2.1`，新增素材歸檔、工作流索引與無作品時的 Studio 首頁。`3.2.2` 已通過 Windows Sandbox 乾淨安裝、升級及反安裝驗證。使用者已驗收《最後一台販賣機》、《紅燈籠》v2 與《返航》。變更、已知限制與舊版接收者聲明見 [CHANGELOG](CHANGELOG.md)。
 
 ## 下載
 
-- Windows x64 安裝包：[Clapperboard-3.2.1-Setup.exe](https://github.com/ntsuna10-blip/clapperboard/releases/download/v3.2.1/Clapperboard-3.2.1-Setup.exe)（含 Python 執行環境；安裝時可選擇下載 FFmpeg；另需 Blender 5.3 與 Git）
-- Python 套件與原始碼：[v3.2.1 Release](https://github.com/ntsuna10-blip/clapperboard/releases/tag/v3.2.1)・[SHA256SUMS.txt](https://github.com/ntsuna10-blip/clapperboard/releases/download/v3.2.1/SHA256SUMS.txt)
+目前提供已發布的 `3.2.2`。新版套件發布後可在 [Releases](https://github.com/ntsuna10-blip/clapperboard/releases) 取得。
+
+- Windows x64 安裝包：[Clapperboard-3.2.2-Setup.exe](https://github.com/ntsuna10-blip/clapperboard/releases/download/v3.2.2/Clapperboard-3.2.2-Setup.exe)（含 Python 執行環境；安裝時可選擇下載 FFmpeg；需要 Blender 時可由 Studio 首次引導安裝）
+- Python 套件與原始碼：[v3.2.2 Release](https://github.com/ntsuna10-blip/clapperboard/releases/tag/v3.2.2)・[SHA256SUMS.txt](https://github.com/ntsuna10-blip/clapperboard/releases/download/v3.2.2/SHA256SUMS.txt)
 
 ## 在 Windows 安裝
 

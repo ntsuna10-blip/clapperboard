@@ -9,22 +9,31 @@ import json
 import os
 import re
 import shutil
+import ssl
 import subprocess
+import tarfile
 import tempfile
 import threading
 import time
 import traceback
 import urllib.request
 from urllib.error import HTTPError, URLError
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 import zipfile
 from pathlib import Path
 
-from clapperboard import comfy_locate
+from clapperboard import comfy_locate, headless
 from clapperboard.tool_paths import ROOT, models_root
 
-COMFYUI_TAG = "v0.45.0"
+COMFYUI_TAG = "v0.47.0"
 COMFYUI_ZIP = f"https://github.com/comfyanonymous/ComfyUI/archive/refs/tags/{COMFYUI_TAG}.zip"
+# Pinned custom nodes a fresh install must fetch itself; archives are the codeload tarballs.
+FOLEY_NODE_URL = ("https://codeload.github.com/phazei/ComfyUI-HunyuanVideo-Foley/tar.gz/"
+                  "afd2960b8ad9036a9f55a15daf514112ff68e010")
+KREA_NODE_URL = ("https://codeload.github.com/lbouaraba/comfyui-krea2edit/tar.gz/"
+                 "13ef60f20828949becada815d3cbc371eb5ccaab")
+KREA_NODE_ARCHIVE_SHA256 = "b9d5df4fa3002c96663ad7f4d730f11939d4b6ecf4d16db18892d9cc99f645e3"
 UV_ZIP = "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip"
 TORCH_INDEX = "https://download.pytorch.org/whl/{}"
 # Newest first; a wheel index is usable when the driver's CUDA runtime is at least that version.
@@ -123,6 +132,34 @@ def safe_model_path(path):
     return path
 
 
+def setup_hint(item):
+    code = item.get("reason") or item.get("code", "")
+    if code == "runtime_missing" and any(Path(path).name == "basalt.exe" for path in item.get("files", ())):
+        return "補齊 Basalt 至 runtime/basalt-640211b，再執行 clapperboard ai-review preflight。"
+    if code.startswith("insufficient_"):
+        return "換用需求較低的本機模型，或在具備足夠顯示記憶體與 RAM 的電腦重試。"
+    return {
+        "runtime_missing": "在 Studio「引擎與模型」設定或安裝缺少的引擎，再重新整理。",
+        "model_missing": "在 Studio「引擎與模型」設定模型資料夾，或同意下載列出的權重。",
+        "weight_hash_mismatch": "換成已校驗的權重，再執行 clapperboard doctor --verify-weights。",
+        "model_source_rejected": "確認模型檔與來源正確，再於 Studio 設定模型資料夾。",
+        "single_model_root_required": "將此引擎所需權重放在同一個模型資料夾，再回 Studio 重新整理。",
+        "requires_allow_large": "選用較小模型，或在確認容量後用 clapperboard dependencies resolve 的 --allow-large。",
+        "license_confirmation_required": "閱讀模型授權，並在下載按鈕旁勾選同意。",
+        "test_only_noncommercial": "選擇允許正式製片的本機模型。僅做非商業評估時須另行同意條款。",
+        "component_license_unresolved": "改選有明確授權的模型。",
+        "needs_hf_token": "到模型網站取得讀取權限，再在本機設定 HF_TOKEN。",
+        "gated_access_denied": "登入模型網站取得下載權限，再以同一帳號的 HF_TOKEN 重試。",
+        "paid_confirmation_required": "在作品「外部服務與額度」設定並授權付費供應者。",
+        "paid_budget_required": "在作品「外部服務與額度」設定此供應者的預算。",
+        "no_verified_download": "依模型授權與相對路徑自行放入已取得的權重，再刷新 Studio。",
+    }.get(code, "執行 clapperboard doctor，依列出的缺件或路徑提示修正後重試。")
+
+
+def with_setup_hint(item):
+    return {**item, "next_step": setup_hint(item)}
+
+
 def model_search_roots(primary=None, *, runtime=None):
     primary = models_root() if primary is None else Path(primary)
     runtime = comfy_locate.configured()[0] if runtime is None else Path(runtime)
@@ -156,8 +193,9 @@ def _tela_slots(mode):
 def _ace_slots():
     from clapperboard import ace_step
 
+    root = ace_step.checkpoint_root()
     return {
-        f"weight_{i}": {"path": f"checkpoints/{name}", "root": ace_step.RUNTIME, "sha256": digest}
+        f"weight_{i}": {"path": name, "root": root, "sha256": digest}
         for i, (name, digest) in enumerate(ace_step.WEIGHTS.items())
     }
 
@@ -165,7 +203,15 @@ def _ace_slots():
 def _basalt_slots():
     from clapperboard import ai_review
 
-    return {"model": {"path": ai_review.MODEL_RELATIVE_PATH.as_posix(), "size": ai_review.DEFAULT_MODEL_SIZE}}
+    repository, revision = ai_review.DEFAULT_MODEL_REPO, ai_review.DEFAULT_MODEL_REVISION
+    path = ai_review.MODEL_RELATIVE_PATH
+    return {"model": {
+        "path": path.as_posix(), "size": ai_review.DEFAULT_MODEL_SIZE, "sha256": ai_review.DEFAULT_MODEL_SHA256,
+        "repository": repository, "revision": revision,
+        "url": f"https://huggingface.co/{repository}/resolve/{revision}/{path.name}",
+        "license": "Apache-2.0", "license_url": f"https://huggingface.co/{repository}/tree/{revision}",
+        "pin_status": "PINNED_PUBLIC_METADATA", "upstream_gate": None,
+    }}
 
 
 def _pinned(name):
@@ -189,6 +235,27 @@ def _candidate(
         slots=slots,
     )
 
+
+_FOLEY_SLOTS = (
+    ('checkpoint', 'foley', 'hunyuanvideo_foley_xl.pth'),
+    ('sync', 'foley', 'synchformer_state_dict.pth'),
+    ('vae', 'foley', 'vae_128d_48k.pth'),
+    ('siglip_config', 'foley/hub/models--google--siglip2-base-patch16-512/snapshots/a89f5c5093f902bf39d3cd4d81d2c09867f0724b', 'config.json'),
+    ('siglip', 'foley/hub/models--google--siglip2-base-patch16-512/snapshots/a89f5c5093f902bf39d3cd4d81d2c09867f0724b', 'model.safetensors'),
+    ('clap_config', 'foley/hub/models--laion--larger_clap_general/snapshots/ada0c23a36c4e8582805bb38fec3905903f18b41', 'config.json'),
+    ('clap_merges', 'foley/hub/models--laion--larger_clap_general/snapshots/ada0c23a36c4e8582805bb38fec3905903f18b41', 'merges.txt'),
+    ('clap', 'foley/hub/models--laion--larger_clap_general/snapshots/ada0c23a36c4e8582805bb38fec3905903f18b41', 'pytorch_model.bin'),
+    ('clap_special_tokens', 'foley/hub/models--laion--larger_clap_general/snapshots/ada0c23a36c4e8582805bb38fec3905903f18b41', 'special_tokens_map.json'),
+    ('clap_tokenizer', 'foley/hub/models--laion--larger_clap_general/snapshots/ada0c23a36c4e8582805bb38fec3905903f18b41', 'tokenizer.json'),
+    ('clap_tokenizer_config', 'foley/hub/models--laion--larger_clap_general/snapshots/ada0c23a36c4e8582805bb38fec3905903f18b41', 'tokenizer_config.json'),
+    ('clap_vocab', 'foley/hub/models--laion--larger_clap_general/snapshots/ada0c23a36c4e8582805bb38fec3905903f18b41', 'vocab.json'),
+)
+
+_FOLEY_CONVERSIONS = {
+    "checkpoint": "hunyuanvideo_foley_xl_fp8_e4m3fn.safetensors",
+    "sync": "synchformer_state_dict_fp16.safetensors",
+    "vae": "vae_128d_48k_fp16.safetensors",
+}
 
 COMFY = "comfyui"
 APACHE = "Apache-2.0"
@@ -365,6 +432,20 @@ def _tela(mode):
     )
 
 
+def _tela_still():
+    # MiniMax-H3-Image through Tela's existing still mode; no second image runtime.
+    return _candidate(
+        "tela-h3-still",
+        "tela",
+        "MiniMax-H3-Image Community License / Sfumato Community",
+        "https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/main/LICENSE",
+        lambda: _tela_slots("still"),
+        rank=30,
+        gpu=11000,
+        ram=32768,
+    )
+
+
 VACE = _candidate(
     "wan-vace-1.3b",
     COMFY,
@@ -407,7 +488,7 @@ STABLE_SFX = _candidate(
 CAPABILITIES = {
     "video_upscale": UPSCALE,
     "image_edit": (*IMAGE, CLOUD),
-    "keyframe_render": (*IMAGE, CLOUD),
+    "keyframe_render": (*IMAGE, _tela_still(), CLOUD),
     "video_i2v": (WAN_I2V, _tela("i2v"), LTX, CLOUD),
     "video_flf": (WAN_FLF, _tela("flf"), LTX, CLOUD),
     "video_av": (_tela("i2v"), LTX, CLOUD),
@@ -454,14 +535,14 @@ CAPABILITIES = {
         _candidate(
             "hunyuanvideo-foley-xl",
             COMFY,
-            "Hunyuan community terms",
-            "https://huggingface.co/tencent/HunyuanVideo-Foley",
-            {
-                "checkpoint": "foley/hunyuanvideo_foley_xl_fp8_e4m3fn.safetensors",
-                "sync": "foley/synchformer_state_dict_fp16.safetensors",
-                "vae": "foley/vae_128d_48k_fp16.safetensors",
-            },
-            **LOCAL_COMFY_MIN,
+            "LicenseRef-Tencent-Hunyuan-Community",
+            "https://huggingface.co/tencent/HunyuanVideo-Foley/blob/3abd4e833b95b8db0fc9c687afc52483a48e9a97/LICENSE",
+            {slot: [f"{category}/{name}", f"{category}/{_FOLEY_CONVERSIONS[slot]}"]
+             if slot in _FOLEY_CONVERSIONS else f"{category}/{name}"
+             for slot, category, name in _FOLEY_SLOTS},
+            gpu=8192,
+            ram=24576,
+            commercial_gate="TEST_ONLY",
         ),
     ),
     "mesh_3d": tuple(
@@ -488,6 +569,56 @@ CAPABILITIES = {
 # Release 3.2.0 model-catalog-pins.json SHA-256:
 # f39097d926f44b6beec5a02d5a1913d74049be98c2af69da971491dab51e56c9
 _HUB_PIN_GROUPS = (
+    ('foley', 'phazei/HunyuanVideo-Foley', 'f94bbf32576f02b37715f54cdba3a5e82910dde7',
+     'Tencent Hunyuan Community', 'https://huggingface.co/phazei/HunyuanVideo-Foley/blob/f94bbf32576f02b37715f54cdba3a5e82910dde7/LICENSE.txt',
+     False, 'PINNED_PUBLIC_METADATA', (
+        ('foley', _FOLEY_CONVERSIONS['checkpoint'], '',
+         3754152400, '37df8a9ad46a9b52f8e073e3d71394e40352478400369ba7db56d793dd0e99b4'),
+        ('foley', _FOLEY_CONVERSIONS['sync'], '',
+         474981066, '4876e7dc86cd255bcf79540d93838362aed2e8a9d6f4574a92728c9fc699f511'),
+        ('foley', _FOLEY_CONVERSIONS['vae'], '',
+         743210820, '216fdd5a4c9774417b209a5d1754db5326c9f47375b232cce1333c13b3f239ab'),
+    )),
+    ('foley', 'tencent/HunyuanVideo-Foley', '3abd4e833b95b8db0fc9c687afc52483a48e9a97',
+     'Tencent Hunyuan Community', 'https://huggingface.co/tencent/HunyuanVideo-Foley/blob/3abd4e833b95b8db0fc9c687afc52483a48e9a97/LICENSE',
+     False, 'PINNED_PUBLIC_METADATA', (
+        ('foley', 'hunyuanvideo_foley_xl.pth', '',
+         5854140970, 'cf7e93dca93063942bc22b53d4fe888e9d9d5a1ad7977873b7b2c6b126cf00ca'),
+        ('foley', 'vae_128d_48k.pth', '',
+         1486465965, '07e6139ff33bd21ba8a7a7f40ed24aab13ac0d100cd686f8a9f3e03dc5251cb1'),
+    )),
+    ('foley', 'tencent/HunyuanVideo-Foley', '3abd4e833b95b8db0fc9c687afc52483a48e9a97',
+     'MIT notice / Tencent release', 'https://huggingface.co/tencent/HunyuanVideo-Foley/blob/3abd4e833b95b8db0fc9c687afc52483a48e9a97/NOTICE',
+     False, 'PINNED_PUBLIC_METADATA', (
+        ('foley', 'synchformer_state_dict.pth', '',
+         950058171, '8aff082f2df5c3bc52759db0c865c7ee772ae6400b860d1b7e90413f2defb67c'),
+    )),
+    ('foley', 'google/siglip2-base-patch16-512', 'a89f5c5093f902bf39d3cd4d81d2c09867f0724b',
+     'Apache-2.0', 'https://huggingface.co/google/siglip2-base-patch16-512/tree/a89f5c5093f902bf39d3cd4d81d2c09867f0724b',
+     False, 'PINNED_PUBLIC_METADATA', (
+        ('foley/hub/models--google--siglip2-base-patch16-512/snapshots/a89f5c5093f902bf39d3cd4d81d2c09867f0724b', 'config.json', '',
+         276, 'a15bc39fbcd92498dea6d5d3cb2b0d8b9ba389d6a3f2b565ea66128a2d141934'),
+        ('foley/hub/models--google--siglip2-base-patch16-512/snapshots/a89f5c5093f902bf39d3cd4d81d2c09867f0724b', 'model.safetensors', '',
+         1503344520, 'fe0e601c625e69eed8e73500d39e9b6164403fe03db8048e87913c3cefbbb3fe'),
+    )),
+    ('foley', 'laion/larger_clap_general', 'ada0c23a36c4e8582805bb38fec3905903f18b41',
+     'Apache-2.0', 'https://huggingface.co/laion/larger_clap_general/tree/ada0c23a36c4e8582805bb38fec3905903f18b41',
+     False, 'PINNED_PUBLIC_METADATA', (
+        ('foley/hub/models--laion--larger_clap_general/snapshots/ada0c23a36c4e8582805bb38fec3905903f18b41', 'config.json', '',
+         643, '6268f76a067e3104bf9001e97d7dcc0fcfb16f3086cfb478ee72d95900d7fc1d'),
+        ('foley/hub/models--laion--larger_clap_general/snapshots/ada0c23a36c4e8582805bb38fec3905903f18b41', 'merges.txt', '',
+         456318, '1ce1664773c50f3e0cc8842619a93edc4624525b728b188a9e0be33b7726adc5'),
+        ('foley/hub/models--laion--larger_clap_general/snapshots/ada0c23a36c4e8582805bb38fec3905903f18b41', 'pytorch_model.bin', '',
+         776444665, '314eb00cce6ad68d25237b8446b659ccdb136ed4672c1bca470f142f72455026'),
+        ('foley/hub/models--laion--larger_clap_general/snapshots/ada0c23a36c4e8582805bb38fec3905903f18b41', 'special_tokens_map.json', '',
+         280, '06e405a36dfe4b9604f484f6a1e619af1a7f7d09e34a8555eb0b77b66318067f'),
+        ('foley/hub/models--laion--larger_clap_general/snapshots/ada0c23a36c4e8582805bb38fec3905903f18b41', 'tokenizer.json', '',
+         2108774, 'dc239041d98de27ffc3975473a1a23e3db4c937b23c138c38bbc66588bd247e5'),
+        ('foley/hub/models--laion--larger_clap_general/snapshots/ada0c23a36c4e8582805bb38fec3905903f18b41', 'tokenizer_config.json', '',
+         1362, 'e2eb445cfdbf4711de620cbdf10478b0423950799e85652d9f28da47066ab86d'),
+        ('foley/hub/models--laion--larger_clap_general/snapshots/ada0c23a36c4e8582805bb38fec3905903f18b41', 'vocab.json', '',
+         798293, 'ed19656ea1707df69134c4af35c8ceda2cc9860bf2c3495026153a133670ab5e'),
+    )),
     (
         'seedvr2',
         'Comfy-Org/SeedVR2',
@@ -697,40 +828,6 @@ _HUB_PIN_GROUPS = (
             (
                 'background_removal', 'birefnet.safetensors', 'background_removal',
                 444473596, '9ab37426bf4de0567af6b5d21b16151357149139362e6e8992021b8ce356a154',
-            ),
-        ),
-    ),
-    (
-        'foley',
-        'phazei/HunyuanVideo-Foley',
-        'f94bbf32576f02b37715f54cdba3a5e82910dde7',
-        'LicenseRef-Tencent-Hunyuan-Community',
-        'https://huggingface.co/phazei/HunyuanVideo-Foley/blob/f94bbf32576f02b37715f54cdba3a5e82910dde7/LICENSE.txt',
-        False,
-        'PINNED_PUBLIC_METADATA',
-        (
-            (
-                'foley', 'hunyuanvideo_foley_xl_fp8_e4m3fn.safetensors', '',
-                3754152400, '37df8a9ad46a9b52f8e073e3d71394e40352478400369ba7db56d793dd0e99b4',
-            ),
-        ),
-    ),
-    (
-        'foley',
-        'phazei/HunyuanVideo-Foley',
-        'f94bbf32576f02b37715f54cdba3a5e82910dde7',
-        'UNRESOLVED_COMPONENT_GRANT; repository includes Tencent Hunyuan terms',
-        'https://huggingface.co/phazei/HunyuanVideo-Foley/blob/f94bbf32576f02b37715f54cdba3a5e82910dde7/LICENSE.txt',
-        False,
-        'UNRESOLVED_COMPONENT_LICENSE',
-        (
-            (
-                'foley', 'synchformer_state_dict_fp16.safetensors', '',
-                474981066, '4876e7dc86cd255bcf79540d93838362aed2e8a9d6f4574a92728c9fc699f511',
-            ),
-            (
-                'foley', 'vae_128d_48k_fp16.safetensors', '',
-                743210820, '216fdd5a4c9774417b209a5d1754db5326c9f47375b232cce1333c13b3f239ab',
             ),
         ),
     ),
@@ -972,7 +1069,12 @@ def _runtime_missing(candidate):
     engine = candidate["engine"]
     if engine == COMFY:
         runtime, python = comfy_locate.configured()
-        return [str(p) for p in (runtime / "main.py", python) if not p.is_file()]
+        paths = [runtime / "main.py", python]
+        if candidate["id"] == "hunyuanvideo-foley-xl":
+            from clapperboard.sound import FOLEY_NODE_NAME
+
+            paths.append(runtime / "custom_nodes" / FOLEY_NODE_NAME / "__init__.py")
+        return [str(path) for path in paths if not path.is_file()]
     if engine == "tela":
         from clapperboard import tela
 
@@ -1057,10 +1159,25 @@ def installed_model(relative, *, primary=None, runtime=None, check_source=True):
     return path or roots[0] / relative
 
 
+def model_bundle(directory, legacy, markers):
+    """Choose one root. A present primary bundle must pass the engine's existing verification."""
+    base = safe_model_path(models_root())
+    primary = safe_model_path(base / directory)
+    if not primary.is_relative_to(base):
+        raise ValueError(f"Model bundle escapes its configured root: {primary}")
+    if any((primary / name).exists() for name in markers):
+        return primary
+    old = safe_model_path(legacy)
+    return old if old.is_dir() else primary
+
+
 def observed_runtime(runtime=None):
+    from clapperboard import observed_worker
+
     runtime = comfy_locate.configured()[0] if runtime is None else Path(runtime)
     parent = runtime.resolve().parent
-    return parent / "observed-python/python.exe", parent / "observed-models"
+    models = model_bundle("observed", parent / "observed-models", observed_worker.PINS)
+    return parent / "observed-python/python.exe", models
 
 
 def _evaluate(
@@ -1184,7 +1301,8 @@ def _evaluate(
     flags = {
         "vae_mode": vae_mode,
         "decoder": {"conv": "VAEDecode", "tiled_diffusion": "VAEDecodeTiled"}.get(vae_mode),
-        "quantization": "int8" if any("int8" in name.lower() for name in selected.values()) else None,
+        "quantization": ("fp8_e4m3fn" if candidate["id"] == "hunyuanvideo-foley-xl" else
+                         "int8" if any("int8" in name.lower() for name in selected.values()) else None),
         "tiling": vae_mode == "tiled_diffusion",
         "ram_mib": LARGE_RAM_MIB if large else None,
     }
@@ -1223,7 +1341,7 @@ def _evaluate(
 _DEFAULT_CANDIDATE_ORDER = {
     "video_upscale": ("relayvsr-2x",),
     "image_edit": ("flux2-klein-4b", "flux3-klein-distilled"),
-    "keyframe_render": ("flux2-klein-4b", "flux3-klein-distilled"),
+    "keyframe_render": ("tela-h3-still", "flux2-klein-4b", "flux3-klein-distilled"),
     "video_flf": ("wan2.2-14b-flf",),
     "audio_foley": ("stable-audio-3-sfx",),
 }
@@ -1235,6 +1353,7 @@ _WORKFLOW_ENTRYPOINTS = {
     "seedvr2-3b-int8": ("visual upscale --method seedvr2-3b-int8", "workflow-wave2-upscale"),
     "relayvsr-2x": ("visual upscale --method relayvsr-2x", "workflow-wave2-upscale"),
     "flux2-klein-4b": ("visual shot-image --provider klein", "workflow-wave2-image"),
+    "tela-h3-still": ("tela render still", "engine-tela"),
     "flux3-klein-distilled": ("visual shot-image --provider flux3", "workflow-wave2-image"),
     "qwen-image-2.1-turbo": ("visual shot-image --provider qwen21 --noncommercial", "workflow-wave2-image"),
     "krea2-turbo": ("visual generate", "ls5-independent-production"),
@@ -1247,6 +1366,7 @@ _WORKFLOW_ENTRYPOINTS = {
     "da3-small": ("visual workflow native", "workflow-control-maps"),
     "birefnet": ("visual workflow native", "workflow-control-maps"),
     "stable-audio-3-sfx": ("visual workflow native", "workflow-stable-audio"),
+    "hunyuanvideo-foley-xl": ("visual workflow native", "hunyuanvideo-foley-xl"),
     "ace-step-1.5": ("sound generate", "ace-step-score"),
     "comfy-cloud": ("visual workflow run --target cloud", None),
 }
@@ -1263,7 +1383,7 @@ _WORKFLOW_ROUTE_NOTES = {
     "wan-vace-1.3b": "Patch a supplied frame interval and mask; composite when outside pixels must be identical.",
     "da3-small": "RGB depth fallback; prefer the original camera's Blender depth for deterministic scenes.",
     "ltx-2.5-22b-distilled": "Optional audio/video generation with conv VAE first; verify timing before delivery.",
-    "hunyuanvideo-foley-xl": "Unavailable as a formal route: local node missing and supporting grants unresolved.",
+    "hunyuanvideo-foley-xl": "Local, video-conditioned XL with pinned weights; explicit personal-use evaluation.",
     "comfy-cloud": "Requires explicit work budget authorization and target-specific node validation.",
 }
 
@@ -1279,7 +1399,7 @@ def workflow_routes(capability=None):
         rows = []
         for candidate in candidates:
             identifier = candidate["id"]
-            if identifier not in _WORKFLOW_ENTRYPOINTS and identifier != "hunyuanvideo-foley-xl":
+            if identifier not in _WORKFLOW_ENTRYPOINTS:
                 continue
             command, evidence = _WORKFLOW_ENTRYPOINTS.get(identifier, ("", None))
             order = _DEFAULT_CANDIDATE_ORDER.get(name, ())
@@ -1303,7 +1423,9 @@ def workflow_routes(capability=None):
                     command += " --audio generate"
             elif command.endswith(" workflow native"):
                 command += f" <work> {name}"
-                if name == "audio_foley":
+                if identifier == "hunyuanvideo-foley-xl":
+                    command += " --video <work-relative-mp4> --at-frame <start> --cue-frames <count> --accept-license"
+                elif name == "audio_foley":
                     reason = "Generate an effect for an explicit frame range; deliver an exactly aligned WAV."
                     evidence = "workflow-timed-foley"
             elif name == "character_performance":
@@ -1426,19 +1548,101 @@ def resolve(
         flags["delivery_codec"] = "h264"
     return {
         **chosen,
+        "blockers": [with_setup_hint(item) for item in chosen["blockers"]],
         "runtime_flags": flags,
         "capability": capability,
         "status": "READY" if chosen["ready"] else "BLOCKED",
-        "interventions": interventions,
-        "candidates": [{"id": r["id"], "ready": r["ready"], "blockers": r["blockers"]} for r in rows],
+        "interventions": [with_setup_hint(item) for item in interventions],
+        "candidates": [{"id": r["id"], "ready": r["ready"],
+                        "blockers": [with_setup_hint(item) for item in r["blockers"]]} for r in rows],
     }
 
 
 def require(capability, **options):
     row = resolve(capability, **options)
     if not row["ready"]:
+        from clapperboard import operational_knowledge
+
+        actionable = {"model_missing", "model_source_rejected", "runtime_missing", "deployment_blocked"}
+        for item in row["interventions"]:
+            if item["code"] in actionable:
+                operational_knowledge.note_failure(f"resolver-{row['id']}", item.get("detail", ""),
+                                                   fallback=item["code"].replace("_", " "))
         raise ValueError(f"{capability}/{row['id']}: {json.dumps(row['interventions'], ensure_ascii=False)}")
     return row
+
+
+_CAPABILITY_INDEX_ALIASES = {
+    "basalt-structured": ("basalt-qwen4-35b",),
+    "qwen4-art-review": ("basalt-qwen4-35b",),
+    "qwen4-multimodal-director": ("basalt-qwen4-35b",),
+    "klein-multiref": ("flux2-klein-4b",),
+    "wan-segmented": ("wan2.2-5b",),
+    "workflow-timed-foley": ("stable-audio-3-sfx",),
+    "workflow-character-performance": ("wan-vace-1.3b",),
+}
+
+
+def capability_candidates() -> dict[str, str]:
+    candidates = {}
+    for capability, group in CAPABILITIES.items():
+        for candidate in group:
+            candidates.setdefault(candidate["id"], capability)
+    return candidates
+
+
+def resolve_candidate(candidate_id, *, capability=None, hw=None, _roots=None, _check_sources=False, **options):
+    target_capability = capability or capability_candidates().get(candidate_id)
+    if not target_capability:
+        raise ValueError(f"Unknown candidate: {candidate_id}")
+    return resolve(
+        target_capability,
+        preferred=candidate_id,
+        hw=hw,
+        _roots=_roots,
+        _check_sources=_check_sources,
+        **options,
+    )
+
+
+def capability_index_candidates(row: dict) -> list[str]:
+    candidates = capability_candidates()
+    ordered = []
+    seen = set()
+
+    def add(identifier):
+        if identifier in candidates and identifier not in seen:
+            seen.add(identifier)
+            ordered.append(identifier)
+
+    for model in row.get("models") or ():
+        add(model)
+    record_id = row.get("id", "")
+    if record_id.startswith("capability:"):
+        name = record_id.partition(":")[2]
+        add(name)
+        for identifier, (_, evidence) in _WORKFLOW_ENTRYPOINTS.items():
+            if evidence == name:
+                add(identifier)
+        for identifier in _CAPABILITY_INDEX_ALIASES.get(name, ()):
+            add(identifier)
+    return ordered
+
+
+def resolve_record(row: dict, *, hw=None, _roots=None) -> dict[str, dict]:
+    measured = hardware() if hw is None else hw
+    resolved = {}
+    for identifier in capability_index_candidates(row):
+        result = resolve_candidate(identifier, hw=measured, _roots=_roots, _check_sources=False)
+        resolved[identifier] = {
+            "capability": result["capability"],
+            "status": result["status"],
+            "ready": result["ready"],
+            "missing": result["missing"],
+            "blockers": result["blockers"],
+            "model_artifacts": result["model_artifacts"],
+        }
+    return resolved
 
 
 def _download_file(option, root, token):
@@ -1500,6 +1704,7 @@ def ensure(
     hw=None,
     _roots=None,
     _spec=None,
+    _approved_paths=None,
 ):
     """Install only pinned missing objects after license consent; leave local alternatives usable."""
     roots = model_search_roots() if _roots is None else [safe_model_path(p) for p in _roots]
@@ -1521,6 +1726,8 @@ def ensure(
     bytes_after_install = result["weights_bytes"]
     for name, alternatives in slots.items():
         option = alternatives[0]
+        if _approved_paths is not None and option["path"] not in _approved_paths:
+            continue
         fallback = result["model_names"].get(name)
         if name in result["missing"] or (fallback and fallback != option["path"] and option.get("gated")):
             if option["path"] not in downloads:
@@ -1535,7 +1742,7 @@ def ensure(
         elif measured.get("ram_total_mib") is not None and measured["ram_total_mib"] < LARGE_RAM_MIB:
             block = {"code": "insufficient_large_stack_ram", "required_mib": LARGE_RAM_MIB}
         if block:
-            return result | {"interventions": [*result["interventions"], block]}
+            return result | {"interventions": [*result["interventions"], with_setup_hint(block)]}
     interventions = []
     for name, option, fallback in downloads.values():
         if candidate["paid"] or any(
@@ -1578,7 +1785,7 @@ def ensure(
     updated = resolve(capability, **options, _denied=denied)
     return updated | {
         "interventions": [
-            *interventions,
+            *map(with_setup_hint, interventions),
             *[
                 entry
                 for entry in updated["interventions"]
@@ -1611,17 +1818,24 @@ def status() -> dict:
 
     runtime, python = comfy_locate.configured()
     root = models_root()
+    roots = model_search_roots(root, runtime=runtime)
     hw = hardware()
-    models = {name: {**info, "installed": (root / info["path"]).is_file()} for name, info in pinned_models().items()}
+    found = comfy_locate.locate()
+    probed = diagnose.probe_models(hw=hw)
+    models = {
+        name: {**info, "installed": _model_file({"path": info["path"]}, roots, source_check=False)[0] is not None}
+        for name, info in pinned_models().items()
+    }
     return {"comfyui": {"path": str(runtime), "python": str(python),
                         "available": (runtime / "main.py").is_file() and python.is_file(),
-                        "found": comfy_locate.locate(), "install": _job("comfyui")},
+                        "found": found, "install": _job("comfyui")},
+            "ffmpeg_job": _job("ffmpeg"), "blender_job": _job("blender"),
             "tela": tela.status(), "hardware": hw, "models_root": str(root),
-            "profiles": diagnose.probe_models()["profiles"],
+            "image_analysis": diagnose.probe_image_analysis(),
+            "model_folder_choices": list(map(str, comfy_locate.model_folder_choices(installs=found))),
+            "profiles": probed["profiles"],
             "downloads": models, "download_job": _job("models"),
-            "capabilities": {name: {key: row[key] for key in ("id","status","missing")}
-                             for name in CAPABILITIES
-                             if (row := resolve(name, hw=hw, _check_sources=False))}}
+            "capabilities": probed["capabilities"]}
 
 
 def set_comfyui(path: str, python: str | None = None) -> dict:
@@ -1636,17 +1850,99 @@ def set_comfyui(path: str, python: str | None = None) -> dict:
     return comfy_locate.save({"comfyui": str(comfy), "python": str(interpreter)})
 
 
+def set_model_folder(value: str) -> dict:
+    if not value.strip() or not Path(value).expanduser().is_absolute():
+        raise ValueError("請選擇模型資料夾的完整路徑。")
+    folder = safe_model_path(Path(value).expanduser())
+    if folder.exists() and not folder.is_dir():
+        raise ValueError(f"路徑不是資料夾：{folder}")
+    from clapperboard.produce import write_json
+
+    path = comfy_locate.LOCAL_CONFIG
+    current = json.loads(path.read_bytes()) if path.is_file() else {}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_json(path, current | {"models": str(folder)}, final_lf=True)
+    # The ComfyUI install keeps its own extra_model_paths.yaml; re-point it at the new store now so an
+    # upgrade, downgrade or restart never falls back to an empty runtime models folder.
+    comfy_locate.extra_model_paths(comfy_locate.configured()[0], folder)
+    return {"path": str(folder), "effective": str(models_root())}
+
+
+def setup_downloads(ready):
+    """List resolver-selected missing files whose downloads have size, license and source pins."""
+    options = []
+    if (ready["ready"] or ready["cost"]["paid"] or ready["license"]["commercial_gate"] == "TEST_ONLY"
+            or any(item["code"] != "runtime_missing" for item in ready["blockers"])):
+        return options
+    for slot, path in ready["missing"].items():
+        options.extend(pin for pin in ready["model_pins"].get(slot, ()) if pin["path"] == path
+                       and pin.get("sha256") and pin.get("size") and pin.get("url") and pin.get("license_url"))
+    return list({pin["path"]: pin for pin in options}.values())
+
+
+def install_setup_models(capability, candidate, paths):
+    _set_job("models", state="running", model=candidate, error=None)
+    try:
+        result = ensure(capability, preferred=candidate, accept_license=True, _approved_paths=paths)
+        if any(path in paths for path in result["missing"].values()):
+            problem = next((item for item in result["interventions"] if item.get("path") in paths
+                            and item["code"] != "model_missing"),
+                           {"code": "model_missing"})
+            raise ValueError(setup_hint(problem))
+    except Exception as exc:
+        _set_job("models", state="failed", model=candidate, error=str(exc))
+        raise
+    _set_job("models", state="done", model=candidate, error=None)
+
+
+def _schannel_download(url: str, part: Path, *, token=None) -> None:
+    curl = Path(os.environ["SystemRoot"]) / "System32" / "curl.exe"
+    command = [
+        str(curl), "-q", "--location", "--fail", "--retry", "3",
+        "--silent", "--show-error", "--proto", "=https", "--proto-redir", "=https",
+        "--connect-timeout", "60", "--output", str(part),
+    ]
+    if part.is_file() and part.stat().st_size:
+        command.extend(("--continue-at", "-"))
+    headers = None
+    if token:
+        if "\r" in token or "\n" in token:
+            raise ValueError("Invalid download token")
+        command.extend(("--header", "@-"))
+        headers = f"Authorization: Bearer {token}\n".encode("utf-8")
+    result = subprocess.run([*command, "--", url], input=headers, stderr=subprocess.PIPE)
+    if result.returncode:
+        raise OSError(f"Windows curl download failed (exit {result.returncode})")
+
+
 def _download(url: str, target: Path, *, token=None) -> Path:
+    """Fetch resumably; a dropped TLS/HTTP connection continues from the bytes already on disk."""
     target.parent.mkdir(parents=True, exist_ok=True)
     part = target.with_name(target.name + ".part")
-    offset = part.stat().st_size if part.is_file() else 0
-    request = urllib.request.Request(url, headers={"Range": f"bytes={offset}-"} if offset else {})
-    if token:
-        request.add_unredirected_header("Authorization", f"Bearer {token}")
-    with urllib.request.urlopen(request, timeout=60) as response:
-        resumed = offset and response.status == 206  # server honoured the range: append
-        with part.open("ab" if resumed else "wb") as out:
-            shutil.copyfileobj(response, out, 1 << 20)
+    delay = 1
+    for attempt in range(5):
+        offset = part.stat().st_size if part.is_file() else 0
+        request = urllib.request.Request(url, headers={"Range": f"bytes={offset}-"} if offset else {})
+        if token:
+            request.add_unredirected_header("Authorization", f"Bearer {token}")
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                resumed = offset and response.status == 206  # server honoured the range: append
+                with part.open("ab" if resumed else "wb") as out:
+                    shutil.copyfileobj(response, out, 1 << 20)
+            break
+        except (OSError, HTTPError, URLError) as exc:
+            reason = exc.reason if isinstance(exc, URLError) else exc
+            if (os.name == "nt" and urlsplit(url).scheme == "https"
+                    and isinstance(reason, ssl.SSLCertVerificationError)
+                    and os.environ.get("SystemRoot")):
+                _schannel_download(url, part, token=token)
+                break
+            if attempt == 4:
+                raise
+            print(f"下載中斷（{type(exc).__name__}），{delay} 秒後從 {offset} bytes 續傳", flush=True)
+            time.sleep(delay)
+            delay = min(delay * 2, 8)
     part.replace(target)
     return target
 
@@ -1671,6 +1967,55 @@ def _uv(work: Path, log) -> Path:
             local.parent.mkdir(parents=True, exist_ok=True)
             local.write_bytes(z.read(member))
     return local
+
+
+def _extract_node_archive(archive: Path, work: Path) -> Path:
+    """Extract one custom-node tarball and return its single top directory."""
+    stage = work / f"node-{archive.stem}"
+    with tarfile.open(archive, "r:gz") as tar:
+        for member in tar.getmembers():
+            name = Path(member.name)
+            if name.is_absolute() or ".." in name.parts or member.issym() or member.islnk():
+                raise RuntimeError(f"Unsafe custom node archive: {archive.name}")
+        tar.extractall(stage)
+    roots = [path for path in stage.iterdir() if path.is_dir()]
+    if len(roots) != 1:
+        raise RuntimeError(f"Custom node archive must hold one directory: {archive.name}")
+    return roots[0]
+
+
+def _install_node(log, work: Path, runtime: Path, name: str, url: str, archive_sha256: str, verify) -> Path:
+    target = Path(runtime) / "custom_nodes" / name
+    if target.is_dir():
+        try:
+            verify(target)
+        except (OSError, ValueError):
+            pass
+        else:
+            log.write(f"沿用已驗證的 custom node：{name}\n")
+            return target
+        shutil.rmtree(target)
+    archive = _download(url, work / f"{name}.tar.gz")
+    if _sha256(archive) != archive_sha256:
+        raise RuntimeError(f"Custom node archive checksum mismatch: {name}")
+    root = _extract_node_archive(archive, work)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(root), str(target))
+    verify(target)
+    log.write(f"已安裝釘選 custom node：{name}\n")
+    return target
+
+
+def _install_pinned_nodes(runtime: Path, work: Path, log) -> list[str]:
+    """Fetch the two audited custom nodes; no pip step, so PyTorch stays untouched."""
+    from clapperboard import krea_edit, sound
+
+    return [
+        str(_install_node(log, work, runtime, sound.FOLEY_NODE_NAME, FOLEY_NODE_URL,
+                          sound.FOLEY_NODE_ARCHIVE_SHA256, lambda _: sound.checked_foley_node(runtime))),
+        str(_install_node(log, work, runtime, krea_edit.NODE, KREA_NODE_URL,
+                          KREA_NODE_ARCHIVE_SHA256, lambda _: krea_edit.checked_node(runtime))),
+    ]
 
 
 def install_comfyui() -> dict:
@@ -1715,13 +2060,54 @@ def install_comfyui() -> dict:
             if check.returncode:
                 raise RuntimeError("PyTorch 驗證失敗")
             torch_version, cuda_ok = check.stdout.split()
+            nodes = _install_pinned_nodes(target, work, log)
         comfy_locate.save({"comfyui": str(target), "python": str(exe)})
         _set_job("comfyui", state="done", torch=torch_version, cuda=cuda_ok == "True",
-                 gpu=hw["gpu"], path=str(target))
+                 gpu=hw["gpu"], path=str(target), custom_nodes=nodes)
     except Exception as exc:
         _set_job("comfyui", state="failed", error=str(exc))
         raise
     return _job("comfyui")
+
+
+def install_ffmpeg() -> dict:
+    """Download FFmpeg into runtime/ffmpeg; the same job the installer used to run as a silent script."""
+    from clapperboard import ffmpeg_tool
+
+    _set_job("ffmpeg", state="running", error=None)
+    try:
+        result = ffmpeg_tool.install()
+    except Exception as exc:
+        _set_job("ffmpeg", state="failed", error=f"{type(exc).__name__}: {exc}")
+        raise
+    _set_job("ffmpeg", state="done", path=result["path"], reused=result.get("reused", False))
+    return _job("ffmpeg")
+
+
+BLENDER_WINGET_ID = "BlenderFoundation.Blender"
+
+
+def install_blender() -> dict:
+    """Offer winget as the one-click path; never install without the caller's consent."""
+    winget = shutil.which("winget")
+    _set_job("blender", state="running", error=None)
+    if winget is None:
+        _set_job("blender", state="failed", error="找不到 winget",
+                 next_step="從 https://www.blender.org/download/ 下載安裝 Blender。")
+        raise ValueError("找不到 winget；請從 blender.org 下載 Blender")
+    def run():
+        return subprocess.run([winget, "install", "--id", BLENDER_WINGET_ID, "--exact", "--silent",
+                               "--accept-package-agreements", "--accept-source-agreements"],
+                              capture_output=True, text=True, timeout=1800, **headless.options())
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        result = pool.submit(run).result()
+    if result.returncode:
+        detail = (result.stderr or result.stdout).strip()[-400:]
+        _set_job("blender", state="failed", error=detail or f"winget exit {result.returncode}")
+        raise ValueError(f"winget 安裝 Blender 失敗：{detail}")
+    _set_job("blender", state="done", id=BLENDER_WINGET_ID)
+    return _job("blender")
 
 
 def download_model(name: str) -> dict:
@@ -1783,6 +2169,7 @@ def main(argv: list[str] | None = None) -> int:
     use = sub.add_parser("use-comfyui", help="指定既有 ComfyUI 目錄")
     use.add_argument("path")
     use.add_argument("--python")
+    sub.add_parser("set-models", help="設定模型資料夾，保留其他本機設定").add_argument("path")
     inst = sub.add_parser("install-comfyui", help="依顯示卡安裝 ComfyUI 與相容 PyTorch（下載數 GB）")
     inst.add_argument("--yes", action="store_true", help="同意下載並安裝 ComfyUI（GPL-3.0）與 PyTorch")
     dl = sub.add_parser("download-model", help="下載已釘選來源與授權的模型")
@@ -1812,6 +2199,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if result["ready"] else 2
     elif a.action == "use-comfyui":
         result = set_comfyui(a.path, a.python)
+    elif a.action == "set-models":
+        result = set_model_folder(a.path)
     elif a.action == "install-comfyui":
         if not a.yes:
             print("需加上 --yes 表示同意下載 ComfyUI 與 PyTorch。")

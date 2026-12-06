@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from clapperboard.produce import ProduceError, ROOT, sha256
 
@@ -17,28 +18,38 @@ WEIGHTS = {
 REVISION = "19671f406d603126926c1b7e2adc169acbcade22"
 
 
+def checkpoint_root():
+    from clapperboard.dependencies import model_bundle
+
+    return model_bundle("ace-step", RUNTIME / "checkpoints", {Path(name).parts[0] for name in WEIGHTS})
+
+
 def verify():
     root = RUNTIME.resolve()
     for relative in RUNTIME_FILES:
         if not (root / relative).is_file():
             raise ProduceError(f"Missing local ACE-Step runtime: {root / relative}")
+    checkpoint = checkpoint_root()
     weights = {}
     for relative, expected in WEIGHTS.items():
-        path = root / "checkpoints" / relative
+        path = checkpoint / relative
         if not path.is_file() or sha256(path) != expected:
             raise ProduceError(f"Missing or changed ACE-Step weights: {path}")
         weights[relative] = {"sha256": expected, "bytes": path.stat().st_size}
     return {"model": MODEL, "repository": "ACE-Music/Ace-Step1.5", "revision": REVISION,
-            "license": "MIT", "cli_sha256": sha256(root / "cli.py"), "weights": weights}
+            "license": "MIT", "cli_sha256": sha256(root / "cli.py"), "weights": weights,
+            "checkpoint_root": str(checkpoint)}
 
 
 def plan(spec, run_dir, action, tools):
     import os
 
     root = RUNTIME.resolve()
+    pinned_checkpoint = tools.get("checkpoint_root")
+    checkpoint = Path(pinned_checkpoint) if pinned_checkpoint else checkpoint_root()
     config = run_dir / "cue.toml"
     settings = {
-        "project_root": root.as_posix(), "checkpoint_dir": (root / "checkpoints").as_posix(),
+        "project_root": root.as_posix(), "checkpoint_dir": checkpoint.as_posix(),
         "save_dir": (run_dir / "output").as_posix(), "config_path": MODEL, "backend": "pt", "device": "cuda",
         "use_flash_attention": False, "offload_to_cpu": True, "offload_dit_to_cpu": False,
         "audio_format": "wav", "caption": tools["prompt"], "lyrics": "[Instrumental]",
@@ -59,7 +70,7 @@ def plan(spec, run_dir, action, tools):
         "runpy.run_path(sys.argv[0],run_name='__main__')\n"
     )
     env = {"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "HF_HUB_DISABLE_TELEMETRY": "1",
-           "ACESTEP_COMPILE_MODEL": "0", "ACESTEP_CHECKPOINTS_DIR": str(root / "checkpoints"),
+           "ACESTEP_COMPILE_MODEL": "0", "ACESTEP_CHECKPOINTS_DIR": str(checkpoint),
            "PYTHONUTF8": "1", "PYTHONNOUSERSITE": "1",
            "PYTHONPATH": os.pathsep.join(str(path) for path in (root, root / ".venv/Lib/site-packages"))}
     return {"cmd": [str(root / "python/python.exe"), "-B", "-c", launcher, str(root / "cli.py"),

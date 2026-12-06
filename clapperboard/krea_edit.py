@@ -36,8 +36,8 @@ ALIGNED = "aligned (trained)"
 BESIDE = "beside (right of target)"
 
 
-def checked_node():
-    path = (visual.RUNTIME / "custom_nodes" / NODE).resolve()
+def checked_node(runtime=None):
+    path = (Path(runtime or visual.RUNTIME) / "custom_nodes" / NODE).resolve()
     module = path / "__init__.py"
     if not module.is_file() or sha256(module) != NODE_SHA256:
         raise ValueError(f"Krea2Edit requires the audited v2.0.0 custom node at {path}")

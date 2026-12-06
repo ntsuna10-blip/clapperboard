@@ -78,10 +78,12 @@ class PilotVisibilityGateTests(unittest.TestCase):
         return {name: self.measurements[name]}
 
     def vision(self, task, request, schema, **kwargs):
+        self.assertEqual(kwargs.get("stage"), "shot_review")
         name = json.loads(request["messages"][1]["content"])["shot"]
         evidence = request["review_images"]["pilot"]
         self.session.last_provider = {"name": director_providers.BASALT,
                                       "sent_images": {"pilot": {"source_sha256": sha256(Path(evidence["path"]))}}}
+        self.session.stage_routes = {"shot_review": {"provider": director_providers.BASALT, "reason": "primary_director"}}
         return {"decision": self.decisions[name], "reason": "Visible outline against the background."}
 
     def review(self, **kwargs):

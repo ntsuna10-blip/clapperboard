@@ -38,7 +38,7 @@ def local_manifest(work: str) -> Path:
 
 
 
-def new(work: str, premise: str, duration: str, size: str, fps: int, *, provider=None, local=False) -> dict:
+def new(work: str, premise: str, duration: str, size: str, fps: int, *, provider=None, local=False, title=None) -> dict:
     from clapperboard import director_providers
 
     path = manifest_path(work)
@@ -62,7 +62,7 @@ def new(work: str, premise: str, duration: str, size: str, fps: int, *, provider
 
     spec = {
         "schema": SPEC_SCHEMA, "operation_id": str(uuid4()),
-        "title": work.replace("-", " "), "work_id": work, "revision": "draft",
+        "title": title or work.replace("-", " "), "work_id": work, "revision": "draft",
         "premise": premise.strip(), "sources": [],
         "locked": {
             "frames": int(frames), "fps": fps, "width": width, "height": height,
@@ -1072,5 +1072,6 @@ def deliver(work: str, take: str) -> dict:
     write_json(job_path, job)
     receipt = Run(job_path, destination).produce()
     rec = json.loads(receipt.read_text(encoding="utf-8"))
+    Run._index_delivery(receipt, take=run)
     return {"receipt": str(receipt), "outputs": rec["outputs"], "technical_qc": rec["technical_qc"]["pass"],
             "art_review": rec["art_review"], "user_acceptance": rec["user_acceptance"]}

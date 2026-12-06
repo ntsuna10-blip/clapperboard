@@ -17,7 +17,7 @@ from unittest.mock import Mock, patch
 
 import clapperboard
 
-from clapperboard import art_direction, assemble, director_receipts, plan_fit, produce, scene_plan, shot_review, storyboard_renderer, studio, theater, visual, work
+from clapperboard import art_direction, assemble, diagnose, director_receipts, image_first, pilot_visibility, plan_fit, produce, scene_plan, shot_review, storyboard_renderer, studio, theater, visual, work
 
 
 def png(color: bytes) -> bytes:
@@ -46,11 +46,243 @@ class TestStudioHome(unittest.TestCase):
         ready.assert_called_once_with("http://127.0.0.1:8090/")
         browser.assert_called_once_with("http://127.0.0.1:8090/")
 
-    def test_empty_home_has_a_local_new_command_and_models_link(self):
+    def test_installer_shortcut_opens_the_browser_with_token(self):
+        with (patch.object(studio, "StudioServer") as constructor,
+              patch("clapperboard.cli_output.ready"), patch.object(studio.webbrowser, "open", return_value=True) as browser):
+            server = constructor.return_value.__enter__.return_value
+            server.server_port = 32109
+            server.token = "fixture-token"
+            self.assertEqual(studio.main(["--open", "--port", "0"]), 0)
+        constructor.assert_called_once_with(None, 0)
+        browser.assert_called_once_with("http://127.0.0.1:32109/?token=fixture-token")
+        self.assertTrue(server.browser_bound)
+
+    def test_empty_home_has_a_new_work_form_and_models_link(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(work, "ROOT", Path(folder)):
             page = studio.home_page()
-        self.assertIn("clapperboard new first-film --local-files", page)
+        self.assertIn('action="/production" method="post"', page)
+        self.assertIn('name="premise"', page)
         self.assertIn('href="/dependencies"', page)
+
+    def test_first_start_and_new_work_over_http(self):
+        from clapperboard import dependencies
+
+        pin = {"path": "weights/fixture.bin", "size": 1073741824, "license": "MIT",
+               "license_url": "https://example.invalid/LICENSE"}
+        model = {"id": "fixture-model", "status": "BLOCKED", "missing": {"model": pin["path"]},
+                 "setup_downloads": [pin], "blockers": [{"code": "runtime_missing"}]}
+        setup = {"comfyui": {"available": False, "found": [{"usable": True, "comfyui": "C:/ComfyUI",
+                                                           "python": "C:/ComfyUI/python.exe"}]},
+                 "models_root": "C:/models", "model_folder_choices": ["C:/ComfyUI/models"],
+                 "capabilities": {"director_llm": model}}
+        started, finished = threading.Event(), threading.Event()
+
+        def fake_produce(work_id, take, stage, update, *, music=None):
+            update("render", frames=[2, 4])
+            started.set()
+            if not finished.wait(5):
+                raise ValueError("test timed out")
+            path = work.local_manifest(work_id).with_name("receipt.json")
+            produce.write_json(path, {"user_acceptance": "PENDING"})
+            return {"receipt": str(path)}
+
+        with (tempfile.TemporaryDirectory() as folder, patch.object(work, "ROOT", Path(folder)),
+              patch.object(dependencies, "status", return_value=setup),
+              patch.object(studio, "produce_work", side_effect=fake_produce) as create,
+              studio.StudioServer(None, 0) as server):
+            runner = threading.Thread(target=server.serve_forever, daemon=True)
+            runner.start()
+            client = build_opener(ProxyHandler({}))
+            base = f"http://127.0.0.1:{server.server_port}"
+            try:
+                with client.open(base + "/?token=" + server.token, timeout=5) as response:
+                    page = response.read().decode()
+                for text in ("首次啟動", "使用既有 ComfyUI", "設定模型資料夾", "1.00 GiB", "MIT", "下載缺少的權重"):
+                    self.assertIn(text, page)
+                self.assertIn('value="C:/ComfyUI/models"', page)
+                form = {"action": "new", "title": "月球來信", "premise": "一封來自月球的信。",
+                        "size": "360x640", "duration": "2"}
+                with self.assertRaises(HTTPError) as denied:
+                    client.open(Request(base + "/production", data=urlencode(form).encode()), timeout=5)
+                self.assertEqual(denied.exception.code, 403)
+                denied.exception.close()
+                with client.open(Request(base + "/production", data=urlencode(form | {"token": server.token}).encode()),
+                                 timeout=5) as response:
+                    self.assertEqual(response.url, base + "/works")
+                self.assertTrue(started.wait(5))
+                created, = (Path(folder) / "runs/works").iterdir()
+                spec = work.manifest(created.name)
+                self.assertEqual((spec["title"], spec["premise"], spec["locked"]["height"]), (form["title"], form["premise"], 640))
+                self.assertEqual(create.call_args.args[:3], (created.name, studio.PRODUCTION_TAKE, "direct"))
+                with client.open(base + "/works", timeout=5) as response:
+                    self.assertIn("2 / 4 幀", response.read().decode())
+                finished.set()
+                for _ in range(100):
+                    if studio.production_state(created.name)["state"] == "done":
+                        break
+                    threading.Event().wait(.01)
+                with client.open(base + "/works", timeout=5) as response:
+                    result = response.read().decode()
+                for text in ("待使用者驗收", "審閱", "開啟成片資料夾", "/delivery?"):
+                    self.assertIn(text, result)
+            finally:
+                finished.set()
+                server.shutdown()
+                runner.join(3)
+
+    def test_home_resumes_cli_take_and_preserves_explicit_audio_selection(self):
+        from clapperboard import dependencies
+
+        with (tempfile.TemporaryDirectory() as folder, patch.object(work, "ROOT", Path(folder)),
+              patch.object(dependencies, "status", return_value={}), studio.StudioServer(None, 0) as server):
+            work.new("existing-film", "An existing film", "4", "640x360", 24, local=True)
+            take = "take-004"
+            run = work.run_dir("existing-film", take)
+            run.mkdir(parents=True)
+            timeline = run / "timeline.json"
+            produce.write_json(timeline, {"count": 96})
+            (run / "pilot_contact.jpg").write_bytes(b"preserved pilot fixture")
+            source = work.local_manifest("existing-film").parent
+            track = source / "audio" / "foley-master.wav"
+            track.parent.mkdir()
+            track.write_bytes(b"existing master fixture")
+            progress = source / "studio-production.json"
+            checksum = produce.sha256(timeline)
+            self.assertFalse(progress.exists())
+
+            runner = threading.Thread(target=server.serve_forever, daemon=True)
+            runner.start()
+            client = build_opener(ProxyHandler({}))
+            base = f"http://127.0.0.1:{server.server_port}"
+            calls = threading.Event()
+
+            def prepare(work_id, selected_take, stage, update, *, music=None):
+                calls.set()
+                raise produce.ProduceError("Review still required")
+
+            try:
+                with client.open(base + "/?token=" + server.token, timeout=5) as response:
+                    page = response.read().decode()
+                self.assertIn("take-004 · 審查試拍", page)
+                self.assertIn("audio/foley-master.wav", page)
+                self.assertFalse(progress.exists())
+                form = {"action": "resume", "work": "existing-film", "take": take, "token": server.token}
+                with patch.object(studio, "produce_work", side_effect=prepare) as produce_film:
+                    with self.assertRaises(HTTPError) as denied:
+                        client.open(Request(base + "/production", data=urlencode(form | {"music": "../other.wav"}).encode()), timeout=5)
+                    self.assertEqual(denied.exception.code, 400)
+                    denied.exception.close()
+                    produce_film.assert_not_called()
+                    request = Request(base + "/production", data=urlencode(form | {"music": "audio/foley-master.wav"}).encode())
+                    with client.open(request, timeout=5) as response:
+                        self.assertEqual(response.url, base + "/works")
+                    self.assertTrue(calls.wait(5))
+                    self.assertEqual(produce_film.call_args.args[:3], ("existing-film", take, "review"))
+                    self.assertEqual(produce_film.call_args.kwargs, {"music": "audio/foley-master.wav"})
+                    for _ in range(100):
+                        state = studio.production_state("existing-film")
+                        if state["state"] == "error":
+                            break
+                        threading.Event().wait(.01)
+                    self.assertEqual((state["take"], state["music"], state["state"]),
+                                     (take, "audio/foley-master.wav", "error"))
+                self.assertEqual(produce.sha256(timeline), checksum)
+            finally:
+                server.shutdown()
+                runner.join(3)
+
+    def test_browser_window_lifecycle_has_a_navigation_grace_period(self):
+        with studio.StudioServer(None, 0) as server:
+            server.browser_bound = True
+            server.browser_until = 45
+            with patch.object(studio.time, "monotonic", return_value=10), patch.object(studio.threading, "Thread") as thread:
+                server.browser_event("open", "first")
+                server.browser_event("close", "first")
+                server.service_actions()
+                thread.assert_not_called()
+                server.browser_event("open", "second")
+                server.service_actions()
+                thread.assert_not_called()
+                server.browser_event("close", "second")
+            with patch.object(studio.time, "monotonic", return_value=15), patch.object(studio.threading, "Thread") as thread:
+                server.service_actions()
+                thread.assert_called_once_with(target=server.shutdown, daemon=True)
+
+    def test_setup_uses_resolver_downloads_and_collapses_when_ready(self):
+        from clapperboard import dependencies, tool_paths
+
+        with tempfile.TemporaryDirectory() as folder:
+            exe = Path(folder) / "tool.exe"
+            exe.touch()
+            ready = {"status": "READY", "id": "fixture"}
+            capabilities = dict.fromkeys(studio.FIRST_FILM_CAPABILITIES, ready)
+            info = {"comfyui": {"available": True, "found": []}, "models_root": str(exe.parent),
+                    "capabilities": capabilities}
+            with (patch.object(tool_paths, "blender_path", return_value=exe),
+                  patch("clapperboard.produce.FFMPEG", exe), patch("clapperboard.produce.FFPROBE", exe)):
+                self.assertNotIn('id="first-start" open', studio.setup_panel("token", info))
+                self.assertIn("可開始製片", studio.setup_panel("token", info))
+                video_missing = info | {"capabilities": capabilities | {"video_i2v": {"status": "BLOCKED"}}}
+                self.assertIn('id="first-start" open', studio.setup_panel("token", video_missing))
+        options = dependencies._basalt_slots()["model"]
+        row = {"ready": False, "missing": {"model": options["path"]}, "model_pins": {"model": [options]},
+               "cost": {"paid": False}, "license": {"commercial_gate": False}, "blockers": []}
+        self.assertEqual(dependencies.setup_downloads(row), [options])
+        self.assertIn("42.26 GiB", studio.setup_download_form("token", "director_llm", {
+            "id": "basalt-qwen4-35b", "setup_downloads": [options]}))
+
+    def test_production_resume_waits_for_existing_gpu_queue_and_delivers(self):
+        queued = {"state": "QUEUED", "pid": 12, "progress": {"frames": [0, 48]}}
+        running = {"state": "RUNNING", "pid": 12, "progress": {"frames": [25, 48]}}
+        done = {"state": "REVIEW_REQUIRED", "pid": None}
+        with (patch.object(work, "status", side_effect=[queued, queued, running, done]),
+              patch.object(work, "render") as render, patch.object(produce.time, "sleep"),
+              patch.object(image_first, "review_production", return_value=None),
+              patch.object(assemble, "prepare_shots", return_value=({"ready": True}, {"cut": 1}, {"pins": 2})) as prepare,
+              patch.object(assemble, "deliver", return_value={"receipt": "fixture"}) as deliver):
+            update = Mock()
+            self.assertEqual(produce.produce_work("film", "studio-001", "render", update,
+                                                  music="audio/foley.wav"), {"receipt": "fixture"})
+        render.assert_not_called()
+        update.assert_any_call("render", frames=[0, 48], queued=True)
+        self.assertEqual(update.call_args.args, ("deliver",))
+        prepare.assert_called_once_with("film", "studio-001", "audio/foley.wav", None)
+        deliver.assert_called_once_with("film", {"cut": 1}, {"pins": 2})
+
+    def test_missing_analysis_reports_exact_native_pilot_prerequisite(self):
+        with (patch.object(work, "manifest"), patch.object(work, "run_dir"),
+              patch.object(work, "renderer_config", return_value={"plugins": {"renderer": {}}}),
+              patch.object(image_first, "prepare_production", return_value=False),
+              patch.object(pilot_visibility, "required", return_value=True),
+              patch.object(diagnose, "probe_image_analysis", return_value={"available": False}),
+              patch.object(pilot_visibility, "review") as review,
+              patch.object(work, "render") as render):
+            with self.assertRaisesRegex(produce.ProduceError, "NumPy.*Pillow"):
+                produce.produce_work("film", "studio-001", "review", Mock())
+        review.assert_not_called()
+        render.assert_not_called()
+
+    def test_generated_take_uses_existing_render_and_pins_motion_review(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(work, "ROOT", Path(folder)):
+            key = director_receipts.key("film", "candidate_review_t2", {"shot": "opening"})
+            director_receipts.save("film", key, "candidate_review_t2", {"decision": "ADOPT"}, {"scope": "test"})
+            path = director_receipts.attempt_directory("film", key) / "receipt.json"
+            checksum = produce.sha256(path)
+            with (patch.object(image_first, "prepare_production", return_value=True) as prepared,
+                  patch.object(image_first, "review_production", return_value={"opening": key}) as review,
+                  patch.object(work, "pilot") as pilot, patch.object(pilot_visibility, "review") as native_review,
+                  patch.object(work, "status", side_effect=[{"state": "PILOT_READY"}, {"state": "REVIEW_REQUIRED"}]),
+                  patch.object(work, "render") as render,
+                  patch.object(assemble, "prepare_shots", return_value=({"ready": True}, {}, {})),
+                  patch.object(assemble, "deliver") as deliver):
+                produce.produce_work("film", "studio-001", "pilot", Mock())
+            prepared.assert_called_once_with("film", "studio-001")
+            pilot.assert_not_called()
+            native_review.assert_not_called()
+            render.assert_called_once_with("film", "studio-001")
+            review.assert_called_once_with("film", "studio-001")
+            deliver.assert_called_once_with("film", {"director": {"motion_reviews": {"opening": {
+                "key": key, "sha256": checksum}}}}, {path: checksum})
 
 
 class TestStudio(unittest.TestCase):

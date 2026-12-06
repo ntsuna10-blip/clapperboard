@@ -115,7 +115,13 @@ class Lease:
         """Keep the HTTP connection in the guard owner until the submitted inference returns."""
         with self._lock:
             _send(self.owner.stdin, {"chat": [url, body, headers, timeout_s]})
-            return _reply(self.owner)
+            reply = _reply(self.owner)
+        if "failure" in reply:
+            from clapperboard import operational_knowledge
+
+            error = f"HTTP {reply['http_status']}" if "http_status" in reply else reply["failure"]
+            operational_knowledge.note_failure("basalt-endpoint", error, fallback="Loopback inference failed")
+        return reply
 
     def popen(self, argv, **options):
         """Register the launch gate in the job before allowing the engine to execute."""
@@ -237,13 +243,36 @@ def guarded_process(argv=None, *, engine="comfyui", cwd=None, log=None, env=None
     else:
         if cwd is None or log is None:
             raise TypeError("a logged worker command requires cwd and log")
-    with _engine_lease(engine, **admission) as lease:
-        if argv is None:
-            yield lease
-        else:
-            with Path(log).open("wb") as output:
-                yield lease.popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                  stdout=output, stderr=subprocess.STDOUT)
+    try:
+        with _engine_lease(engine, **admission) as lease:
+            if argv is None:
+                yield lease
+                exit_codes = {child.returncode for child in lease.children if child.returncode and child.returncode > 0}
+            else:
+                with Path(log).open("wb") as output:
+                    proc = lease.popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                       stdout=output, stderr=subprocess.STDOUT)
+                    yield proc
+                    exit_codes = {proc.returncode} if proc.returncode and proc.returncode > 0 else set()
+    except (ProduceError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        if not isinstance(exc, GPUBusy):
+            from clapperboard import operational_knowledge
+
+            operational_knowledge.note_failure(engine, exc)
+        raise
+    if exit_codes:
+        from clapperboard import operational_knowledge
+
+        message = ""
+        if log is not None:
+            try:
+                with Path(log).open("rb") as output:
+                    output.seek(max(0, os.fstat(output.fileno()).st_size - 4096))
+                    message = output.read().decode("utf-8", errors="replace")
+            except OSError:
+                pass
+        for code in sorted(exit_codes):
+            operational_knowledge.note_failure(engine, message, fallback=f"Worker exit {code}")
 
 
 def _read_caller(commands, stopped):

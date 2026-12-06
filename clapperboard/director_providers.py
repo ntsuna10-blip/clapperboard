@@ -35,6 +35,9 @@ BASALT_DELEGATABLE = frozenset({"art_review", "revise", "vision", "edit_advice"}
 DELEGATABLE = AUXILIARY | BASALT_DELEGATABLE
 TASKS = ART_TASKS | AUXILIARY
 DEFAULT = {"provider": HTTP}
+STAGES = {"plan": "direct", "staged_direction": "direct", "shot_review": "vision",
+          "art_review": "art_review", "consult": "chat"}
+_SHIPPED_DEEPSEEK = deepseek.catalogue()
 
 
 class ProviderPolicyError(ProduceError):
@@ -87,8 +90,9 @@ def selection(spec: dict) -> dict:
     providers = value.get("providers", {})
     if not isinstance(providers, dict) or any(not isinstance(options, dict) for options in providers.values()):
         raise ProviderPolicyError("director.providers 需要依供應者名稱設定的物件")
-    if "allow_fallback" in value and type(value["allow_fallback"]) is not bool:
-        raise ProviderPolicyError("allow_fallback 需要布林值")
+    for flag in ("allow_fallback", "allow_local_fallback"):
+        if flag in value and type(value[flag]) is not bool:
+            raise ProviderPolicyError(f"{flag} 需要布林值")
     delegates = value.get("delegates", [])
     if not isinstance(delegates, list):
         raise ProviderPolicyError("director.delegates 需要陣列")
@@ -128,7 +132,60 @@ def selection(spec: dict) -> dict:
 
 def public_selection(value: dict) -> dict:
     return {key: deepcopy(value[key]) for key in
-            ("provider", "delegates", "revision", "supersedes", "allow_fallback") if key in value}
+            ("provider", "delegates", "revision", "supersedes", "allow_fallback", "allow_local_fallback") if key in value}
+
+
+def stage_provider(work, stage, *, task=None, images=None, primary_only=False, unavailable=None, deepseek_images=None,
+                   tier=None):
+    """Resolve a stage from the work manifest only. Availability failures are pre-inference facts."""
+    if stage not in STAGES:
+        raise ProviderPolicyError(f"未知的導演階段：{stage}")
+    if tier not in (None, "T0", "T1", "T2") or (tier is not None and stage not in {"shot_review", "art_review"}):
+        raise ProviderPolicyError("Invalid review tier")
+    if tier == "T0":
+        return {"provider": "deterministic", "reason": "technical_gate"}
+    current = selection(work)
+    primary = current["provider"]
+    if tier == "T1":
+        return {"provider": BASALT, "reason": "local_candidate_screening"}
+    task = task or STAGES[stage]
+    if task not in TASKS:
+        raise ProviderPolicyError(f"未知的導演任務：{task}")
+    image_required = images if images is not None else stage in {"shot_review", "art_review"}
+    delegates = current.get("delegates", [])
+    # The legacy default prefilled every auxiliary task with the same local endpoint.
+    # Only a scoped assignment replaces the main director for a production stage.
+    if (len(delegates) == 1 and delegates[0]["provider"] == HTTP and set(delegates[0]["tasks"]) == AUXILIARY
+            and current.get("providers", {}).get(HTTP, {}).get("endpoint") == ai_review.DEFAULT_BASALT_ENDPOINT):
+        delegates = []
+    assigned = next((row["provider"] for row in delegates if task in row["tasks"]), None)
+    if task == "vision" and assigned != BASALT:  # Ignore historical dormant assignments.
+        assigned = None
+    chosen = primary if primary_only or tier == "T2" or assigned is None else assigned
+    reason = "primary_director" if chosen == primary else "explicit_delegate"
+    if unavailable is not None:
+        if tier is None and chosen != BASALT and current.get("allow_local_fallback") is True:
+            return {"provider": BASALT, "reason": f"{unavailable}_local_fallback"}
+        return {"provider": chosen, "reason": reason}
+    options = current.get("providers", {}).get(chosen, {})
+    if chosen == deepseek.NAME and deepseek_images is None:
+        policy = work.get("external_providers", {}).get(deepseek.NAME, {})
+        model = policy.get("model", _SHIPPED_DEEPSEEK["default_model"])
+        deepseek_images = (not policy.get("catalog_path") and
+                           "image" in _SHIPPED_DEEPSEEK["models"].get(model, {}).get("input_modalities", []))
+    supports_images = (chosen == BASALT or is_antigravity(current, chosen)
+                       or chosen == deepseek.NAME and deepseek_images
+                       or chosen == HTTP and options.get("supports_images") is True
+                       or chosen not in BUILTINS and options.get("supports_images") is True)
+    if tier == "T2":
+        return {"provider": chosen, "reason": "primary_without_image_capability" if image_required and not supports_images
+                else "primary_final_review"}
+    if image_required and not supports_images:
+        chosen, reason = BASALT, "missing_image_capability"
+    elif (image_required and is_antigravity(current, chosen) and not options.get("review_read_authorization")
+          and current.get("allow_local_fallback") is True):
+        chosen, reason = BASALT, "primary_not_authorized_local_fallback"
+    return {"provider": chosen, "reason": reason}
 
 
 def plan_provenance(receipt):
@@ -184,7 +241,7 @@ def initial(provider=None) -> dict:
     return _default_delegates({"provider": provider, "revision": 1})
 
 def status(work_id: str) -> dict:
-    from clapperboard import director_receipts, work
+    from clapperboard import director_receipts, review_cascade, work
 
     spec = work.manifest(work_id)
     session = Session(spec)
@@ -193,10 +250,13 @@ def status(work_id: str) -> dict:
     for row in history:
         if isinstance(row, dict) and isinstance(row.get("director"), dict):
             row["director"].pop("mode", None)
+    statistics = director_receipts.statistics(work_id)
     return {"work": work_id, "legacy": "director" not in spec, "director": public_selection(current),
             "history": history, "choices": available_names(),
             "task_providers": {task: session.task_provider(task) for task in sorted(TASKS)},
-            "statistics": director_receipts.statistics(work_id)}
+            "stage_providers": {stage: session.route(stage) for stage in STAGES},
+            **({"review_budget": review_cascade.budget_status(work_id, spec)} if "review_budget" in current else {}),
+            "last_stage_providers": statistics.get("stages", {}), "statistics": statistics}
 
 
 @contextmanager
@@ -461,6 +521,8 @@ def openai_plan(task, context, schema, options) -> dict:
             "temperature": 0, "max_tokens": context.get("max_tokens", 8192)}
     if "seed" in options:
         body["seed"] = options["seed"]
+    if options.get("encode_review_images") and context.get("review_images"):
+        body["messages"] = inline_review_messages(context, options["response_provenance"])
     if context.get("no_thinking"):
         body["chat_template_kwargs"] = {"enable_thinking": False}
     if context.get("session_id") and options.get("require_model"):
@@ -524,6 +586,20 @@ def deepseek_plan(task, context, schema, options) -> dict:
         raise ProviderPolicyError(str(exc)) from None
     except deepseek.Unavailable as exc:
         raise ProviderUnavailable(str(exc), reason=exc.reason) from None
+
+
+def inline_review_messages(context, provenance):
+    from clapperboard.local_art_review import _image
+
+    messages = deepcopy(context["messages"])
+    parts = [{"type": "text", "text": messages[-1]["content"]}]
+    sent = {}
+    for label, item in context["review_images"].items():
+        image, sent[label] = _image(label, item)
+        parts.extend(({"type": "text", "text": f"Image label: {label}"}, image))
+    messages[-1]["content"] = parts
+    provenance["sent_images"] = sent
+    return messages
 
 
 def codex_schema(rule):
@@ -714,7 +790,8 @@ def _stage_review_images(workspace, images, work_root):
 def agent_plan(task, context, schema, options) -> dict:
     engine, command = options["engine"], options["command"]
     images = context.get("review_images", {})
-    if images and (engine != "antigravity" or task != "art_review"):
+    if images and (engine != "antigravity" or (task != "art_review" and
+            options.get("review_stage") not in {"shot_review", "art_review", "consult"})):
         raise ProviderPolicyError("Image evidence is restricted to Antigravity artistic review")
     # Provider input lives outside the worktree. Only the core writes scene plans and receipts.
     with tempfile.TemporaryDirectory(prefix="clapperboard-director-") as temp:
@@ -803,6 +880,9 @@ def agent_plan(task, context, schema, options) -> dict:
                 missing = [label for label, target in targets.items() if target not in viewed]
                 if missing:
                     raise ValueError(f"Antigravity visual evidence was not read: {', '.join(missing)}")
+                if "review_provenance" in options:
+                    options["review_provenance"]["sent_images"] = {
+                        label: {"source_sha256": images[label]["sha256"]} for label in targets}
         structured = result.get("structured_output")
         if not isinstance(structured, dict):
             raise ValueError(f"{engine} 未回傳 structured_output")
@@ -839,9 +919,23 @@ class Session:
         self.context_provenance = None
         self.external_requests = []
         self._primary_adapter = None
+        self.stage_routes = {}
+        self.stage_bindings = {}
+        self.last_stage_route = None
 
     def receipt_selection(self):
         return receipt_selection(self.spec)
+
+    def route(self, stage, **kwargs):
+        policy = self.spec.get("external_providers", {}).get(deepseek.NAME, {})
+        if policy.get("catalog_path") and (self.current["provider"] == deepseek.NAME or
+                any(row["provider"] == deepseek.NAME for row in self.current.get("delegates", []))):
+            try:
+                config = deepseek.configuration(policy)
+            except ValueError as exc:
+                raise ProviderPolicyError(str(exc)) from None
+            kwargs["deepseek_images"] = "image" in config["limits"]["input_modalities"]
+        return stage_provider(self.spec, stage, **kwargs)
 
     def _explicit_delegate(self, task):
         if task not in DELEGATABLE:
@@ -899,7 +993,8 @@ class Session:
             raise ProviderPolicyError("--endpoint 只適用 openai-compatible。請用 director use 改選")
         if name == HTTP:
             url, key, model = endpoint_options(options, endpoint, explicit=self.explicit)
-            return openai_plan, {"endpoint": url, "api_key": key, "model": model, "timeout": self.timeout}, {
+            return openai_plan, {"endpoint": url, "api_key": key, "model": model, "timeout": self.timeout,
+                                 "encode_review_images": options.get("supports_images") is True}, {
                 "name": name, "version": __version__, "endpoint": url, "model": model}
         if name in BUILTINS:
             engine = options.get("engine") if name == "agent-cli" else name
@@ -926,12 +1021,15 @@ class Session:
         planner, identity = plugins.load(ep, kind="director")
         return planner, options, {"name": name, "version": identity["dist_version"], "model": options.get("model")}
 
-    def invoke(self, provider, task, context, schema, *, delegated=False, validate=None):
+    def invoke(self, provider, task, context, schema, *, delegated=False, validate=None, stage_route=None, stage=None):
         planner, options, identity = provider
         primary = self.current["provider"]
         if task not in TASKS:
             raise ProviderPolicyError(f"未知的導演任務：{task}")
-        if delegated:
+        if stage_route is not None:
+            if identity["name"] != stage_route["provider"]:
+                raise ProviderPolicyError("導演供應者與階段決策不一致")
+        elif delegated:
             if task not in DELEGATABLE or identity["name"] == primary or identity["name"] != self.task_provider(task):
                 raise ProviderPolicyError("主創規劃不可委派，輔助任務須符合委派授權")
             if is_antigravity(self.current, identity["name"]):
@@ -950,9 +1048,14 @@ class Session:
                     call_options["batch"] = self.basalt_batch
             elif identity["name"] == HTTP:
                 call_options["response_provenance"] = identity
+            elif stage is not None and "review_images" in context and is_antigravity(self.current, identity["name"]):
+                call_options.update(review_stage=stage, review_provenance=identity)
             if identity["name"] == deepseek.NAME:
                 call_options["receipts"] = self.external_requests
-            result = planner(task, deepcopy(context), deepcopy(schema), call_options)
+            request = deepcopy(context)
+            if stage is not None and identity["name"] == deepseek.NAME and request.get("review_images"):
+                request["messages"] = inline_review_messages(request, identity)
+            result = planner(task, request, deepcopy(schema), call_options)
         except (ProduceError, ValueError, RecursionError):
             raise
         except Exception as exc:
@@ -970,10 +1073,54 @@ class Session:
             self.primary = identity
         return result
 
-    def perform(self, task, context, schema, *, validate=None, primary_only=False, model=None):
+    def stage_adapter(self, stage, task, *, images=False, primary_only=False, tier=None):
+        if tier == "T0":
+            raise ProviderPolicyError("Deterministic review does not use a model adapter")
+        routing = {"task": task, "images": images, "primary_only": primary_only, "tier": tier}
+        binding = (stage, task) if tier is None else (stage, task, tier)
+        route = self.stage_bindings.get(binding) or self.route(stage, **routing)
+
+        def adapter(choice):
+            name = choice["provider"]
+            self.last_stage_route = choice
+            self.last_provider = {"name": name}
+            self.stage_routes[stage] = choice
+            if choice["reason"] == "primary_without_image_capability":
+                raise ProviderPolicyError("Final review requires an image-capable primary director")
+            selected = self.configured() if name == self.current["provider"] else self._adapter(name, None)
+            if images and selected[0] is agent_plan and is_antigravity(self.current, name):
+                _review_resource_root(self.work_id, selected[1].get("review_read_authorization"))
+            if name == deepseek.NAME and self.current.get("allow_local_fallback") is True:
+                try:
+                    deepseek._api_key()
+                except deepseek.RequestPolicyError as exc:
+                    raise ProviderPolicyError(str(exc)) from None
+            return selected
+
+        try:
+            return route, adapter(route)
+        except (ProviderPolicyError, ProviderUnavailable, FileNotFoundError) as exc:
+            if binding in self.stage_bindings or self.endpoint not in (None, "default") or isinstance(exc, RemoteEndpointForbidden):
+                raise
+            reason = "primary_not_authorized" if isinstance(exc, ProviderPolicyError) else "primary_offline"
+            fallback = self.route(stage, **routing, unavailable=reason)
+            if fallback == route:
+                raise
+            return fallback, adapter(fallback)
+
+    def perform(self, task, context, schema, *, validate=None, primary_only=False, model=None, stage=None, tier=None):
         """Route one task, validating its result before recording successful work."""
         self.last_candidate = None
         self.last_provider = None
+        self.last_stage_route = None
+        if stage is not None:
+            route, (planner, options, identity) = self.stage_adapter(
+                stage, task, images=bool(context.get("review_images")), primary_only=primary_only, tier=tier)
+            self.stage_bindings[(stage, task) if tier is None else (stage, task, tier)] = route
+            if model is not None and identity["name"] not in (deepseek.NAME, BASALT):
+                options, identity = ({**options, "model": model}, {**identity, "model": model})
+            return self.invoke((planner, options, identity), task, context, schema, stage_route=route,
+                               stage=stage, delegated=route["reason"] == "explicit_delegate", validate=validate)
 
         def run(auxiliary=None):
             self.last_provider = {"name": self.task_provider(task) if auxiliary else self.current["provider"]}
@@ -989,6 +1136,7 @@ class Session:
         return {"provider": self.primary or {
                     "name": self.current["provider"], "version": __version__},
                 "delegates": deepcopy(self.delegated), "selection_revision": self.current.get("revision", 0),
+                **({"stage_providers": deepcopy(self.stage_routes)} if self.stage_routes else {}),
                 **({"external_requests": deepcopy(self.external_requests)} if self.external_requests else {})}
 
 
@@ -1017,12 +1165,11 @@ def consult(work_id, task, prompt, *, images=(), video=None, times=(), timeout=1
         execution = Session({**spec, "director": {
             "provider": advisor, "providers": {advisor: {**options, "enabled": True}},
         }}, timeout=timeout)
-    if (images or video) and session.task_provider(task) != BASALT:
-        raise ProviderPolicyError("This media transport requires the selected local Qwen4 provider")
+    route = execution.route("consult", task=task, images=bool(images or video))
     evidence = {}
     for index, path in enumerate(images, 1):
         path = Path(path).resolve(strict=True)
-        evidence[f"Image {index}"] = {"path": str(path), "sha256": sha256(path)}
+        evidence[f"image_{index}"] = {"path": str(path), "sha256": sha256(path)}
     video_ref = None
     if video:
         video = Path(video).resolve(strict=True)
@@ -1039,7 +1186,7 @@ def consult(work_id, task, prompt, *, images=(), video=None, times=(), timeout=1
                                                 spec=spec, query=prompt, budget=0)
         request["verified_rubric"] = [row for row in packet["context"]["evidence"]
                                       if row.get("status") == "VERIFIED_RUBRIC"]
-    inputs = {"request": request, "images": evidence, "video": video_ref,
+    inputs = {"request": request, "images": evidence, "video": video_ref, "stage_provider": route,
               "director": session.receipt_selection(), "contract": 3}
     if packet is not None:
         inputs.update(advisor=advisor, contract=4)
@@ -1066,23 +1213,27 @@ def consult(work_id, task, prompt, *, images=(), video=None, times=(), timeout=1
         context["context_provenance"] = {
             "sha256": digest(request["verified_rubric"]),
             "references": [row["ref"] for row in request["verified_rubric"]]}
-    if not (images or video) and execution.task_provider(task) == BASALT:
+    if not (images or video) and route["provider"] == BASALT:
         context.update(legacy_text=True, unstructured_key="answer")
     schema = scene_plan._object({"answer": scene_plan._string(2000)})
     try:
         if video:
             evidence = local_art_review.video_frames(video, times, folder, video_ref["sha256"])
+            if is_antigravity(execution.current, route["provider"]):
+                evidence = {f"frame_{index}": row for index, row in enumerate(evidence.values(), 1)}
             context["review_images"] = evidence
-        result = execution.perform(task, context, schema)
+        result = execution.perform(task, context, schema, stage="consult")
         answer = result["answer"].strip()
         if not answer or answer.casefold().startswith(("content_type", "reasoning_effort")):
             raise ValueError("The director did not return filmmaking advice")
     except (ProduceError, ValueError, OSError, subprocess.SubprocessError) as exc:
         director_receipts.pending(work_id, key, task, [], getattr(exc, "reason", "invalid_response"),
-                                  context={"failure": str(exc)[:500], "provider": execution.last_provider})
+                                  context={"failure": str(exc)[:500], "provider": execution.last_provider,
+                                           "stage_providers": execution.stage_routes})
         raise
     report = {"work": work_id, "task": task, "key": key, "director": session.receipt(),
-              "provenance": execution.last_provider, "evidence": evidence, "video": video_ref,
+              "provenance": execution.last_provider, "stage_providers": execution.stage_routes,
+              "evidence": evidence, "video": video_ref,
               **({"advisory_only": True} if advisor else {}),
               **({"context": execution.context_provenance} if packet is not None else {})}
     director_receipts.save(work_id, key, task, result, report)

@@ -6,7 +6,8 @@ from copy import deepcopy
 import json
 from pathlib import Path
 
-from clapperboard import context_refs, object_continuity, scene_plan, shot_review, theater, visual, work
+from clapperboard import (context_refs, object_continuity, scene_plan, shot_review, storyboard_renderer,
+                         theater, visual, work)
 from clapperboard.produce import ProduceError, sha256
 
 EDITION = 1
@@ -58,10 +59,18 @@ def state_window(plan, shot):
     start, end = _range(shot)
     contract = object_continuity.for_shot(plan, shot["id"])
     states = object_continuity.at_frame(contract, start)
-    return {name: {"initial": state,
-                   "changes": [theater._pick(event, ("frame", *STATE_FIELDS, "event")) for event in item["changes"]
-                               if start < event["frame"] < end]}
-            for name, item in contract.items() if (state := states.get(name)) is not None}
+    result = {name: {"initial": state,
+                     "changes": [theater._pick(event, ("frame", *STATE_FIELDS, "event")) for event in item["changes"]
+                                 if start < event["frame"] < end]}
+              for name, item in contract.items() if (state := states.get(name)) is not None}
+    renderer_shot = {"start_frame": start, "end_frame": end - 1, "object_continuity": contract}
+    carried = storyboard_renderer.cross_shot_state_sha256(renderer_shot, object_continuity.for_shot(plan))
+    if carried is not None:
+        result["$cross_shot_state_sha256"] = carried
+    for entry in plan.get("object_continuity", {}).get("objects", ()):
+        if entry["id"] in result and "reference_views" in entry:
+            result[entry["id"]]["reference_views"] = entry["reference_views"]
+    return result
 
 
 def _product_key(product):
@@ -165,6 +174,85 @@ def working_set(work_id, shots, plan, rows, *, frame=None):
     return result | {"sha256": scene_plan.checksum(result)}
 
 
+def persistent_authority(work_id, plan, rows, frame):
+    states = object_continuity.at_frame(object_continuity.for_shot(plan or {}), frame)
+    if not states:
+        return {}
+    objects = {}
+    for identity, state in states.items():
+        entry = rows[context_refs.reference("object", work_id, identity)]
+        links = {rows[ref]["kind"]: _pin(rows[ref]) for ref in entry["relations"]
+                 if ref in rows and rows[ref]["kind"] in ("asset", "material")}
+        objects[identity] = {"object": _pin(entry), "state": state, **links,
+                             **theater._pick(entry, ("reference_views",)),
+                             **theater._pick(entry["value"], ("parent", "primitive", "rig", "physics"))}
+    return {"edit_frame": frame, "objects": objects}
+
+
+def reference_views(work_id, spec, plan):
+    """Resolve view-specific authority using the existing adopted-anchor resolver."""
+    from clapperboard import art_direction
+
+    entries = [row for row in plan.get("object_continuity", {}).get("objects", ()) if row.get("reference_views")]
+    if not entries:
+        return {}
+    anchors = dict(context_refs.anchor_rows(art_direction.active(spec)))
+    objects = {}
+    for entry in entries:
+        views = {}
+        for view in entry["reference_views"]:
+            name = view["anchor"]
+            ref = context_refs.reference("anchor", work_id, name)
+            if (view["view"] in views or name not in anchors or anchors[name]["kind"] != "prop"
+                    or anchors[name]["sha256"] != view["sha256"]):
+                raise ProduceError(f"{entry['id']}: reference views need unique views and matching adopted prop anchors")
+            if context_refs.resolve(ref)["status"] != "OK":
+                raise ProduceError(f"{entry['id']}: prop anchor evidence changed: {name}")
+            views[view["view"]] = {"ref": ref, "sha256": view["sha256"]}
+        objects[entry["id"]] = views
+    return objects
+
+
+def prop_visibility(plan, expected, observed, *, at_frame=None):
+    """Project only verified independent pass evidence at the requested frame."""
+    contract = object_continuity.for_shot(plan or {})
+    shots = {}
+    for shot, scope in expected.items():
+        geometry = next((row for row in observed if row.get("shot") == shot and row["modality"] == "geometry"
+                         and (at_frame is None or row["edit_frame"] == at_frame)), None)
+        frame = geometry["edit_frame"] if geometry else scope["at_frame"]
+        states = object_continuity.at_frame(contract, frame)
+        objects = {name: {"status": "UNMEASURED" if row["visible"] else "AUTHORED_HIDDEN"}
+                   for name, row in states.items()}
+        if geometry:
+            from io import BytesIO
+            from PIL import Image
+
+            for matte in geometry["controls"]["masks"].values():
+                members = matte.get("members", ())
+                if len(members) != 1 or members[0] not in objects:
+                    continue
+                name = members[0]
+                raw = Path(matte["path"]).read_bytes()
+                if visual.digest(raw) != matte["sha256"]:
+                    raise ProduceError("Object Cryptomatte changed during theater readback")
+                with Image.open(BytesIO(raw)) as image:
+                    pixels = sum(image.convert("L").histogram()[1:])
+                projection = geometry["objects"].get(name, {})
+                bounds = projection.get("bounds_xyxy")
+                outside = bounds is not None and (min(bounds[2:]) <= 0 or max(bounds[:2]) >= 1)
+                if not states[name]["visible"]:
+                    status = "CONTRADICTS_HIDDEN" if pixels else "AUTHORED_HIDDEN"
+                else:
+                    status = "VISIBLE" if pixels else "OUT_OF_FRAME" if outside else "NO_VISIBLE_PIXELS"
+                objects[name] = {"status": status, "pixels": pixels, "matte_sha256": matte["sha256"],
+                                 "bounds_xyxy": bounds, "ray_visible_fraction": projection.get("ray_visible_fraction")}
+        shots[shot] = {"edit_frame": frame, "objects": objects}
+        if geometry:
+            shots[shot]["source_rgb_sha256"] = geometry["source_rgb_sha256"]
+    return shots
+
+
 def transport_facts(summary):
     """Keep exact control facts missing from the existing shot prompt."""
     selected = {}
@@ -260,6 +348,18 @@ def _evidence(work_id, take, plan, selected, rows):
                          "status": "CURRENT" if current_plan_matches else "STALE",
                          "source": _pin(source), "rendered_shot_sha256": current[identity].get("plan_sha256"),
                          "pixel_semantics": UNKNOWN})
+        if current_plan_matches:
+            from clapperboard import pilot_observed
+
+            passes = pilot_observed.read_geometry(run, config, identity, measurement)
+            if passes:
+                native = passes["native"]
+                geometry = {kind: passes[kind] for kind in ("depth", "normal", "pose", "masks")}
+                observed.append({"shot": identity, "modality": "geometry", "path": native["path"],
+                                 "artifact_sha256": native["sha256"], "edit_frame": measurement["frame"],
+                                 "status": "CURRENT", "source": _pin(source), "objects": passes["objects"],
+                                 "source_rgb_sha256": measurement["sha256"], "controls": geometry,
+                                 "measurement": "same-camera Blender geometry pass"})
         if decision:
             event = decision["decision"]
             accepted.append({"scope": "shot", "shot": identity, "artifact_sha256": measurement["sha256"],
@@ -320,12 +420,21 @@ def index_take(work_id, take, plan, selected, rows):
         else:
             tag = row.get("slot") or row.get("modality") or "configuration"
         identity = ref("evidence", work_id, take, row.get("shot", "whole"), tag)
-        source = row.get("source") or {}
+        source = row.get("source")
         stable = {key: value for key, value in row.items() if key != "path"}
-        parent = source.get("ref")
+        parent = source.get("ref") if isinstance(source, dict) else None
         if not parent and row.get("shot"):
             parent = ref("shot", work_id, row["shot"])
         parents = [parent] if parent and parent in rows else []
+        if row.get("modality") == "geometry":
+            def artifact_pin(value):
+                return {key: item for key, item in value.items() if key != "path"}
+
+            controls = row["controls"]
+            stable["controls"] = {kind: artifact_pin(controls[kind]) for kind in ("depth", "normal", "pose")}
+            stable["controls"]["masks"] = {name: artifact_pin(mask) for name, mask in controls["masks"].items()}
+            parents.extend(object_ref for name in sorted(row["objects"])
+                           if (object_ref := ref("object", work_id, name)) in rows)
         evidence_path = row.get("path") or str(run / "render_config.json")
         rows[identity] = {"ref": identity, "kind": "evidence", "sha256": scene_plan.checksum(stable),
                           "path": evidence_path, "field": "", "value": row,
@@ -444,6 +553,8 @@ def understand(work_id, shot=None, take=None, frame=None, *, expect=None, observ
                      "edit_frame": row["edit_frame"]} for row in causal["transitions"] if "story_beat" in row]
     story = {"status": "PARTIAL", "clock": UNKNOWN, "events": story_events} if story_events else UNKNOWN
     audience = {"status": "UNKNOWN", "scripted_disclosures": story_events} if story_events else UNKNOWN
+    authority = persistent_authority(work_id, plan, rows, frame if frame is not None else
+                                     min((_range(row)[0] for row in selected), default=0))
     data = {
         "edition": EDITION,
         "hierarchy": {"work": _pin(world), "narrative": identity("timeline"),
@@ -452,6 +563,8 @@ def understand(work_id, shot=None, take=None, frame=None, *, expect=None, observ
                  "production": {"take": take, "acceptance_timestamps": [a["at"] for a in accepted if a.get("at")]}},
         "epistemics": {"characters": UNKNOWN, "audience": audience},
         "causal_order": causal,
+        **({"authority": authority, "visibility": prop_visibility(plan, summary["shots"], observed, at_frame=frame)}
+           if authority else {}),
         "layers": {
             "Intended": {"source": _pin(world), "premise": spec.get("premise"),
                          "aesthetics": theater._pick(art, ("theme", "visual_language", "camera_style", "locks")),

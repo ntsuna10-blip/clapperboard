@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -71,6 +72,9 @@ s.camera.data.type = 'ORTHO'
 s.camera.data.ortho_scale = 4
 bpy.ops.mesh.primitive_plane_add(size=2)
 bpy.context.object.name = 'Mesh:panel'
+panel = bpy.context.object
+bpy.ops.object.armature_add(location=(0,0,0))
+bpy.context.object.parent = panel
 bpy.ops.mesh.primitive_plane_add(size=2, location=(0,0,1))
 front = bpy.context.object
 mat = bpy.data.materials.new('Cutout')
@@ -121,6 +125,34 @@ bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1])
             actual = pilot_observed.measure(run, config, rows, blender)["detail"]["panel"]
             self.assertEqual((actual["full_pixels"], actual["boundary_samples"]), (512, 96))
             self.assertEqual(actual["contrast"], 1)
+            passes = {}
+            pilot_observed.measure(run, config, rows, blender, passes=passes, depth_range=[1, 10])
+            evidence = passes["detail"]
+            self.assertEqual(evidence["objects"]["panel"]["cryptomatte_names"], ["Mesh:panel"])
+            self.assertEqual(evidence["objects"]["panel"]["ray_visible_fraction"], 0)
+            with Image.open(evidence["depth"]["path"]) as picture:
+                self.assertEqual(picture.size, (64, 64))
+                self.assertEqual(picture.getextrema(), (0, 43690))
+            with Image.open(evidence["normal"]["path"]) as picture:
+                self.assertEqual(picture.size, (64, 64))
+                self.assertEqual(picture.getpixel((39, 32)), (128, 128, 255))
+            native = Path(evidence["native"]["path"]).read_bytes()
+            for marker in (b"CryptoObject00", b"cryptomatte", b"Normal", b"Depth", b"Mesh:panel"):
+                self.assertIn(marker, native)
+            joint = json.loads(Path(evidence["pose"]["path"]).read_bytes())["panel"]["Armature"]["Bone"]
+            self.assertEqual(joint["head"]["xy"], [0.5, 0.5])
+            with Image.open(evidence["masks"]["panel"]["path"]) as matte:
+                self.assertGreater(matte.histogram()[255], 0)
+                self.assertEqual(matte.getpixel((39, 32)), 0)
+            self.assertEqual(pilot_observed.read_geometry(run, config, "detail", {"frame": 1, "sha256": sha256(still)}),
+                             evidence)
+            path = Path(evidence["pose"]["path"])
+            original = path.read_bytes()
+            try:
+                path.write_bytes(b"tampered")
+                self.assertIsNone(pilot_observed.read_geometry(run, config, "detail", {"frame": 1, "sha256": sha256(still)}))
+            finally:
+                path.write_bytes(original)
 
     def test_area_and_local_contrast(self):
         import numpy as np
@@ -187,6 +219,16 @@ bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1])
                 self.assertEqual(observed["one"]["hero"]["center_world"], [1, 2, 3])
                 self.assertEqual(observed["one"]["hero"]["full_pixels"], 60)
                 self.assertEqual(pilot_observed.measure(run, config, rows, blender, cached_only=True), observed)
+                root = run / "review" / "observed"
+                index = next(root.glob("*/frames.index.json"))
+                manifest = json.loads(index.read_bytes())
+                for worker_sha in pilot_observed.LEGACY_INDEX_WORKERS:
+                    manifest["worker_sha256"] = worker_sha
+                    write_json(index, manifest)
+                    (index.parent / "index.sha256").write_text(sha256(index), encoding="utf-8")
+                    cache_key = pilot_observed.digest({key: value for key, value in manifest.items() if key != "records"})
+                    index = index.parent.rename(root / cache_key) / index.name
+                    self.assertEqual(pilot_observed.measure(run, config, rows, blender, cached_only=True), observed)
                 invalid = [rows[0] | {"subjects": {"hero": ["absent"]}}]
                 with self.assertRaises(ProduceError):
                     pilot_observed.measure(run, config, invalid, blender)

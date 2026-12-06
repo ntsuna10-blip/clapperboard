@@ -462,7 +462,7 @@ def validate(plan: dict, locked: dict | None = None) -> dict:
         fields["object_continuity"] = _object({
             "objects": _array(_object({"id": _ID, "shots": _array(_ID, 1, 24)}, product=_object({
                 "sku": _ID, "packaging_sha256": sha, "stock_location": _ID,
-            })), 1, 64),
+            }), reference_views=_array(_object({"view": _ID, "anchor": _string(160), "sha256": sha}), 1, 8)), 1, 64),
             "changes": _array(_object({
                 "id": _ID, "frame": _FRAME, "approval": _object({"key": sha, "sha256": sha}),
             }, visible=_BOOL, location=_COORD, rotation_deg=_TRANSFORM["rotation_deg"],

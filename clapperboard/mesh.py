@@ -16,7 +16,8 @@ import tempfile
 import time
 
 from clapperboard import director_providers, gpu, headless, plugins, scene_builder, scene_plan, visual, work
-from clapperboard.produce import ProduceError, sha256, write_json
+from clapperboard.mesh_stage_worker import STAGES
+from clapperboard.produce import ProduceError, digest as record_digest, sha256, write_json
 
 ENGINES = {
     "triposr": ("VAST-AI-Research/TripoSR", "stabilityai/TripoSR"),
@@ -26,6 +27,8 @@ SCHEMA = "clapperboard-mesh-receipt/1"
 ASSET_ID = re.compile(r"[A-Za-z0-9_-]{1,96}")
 MESH_FILE = "mesh.glb"
 PREVIEW = "preview.png"
+BLEND_FILE = "asset.blend"
+COMPLETED = {"CANDIDATE", "DIRECTOR_ADOPTED", "USER_ACCEPTED"}
 
 
 def entry_point(engine):
@@ -65,9 +68,48 @@ def _read(work_id, run_id):
     return run, value
 
 
+def artifact(run, receipt):
+    name = receipt.get("artifact", MESH_FILE)
+    if name not in {MESH_FILE, BLEND_FILE}:
+        raise ProduceError("Unknown mesh artifact format")
+    return file_in_run(run, name)
+
+
+def _confirmed_asset(run, receipt):
+    path = artifact(run, receipt)
+    if receipt["state"] not in COMPLETED:
+        raise ProduceError("Only a completed mesh can be used")
+    if not path.is_file() or sha256(path) != receipt.get("sha256"):
+        raise ProduceError("Source mesh hash changed or differs from its receipt")
+    return path
+
+
+def asset_version(receipt):
+    """Stable across review-state updates."""
+    return record_digest({key: receipt.get(key) for key in
+                          ("work", "id", "sha256", "stage", "collection", "source")})
+
+
+def version_row(work_id, run_id, *, verify=True):
+    from clapperboard.context_refs import reference
+
+    run, receipt = _read(work_id, run_id)
+    if receipt["state"] not in COMPLETED or "stage" not in receipt:
+        return None
+    if verify:
+        _confirmed_asset(run, receipt)
+    parents = [reference("asset", receipt["sha256"])]
+    if receipt.get("source_id"):
+        parents.append(reference("asset-version", work_id, receipt["source_id"]))
+    return {"ref": reference("asset-version", work_id, run_id), "kind": "asset-version",
+            "sha256": asset_version(receipt), "relations": parents, "field": "",
+            "path": str(file_in_run(run, "receipt.json")),
+            "value": {key: receipt[key] for key in ("stage", "state", "asset", "source", "worker_metrics")
+                      if key in receipt}}
+
+
 def assets(work_id):
     """Return checked preview paths only from work-scoped candidate receipts."""
-    states = {"CANDIDATE", "DIRECTOR_ADOPTED", "USER_ACCEPTED"}
     result = []
     try:
         root = asset_runs(work_id)
@@ -76,14 +118,15 @@ def assets(work_id):
     for path in sorted(root.glob("*/receipt.json")):
         try:
             run, receipt = _read(work_id, path.parent.name)
-            if receipt["state"] not in states:
+            if receipt["state"] not in COMPLETED:
                 continue
             preview = file_in_run(run, PREVIEW)
             digest = receipt.get("preview_sha256")
             if not digest or not preview.is_file() or sha256(preview) != digest:
                 preview, digest = None, None
             result.append({"id": run.name, "state": receipt["state"], "preview": preview, "preview_sha256": digest,
-                           **({"source_id": receipt["source_id"]} if "source_id" in receipt else {})})
+                           **({"source_id": receipt["source_id"]} if "source_id" in receipt else {}),
+                           **({"stage": receipt["stage"], "version": asset_version(receipt)} if "stage" in receipt else {})})
         except (OSError, ProduceError, ValueError, TypeError, KeyError, AttributeError):
             continue
     return result
@@ -101,7 +144,8 @@ def shared_root():
 def system_guard():
     directory = visual.RUNTIME
     # Linked worktrees may have separate runtime copies but use one physical GPU.
-    if directory == visual.ROOT / "runtime" / "comfyui-v0.45.0":
+    runtime = visual.ROOT / "runtime"
+    if directory.is_relative_to(runtime):
         directory = shared_root() / directory.relative_to(visual.ROOT)
     directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=True)
@@ -262,7 +306,7 @@ def generate(work_id, engine, source, run_id, *, python=None, upstream=None, wei
                 receipt["preview_sha256"] = _preview(run, mesh)
             except (OSError, ProduceError, subprocess.SubprocessError) as exc:
                 receipt["preview_error"] = str(exc)
-        receipt["state"] = "CANDIDATE"
+        receipt.update(state="CANDIDATE", stage="ai_mesh")
     except (OSError, ProduceError, ValueError, subprocess.SubprocessError) as exc:
         receipt["error"] = str(exc)
         if isinstance(exc, gpu.GPUQueueTimeout):
@@ -327,12 +371,10 @@ def finish(work_id, source_id, run_id, *, mode="vertex", target_tris=50000, text
     """Create a new candidate from a verified GLB using Blender on the CPU."""
     _finish_parameters(mode, target_tris, texture_size, image, camera, voxel_size, quad_faces)
     source_run, source = _read(work_id, source_id)
-    if source["state"] not in {"CANDIDATE", "DIRECTOR_ADOPTED", "USER_ACCEPTED"}:
-        raise ProduceError("Only a completed mesh can be finished")
-    source_mesh = file_in_run(source_run, MESH_FILE)
+    source_mesh = _confirmed_asset(source_run, source)
+    if source_mesh.suffix != ".glb":
+        raise ProduceError("Mesh finish takes a GLB. Use mesh checkpoint for Blender asset stages")
     checksum = source["sha256"]
-    if not source_mesh.is_file() or sha256(source_mesh) != checksum:
-        raise ProduceError("Source mesh hash changed")
     if image is not None:
         image = image.resolve(strict=True)
         camera = camera.resolve(strict=True)
@@ -388,7 +430,7 @@ def finish(work_id, source_id, run_id, *, mode="vertex", target_tris=50000, text
             receipt["preview_sha256"] = _preview(run, output)
         except (OSError, ProduceError, subprocess.SubprocessError) as exc:
             receipt["preview_error"] = str(exc)
-        receipt["state"] = "CANDIDATE"
+        receipt.update(state="CANDIDATE", stage="uv_pbr")
     except (OSError, ProduceError, ValueError, IndexError, KeyError, struct.error, subprocess.SubprocessError) as exc:
         receipt["error"] = str(exc)
         raise
@@ -397,19 +439,16 @@ def finish(work_id, source_id, run_id, *, mode="vertex", target_tris=50000, text
     return receipt
 
 
-def _pin(work_id, object_id, mesh, checksum, generator):
-    scene_plan._validate_shape(object_id, scene_plan._ID, "scene object ID")
-    folder = work.manifest_path(work_id).parent
-    path = work.external_path(folder, "scene-assets.json")
-    entries = json.loads(path.read_bytes()) if path.exists() else {}
-    if not isinstance(entries, dict):
-        raise ProduceError("scene-assets.json must map object IDs to asset entries")
-    target = f"assets/ai3d/{checksum}.glb"
-    entry = {"path": target, "source": generator.get("model_repository", generator["name"]),
-             "license": generator.get("license", "external-plugin"), "sha256": checksum}
-    if object_id in entries and entries[object_id] != entry:
-        raise ProduceError("The scene object already has a pinned asset")
-    destination = work.external_path(folder, target)
+def _asset_entry(mesh, checksum, generator, collection=None):
+    return {"path": f"assets/ai3d/{checksum}{mesh.suffix}",
+            "source": generator.get("model_repository", generator["name"]),
+            "license": generator.get("license", "external-plugin"), "sha256": checksum,
+            **({"collection": collection} if collection else {})}
+
+
+def _publish_bytes(folder, mesh, entry):
+    checksum = entry["sha256"]
+    destination = work.external_path(folder, entry["path"])
     if not destination.is_file():
         destination.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as temporary:
@@ -423,6 +462,125 @@ def _pin(work_id, object_id, mesh, checksum, generator):
             stage.unlink(missing_ok=True)
     if sha256(destination) != checksum:
         raise ProduceError("Pinned asset hash changed")
+
+
+@director_providers.exclusive
+def checkpoint(work_id, run_id, stage, *, source_id=None, source=None, collection=None,
+               license_id=None, operation=None, rig_file=None):
+    """Save authored geometry or perform a targeted supported Blender operation into a new candidate."""
+    if stage not in STAGES or (source is None and source_id is None):
+        raise ProduceError("A lifecycle stage and source asset are required")
+    if operation not in {None, "rig", "weights"} or (operation is not None and operation != stage):
+        raise ProduceError("Automatic operations are available only at their rig or weights stage")
+    if (rig_file is not None) != (operation == "rig"):
+        raise ProduceError("The rig operation needs a JSON bone map")
+    parent, source_ref = None, {}
+    if source_id is not None:
+        parent_run, parent = _read(work_id, source_id)
+        verified = _confirmed_asset(parent_run, parent)
+        source_ref = {"id": source_id, "sha256": parent["sha256"], "version": asset_version(parent)}
+        if source is None:
+            source = verified
+    if not isinstance(source, Path):
+        raise ProduceError("Use a local asset path")
+    source = source.resolve(strict=True)
+    if source.suffix.lower() not in {".glb", ".blend"} or not source.is_file():
+        raise ProduceError("A packed .blend or self-contained .glb asset is required")
+    collection = collection or (parent or {}).get("collection") or ("Asset" if source.suffix.lower() == ".glb" else None)
+    if not isinstance(collection, str) or not collection.strip() or len(collection.encode()) > 63:
+        raise ProduceError("Specify the collection to stage from the Blender asset")
+    if source_id is not None and source == verified and collection != (parent.get("collection") or collection):
+        raise ProduceError("Use the source receipt's collection for that immutable asset")
+    if source_id is not None and source == verified:
+        generator = parent["generator"]
+    else:
+        if not isinstance(license_id, str) or not license_id.strip():
+            raise ProduceError("Declare the third-party or project license for the input asset")
+        generator = {"name": "blender-authored", "license": license_id.strip()}
+    source_sha = sha256(source)
+    if source_id is not None and source == verified and source_sha != parent["sha256"]:
+        raise ProduceError("Mesh source changed after verifying the parent")
+    run = asset_run(work_id, run_id)
+    worker = Path(__file__).with_name("mesh_stage_worker.py")
+    blender = work.configured_tools(["blender"])["blender"]
+    run.mkdir(parents=True)
+    receipt = {"schema": SCHEMA, "purpose": "ASSET_3D", "id": run_id, "work": work_id,
+               "artifact": BLEND_FILE, "collection": collection, "stage": stage, "state": "FAILED",
+               "generator": generator, "events": [], "source": {"path": str(source), "sha256": source_sha,
+                                                                  **({"parent": source_ref} if parent else {})},
+               "worker_sha256": sha256(worker)}
+    if parent is not None:
+        receipt["source_id"] = source_id
+    try:
+        with tempfile.TemporaryDirectory(dir=run) as temporary:
+            staging = Path(temporary)
+            input_path = staging / ("source" + source.suffix.lower())
+            shutil.copyfile(source, input_path)
+            if sha256(input_path) != source_sha:
+                raise ProduceError("Mesh source changed while staging")
+            output_path, metrics = staging / BLEND_FILE, staging / "worker.json"
+            command = [blender, "--background", "--factory-startup", "--disable-autoexec", "--python-exit-code", "1",
+                       "--python", str(worker), "--", str(input_path), collection, stage, str(output_path), str(metrics)]
+            if operation:
+                command.append(operation)
+            if rig_file:
+                rig_path = staging / "bones.json"
+                rig_path.write_bytes(rig_file.read_bytes())
+                receipt["bone_map_sha256"] = sha256(rig_path)
+                command.append(str(rig_path))
+            start = time.monotonic()
+            receipt["exit_code"] = run_process(plugins.Plan(command, run), run)
+            receipt["metrics"] = {"wall_s": time.monotonic() - start}
+            if receipt["exit_code"]:
+                raise ProduceError(f"Blender asset checkpoint failed; see {run / 'worker.log'}")
+            receipt["worker_metrics"] = json.loads(metrics.read_bytes())
+            receipt["sha256"] = sha256(output_path)
+            output_path.replace(artifact(run, receipt))
+        receipt["state"] = "CANDIDATE"
+    except (OSError, ValueError, ProduceError, subprocess.SubprocessError) as exc:
+        receipt["error"] = str(exc)
+        raise
+    finally:
+        write_json(run / "receipt.json", receipt)
+    return receipt
+
+
+@director_providers.exclusive
+def rollback(work_id, source_id, run_id):
+    """Restore an earlier revision as a new candidate; adoption and acceptance still apply."""
+    old_run, old = _read(work_id, source_id)
+    old_path = _confirmed_asset(old_run, old)
+    run = asset_run(work_id, run_id)
+    run.mkdir(parents=True)
+    receipt = {key: old[key] for key in ("schema", "purpose", "work", "generator", "sha256",
+                                        "stage", "artifact", "collection", "geometry", "worker_metrics") if key in old}
+    receipt.update(id=run_id, state="FAILED", events=[], source_id=source_id,
+                   source={"action": "rollback", "sha256": old["sha256"], "version": asset_version(old)})
+    try:
+        path = artifact(run, receipt)
+        shutil.copyfile(old_path, path)
+        if sha256(path) != old["sha256"]:
+            raise ProduceError("Historical asset changed during rollback")
+        receipt["state"] = "CANDIDATE"
+    except (OSError, ProduceError) as exc:
+        receipt["error"] = str(exc)
+        raise
+    finally:
+        write_json(run / "receipt.json", receipt)
+    return receipt
+
+
+def _pin(work_id, object_id, mesh, checksum, generator, collection=None):
+    scene_plan._validate_shape(object_id, scene_plan._ID, "scene object ID")
+    folder = work.manifest_path(work_id).parent
+    path = work.external_path(folder, "scene-assets.json")
+    entries = json.loads(path.read_bytes()) if path.exists() else {}
+    if not isinstance(entries, dict):
+        raise ProduceError("scene-assets.json must map object IDs to asset entries")
+    entry = _asset_entry(mesh, checksum, generator, collection)
+    if object_id in entries and entries[object_id] != entry:
+        raise ProduceError("The scene object already has a pinned asset")
+    _publish_bytes(folder, mesh, entry)
     return entry, path, {**entries, object_id: entry} if object_id not in entries else None
 
 
@@ -431,9 +589,7 @@ def decide(work_id, run_id, action, actor, object_id=None):
     if not actor.strip() or action not in {"adopt", "accept"}:
         raise ProduceError("A valid mesh decision and actor are required")
     run, receipt = _read(work_id, run_id)
-    mesh = file_in_run(run, MESH_FILE)
-    if not mesh.is_file() or sha256(mesh) != receipt.get("sha256"):
-        raise ProduceError("Candidate mesh hash changed")
+    mesh = _confirmed_asset(run, receipt)
     state = receipt["state"]
     if action == "adopt" and state not in {"CANDIDATE", "DIRECTOR_ADOPTED"}:
         raise ProduceError("Only a candidate can be adopted")
@@ -443,8 +599,14 @@ def decide(work_id, run_id, action, actor, object_id=None):
     if object_id is not None:
         if action != "accept":
             raise ProduceError("Only an accepted mesh can be pinned")
-        entry, path, publish = _pin(work_id, object_id, mesh, receipt["sha256"], receipt["generator"])
+        entry, path, publish = _pin(work_id, object_id, mesh, receipt["sha256"], receipt["generator"],
+                                    receipt.get("collection"))
         receipt.setdefault("pinned", {})[object_id] = entry
+    if action == "accept" and "stage" in receipt:
+        version = _asset_entry(mesh, receipt["sha256"], receipt["generator"], receipt.get("collection"))
+        if object_id is None:
+            _publish_bytes(work.manifest_path(work_id).parent, mesh, version)
+        receipt["asset"] = version
     next_state = {"adopt": "DIRECTOR_ADOPTED", "accept": "USER_ACCEPTED"}[action]
     if state != next_state:
         receipt["state"] = next_state
@@ -483,6 +645,20 @@ def main(argv=None):
     remesh = process.add_mutually_exclusive_group()
     remesh.add_argument("--voxel-size", type=float)
     remesh.add_argument("--quad-faces", type=int)
+    save = commands.add_parser("checkpoint", help="驗證並保存新的 Blender 素材階段")
+    save.add_argument("work")
+    save.add_argument("stage", choices=STAGES)
+    save.add_argument("--run", required=True)
+    save.add_argument("--source", help="來源素材收據 ID")
+    save.add_argument("--input", type=Path, help="既有 .blend 或 .glb 檔案")
+    save.add_argument("--collection", help="Blender 資產集合名稱")
+    save.add_argument("--license", dest="license_id", help="本機來源素材的實際授權")
+    save.add_argument("--operation", choices=("rig", "weights"))
+    save.add_argument("--bones", type=Path, help="依資產座標指定骨架的 JSON")
+    restore = commands.add_parser("rollback", help="將歷史資產復原為新的候選版本")
+    restore.add_argument("work")
+    restore.add_argument("source")
+    restore.add_argument("--run", required=True)
     for action, description in (
         ("adopt", "記錄導演採納"),
         ("accept", "記錄使用者驗收並可指定要替換的物件"),
@@ -506,6 +682,12 @@ def main(argv=None):
             result = finish(args.work, args.source, args.run, mode=args.mode, target_tris=args.target_tris,
                             texture_size=args.texture_size, image=args.image, camera=args.camera,
                             voxel_size=args.voxel_size, quad_faces=args.quad_faces)
+        elif args.action == "checkpoint":
+            result = checkpoint(args.work, args.run, args.stage, source_id=args.source, source=args.input,
+                                collection=args.collection, license_id=args.license_id,
+                                operation=args.operation, rig_file=args.bones)
+        elif args.action == "rollback":
+            result = rollback(args.work, args.source, args.run)
         elif args.action in {"adopt", "accept"}:
             result = decide(args.work, args.run, args.action, args.actor, getattr(args, "object", None))
         elif args.action == "cancel":

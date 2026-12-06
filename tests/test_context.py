@@ -33,6 +33,30 @@ class ContextTests(unittest.TestCase):
         self.assertEqual(context_refs.resolve("shot:lantern/missing") ["status"], "MISSING")
         self.assertEqual(context_refs.resolve("research:R19")["status"], "OK")
 
+    def test_revision_uses_only_current_shot_bound_geometry(self):
+        from clapperboard import context_compile, theater
+        from clapperboard.produce import ProduceError
+
+        pin = "1" * 64
+        ref = "evidence:lantern/take-001/wide/geometry"
+        proof = {"status": "CURRENT", "edit_frame": 5, "source_rgb_sha256": "2" * 64,
+                 "objects": {"board": {"bounds_xyxy": [0.1, 0.2, 0.8, 0.9], "in_frustum_vertices": 20,
+                                       "ray_visible_fraction": 0.25}},
+                 "controls": {"masks": {"board": {"path": "private.png", "sha256": "3" * 64}}}}
+        self.shots[0]["subject_id"] = "board"
+        visual.save(self.board, {"shots": self.shots})
+        with patch.object(theater, "read", return_value={"status": "OK", "sha256": pin, "value": proof}) as read:
+            packet = context_compile.compile_context("lantern", "wide", "revise", evidence_take="take-001")
+            read.assert_called_once_with(ref)
+            self.assertIn(f"{ref}@{pin}", packet["references"])
+            evidence = packet["context"]["geometry_evidence"]
+            self.assertEqual(evidence["objects"]["board"]["ray_visible_fraction"], 0.25)
+            self.assertTrue(evidence["objects"]["board"]["has_cryptomatte"])
+            self.assertNotIn("private.png", json.dumps(evidence))
+            proof["status"] = "STALE"
+            with self.assertRaisesRegex(ProduceError, "no current geometry evidence"):
+                context_compile.compile_context("lantern", "wide", "revise", evidence_take="take-001")
+
     def test_lesson_verification_requires_matching_unicode_data(self):
         import unicodedata
         from clapperboard import context_compile, context_refs

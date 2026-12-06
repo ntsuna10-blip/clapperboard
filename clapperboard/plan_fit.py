@@ -865,9 +865,9 @@ def _prior_local_fit(work_id, receipt_key):
 def review(work_id, take, *, candidate_set="anchor-candidates", previous_review=None):
     spec = work.manifest(work_id)
     selection = director_providers.selection(spec)
-    local = director_providers.Session(spec).task_provider("art_review") == director_providers.BASALT
-    if not local and not director_providers.is_antigravity(selection, selection["provider"]):
-        raise ValueError("Fitted visual review requires local Qwen4 or the selected Antigravity director")
+    route = director_providers.Session(spec).route("art_review")
+    local = route["provider"] == director_providers.BASALT
+    antigravity = director_providers.is_antigravity(selection, route["provider"])
     if previous_review is not None and not local:
         raise ValueError("--previous-review requires local Qwen4")
     prior = _prior_local_fit(work_id, previous_review) if previous_review is not None else None
@@ -942,10 +942,14 @@ def review(work_id, take, *, candidate_set="anchor-candidates", previous_review=
         )
     schema = review_schema(("fit", *candidates), body["shots"])
     instruction_hash = visual.digest(instruction.encode("utf-8"))
-    transport = "basalt-inline-base64/3" if local else "print/work-resources/normalized-paths/retry-once"
+    transport = ("basalt-inline-base64/3" if local else "print/work-resources/normalized-paths/retry-once"
+                 if antigravity else "provider-inline-images")
+    # Preserve reviewed evidence and existing one-attempt protection when the transport did not change.
+    legacy_provider = director_providers.Session(spec).task_provider("art_review")
     key = director_receipts.key(work_id, "art_review", {
         "fit_sha256": fit_ref["sha256"], "take": take, "images": images,
         "director": selection, "schema": schema, "transport": transport,
+        **({"stage_provider": route} if route["provider"] != legacy_provider or not (local or antigravity) else {}),
         "art_direction_sha256": art_direction.version_hash(direction), "instruction_sha256": instruction_hash,
         "rubric": rubric,
         **({"previous_fit_review": prior} if prior is not None else {}),
@@ -953,7 +957,7 @@ def review(work_id, take, *, candidate_set="anchor-candidates", previous_review=
     if cached := director_receipts.load(work_id, key):
         return cached["report"] | {"result": cached["plan"]}
     folder = director_receipts.attempt_directory(work_id, key)
-    if not local and folder.exists() and any(folder.glob("agy-*/stdout.ndjson")):
+    if antigravity and folder.exists() and any(folder.glob("agy-*/stdout.ndjson")):
         raise ProduceError(f"Review already attempted; inspect director evidence {key}")
     request = {"messages": [{"role": "system", "content": instruction},
                             {"role": "user", "content": json.dumps(body, ensure_ascii=False, separators=(",", ":"))}],
@@ -984,10 +988,10 @@ def review(work_id, take, *, candidate_set="anchor-candidates", previous_review=
                     raise ValueError(f"{label}: review must identify one valid shot, a region, and a concrete change")
 
     try:
-        result = session.perform("art_review", request, schema, primary_only=not local, validate=validate)
+        result = session.perform("art_review", request, schema, stage="art_review", validate=validate)
         if sha256(sheet) != source_sheet_hash:
             raise ProduceError("Pilot contact sheet changed during review")
-        if local:
+        if session.last_provider.get("name") == director_providers.BASALT:
             sent = session.last_provider.get("sent_images", {})
             if set(sent) != set(images) or any(sent[label]["source_sha256"] != item["sha256"] for label, item in images.items()):
                 raise ProduceError("Local Qwen4 did not receive every required image")
@@ -996,9 +1000,11 @@ def review(work_id, take, *, candidate_set="anchor-candidates", previous_review=
                                   retry,
                                   getattr(exc, "reason", "invalid_response"),
                                   context={"failure": str(exc)[:500],
-                                           **({"provider": session.last_provider} if local else {})})
+                                           "stage_providers": session.stage_routes,
+                                           **({"provider": session.last_provider} if session.last_provider else {})})
         raise
     report = {"work": work_id, "take": take, "key": key, "director": session.receipt(), "evidence": images,
+              "stage_providers": session.stage_routes,
               "source_contact": {"path": str(sheet), "sha256": source_sheet_hash},
               "fit_sha256": fit_ref["sha256"], "anchors": candidates,
               "art_direction_sha256": art_direction.version_hash(direction),

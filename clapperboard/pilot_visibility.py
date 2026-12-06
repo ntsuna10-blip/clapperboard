@@ -1,4 +1,4 @@
-"""Bind a storyboard shot's observed pixels and Basalt verdict to the same pilot still."""
+"""Bind a storyboard shot's observed pixels and director verdict to the same pilot still."""
 import argparse
 from copy import deepcopy
 import json
@@ -123,7 +123,7 @@ def _measure(run, config, frame, blender, *, prior, cached_only, options):
 
 
 def inspect(work_id, take, run, config, spec, blender, *, shot_ids=None, cached_only=False, observed_only=False,
-            intent=None):
+            intent=None, geometry_passes=False, depth_range=None):
     from clapperboard import retained_shots
 
     identity = config["plugins"]["renderer"]
@@ -166,12 +166,17 @@ def inspect(work_id, take, run, config, spec, blender, *, shot_ids=None, cached_
         bounds = {}
         check_assets = any("asset" in obj and obj.get("camera_space") != "visible_interior" for obj in origin_plan["objects"])
         options = {"asset_bounds": bounds} if check_assets else {}
+        passes = {}
+        if geometry_passes:
+            options.update(passes=passes, depth_range=depth_range)
         observations = _measure(run, config, frame, blender, prior=prior, cached_only=cached_only, options=options)[name]
         if check_assets:
             geometry_visibility.require_asset_clearance(origin_plan, authored, bounds[name])
         measured = passed(observations, targets)
         report[name] = {"subjects": observations, "thresholds": targets, "observed_pass": measured,
                         "frame": frame["frame"], "rgb_sha256": frame["sha256"]}
+        if geometry_passes:
+            report[name]["geometry_passes"] = passes[name]
         if observed_only:
             continue
         if prior is not None:
@@ -182,26 +187,23 @@ def inspect(work_id, take, run, config, spec, blender, *, shot_ids=None, cached_
             evidence = {"pilot": {"path": frame["path"], "sha256": frame["sha256"]}}
             session = director_providers.Session(spec, timeout=180,
                 progress_dir=director_receipts.attempt_directory(work_id, key))
-            if session.task_provider("vision") != director_providers.BASALT:
-                raise ProduceError("Pilot visibility requires the local Qwen4 vision provider")
             body = {"shot": name, "description": authored["description"], "subjects": list(frame["subjects"])}
             request = {"messages": [{"role": "system", "content": INSTRUCTION},
                                     {"role": "user", "content": json.dumps(body, ensure_ascii=False)}],
                        "review_images": evidence, "schema_name": TASK, "gpu_wait_seconds": 180,
                        "max_tokens": 320, "no_thinking": True}
-            result = session.perform("vision", request, VERDICT)
+            result = session.perform("vision", request, VERDICT, stage="shot_review")
             provenance = session.last_provider
-            if provenance.get("name") != director_providers.BASALT or (
-                    provenance.get("sent_images", {}).get("pilot", {}).get("source_sha256") != frame["sha256"]):
-                raise ProduceError("Qwen4 did not receive the verified representative frame")
+            if provenance.get("sent_images", {}).get("pilot", {}).get("source_sha256") != frame["sha256"]:
+                raise ProduceError("The director did not receive the verified representative frame")
             receipt = director_receipts.save(work_id, key, TASK, result, {
                 "input_sha256": digest(inputs), "take": take, "shot": name, "frame": frame["frame"],
-                "rgb_sha256": frame["sha256"], "provenance": provenance}, create_only=True)
+                "rgb_sha256": frame["sha256"], "provenance": provenance,
+                "stage_providers": session.stage_routes}, create_only=True)
         proof = receipt["report"]
         scene_plan._validate_shape(receipt["plan"], VERDICT, "pilot verdict")
         if (receipt["task"] != TASK or proof.get("input_sha256") != digest(inputs)
-                or proof.get("provenance", {}).get("name") != director_providers.BASALT
-                or proof["provenance"].get("sent_images", {}).get("pilot", {}).get("source_sha256") != frame["sha256"]):
+                or proof.get("provenance", {}).get("sent_images", {}).get("pilot", {}).get("source_sha256") != frame["sha256"]):
             raise ProduceError(f"{name}: stale or mismatched pilot review")
         report[name].update(receipt=key, vision=receipt["plan"],
                             accepted=measured and receipt["plan"]["decision"] == "ADOPT")
@@ -279,14 +281,15 @@ def require(work_id, take, run, config, spec, blender):
 
 
 @director_providers.exclusive
-def review(work_id, take, shots=None, observed_only=False, intent=None):
+def review(work_id, take, shots=None, observed_only=False, intent=None, *, geometry_passes=False, depth_range=None):
     spec = work.manifest(work_id)
     run = work.run_dir(work_id, take)
     config = shot_review.configuration(run) if intent is not None else work.renderer_config(run, spec)
     if not (run / "pilot-reel.job.json").is_file() or not required(pinned_plan(config["plugins"]["renderer"])):
         raise ProduceError("Run a storyboard pilot with named visibility subjects first")
     return inspect(work_id, take, run, config, spec, work.configured_tools(["blender"])["blender"],
-                   shot_ids=shots, observed_only=observed_only, intent=intent)
+                   shot_ids=shots, observed_only=observed_only, intent=intent,
+                   geometry_passes=geometry_passes, depth_range=depth_range)
 
 
 def main(argv=None):
@@ -298,20 +301,28 @@ def main(argv=None):
     parser.add_argument("--observed-only", action="store_true", help="只量測遮罩與對比，供導演擬合使用")
     parser.add_argument("--control-take", help="生成影像試拍所對應的已覆審 Blender 控制試拍")
     parser.add_argument("--intent", type=Path, help="以綁定原分鏡雜湊的導演門檻比較既有試拍")
+    parser.add_argument("--passes", action="store_true", help="輸出 Blender 幾何 EXR、控制圖、骨架與射線可見率")
+    parser.add_argument("--depth-range", nargs=2, metavar=("NEAR", "FAR"), type=float,
+                        help="指定深度控制圖的近遠界（場景單位）")
     args = parser.parse_args(argv)
+    if args.passes and not args.observed_only:
+        parser.error("--passes requires --observed-only")
+    if args.depth_range and not args.passes:
+        parser.error("--depth-range requires --passes")
     from clapperboard import image_first
 
     try:
         if (image_first.batch_directory(args.work, args.take) / "request.json").is_file():
-            if args.intent:
-                parser.error("--intent applies to Blender pilots")
+            if args.intent or args.passes:
+                parser.error("--intent and --passes apply to Blender pilots")
             rows = image_first.review_visibility(args.work, args.take, shots=args.shot,
                         observed_only=args.observed_only, control_take=args.control_take)
         else:
             if args.control_take:
                 parser.error("--control-take applies to image-first pilots")
             intent = json.loads(args.intent.read_bytes()) if args.intent else None
-            rows = review(args.work, args.take, args.shot, args.observed_only, intent)
+            rows = review(args.work, args.take, args.shot, args.observed_only, intent,
+                          geometry_passes=args.passes, depth_range=args.depth_range)
     except (OSError, ValueError, ProduceError) as exc:
         parser.exit(1, f"{exc}\n")
     print(json.dumps(rows, indent=2, ensure_ascii=False))

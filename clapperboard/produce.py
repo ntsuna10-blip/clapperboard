@@ -427,6 +427,26 @@ class Run:
         except Exception:
             pass
 
+    @staticmethod
+    def _index_delivery(path: Path, evidence=None, *, take=None) -> None:
+        if os.getenv("CLAPPERBOARD_AUTO_KNOWLEDGE") == "0":
+            return
+        import logging
+        from clapperboard import operational_knowledge
+
+        try:
+            if take is not None:
+                from clapperboard import work
+
+                evidence = {}
+                for name in ("render.launch.json", "render_config.json", "image-first.receipt.json"):
+                    source = work.external_path(take, name)
+                    if source.is_file():
+                        evidence[source] = sha256(source)
+            operational_knowledge.index_delivery(path, evidence=evidence)
+        except (OSError, ValueError, KeyError, TypeError, ProduceError, subprocess.SubprocessError) as exc:
+            logging.getLogger(__name__).warning("Could not index the published delivery: %s", exc)
+
     def _reusable_receipt(self, path: Path, v: dict) -> bool:
         try:
             saved = json.loads(path.read_text(encoding="utf-8"))
@@ -513,8 +533,92 @@ class Run:
                 if type(self).receipt is not Run.receipt:
                     self._archive_receipt(path)
                 return path
+            except (ProduceError, OSError, ValueError, subprocess.SubprocessError) as exc:
+                from clapperboard import operational_knowledge
+
+                operational_knowledge.note_failure("produce", exc, work_id=self.job.get("work"))
+                raise
             finally:
                 lock.unlink(missing_ok=True)
+
+
+WORK_STAGES = ("direct", "pilot", "review", "render", "deliver")
+
+
+def produce_work(work_id, take, stage, update, *, music=None):
+    """Run the existing production stages for a Studio or CLI take."""
+    from clapperboard import assemble, diagnose, director, director_receipts, image_first, pilot_visibility, plugins, shot_review, work
+
+    def review_pilot():
+        spec = work.manifest(work_id)
+        run = work.run_dir(work_id, take)
+        config = work.renderer_config(run, spec)
+        renderer = config["plugins"]["renderer"]
+        needs_gate = pilot_visibility.required(pilot_visibility.pinned_plan(renderer))
+        if needs_gate and not diagnose.probe_image_analysis()["available"]:
+            raise ProduceError("試拍審查需要 NumPy 與 Pillow。請使用含影像分析元件的安裝包，或安裝拍板的 [analysis] 選配。")
+        verdicts = pilot_visibility.review(work_id, take) if needs_gate else {}
+        for shot in renderer["shots"]:
+            name = shot["id"]
+            if needs_gate and not verdicts.get(name, {}).get("accepted"):
+                reason = verdicts.get(name, {}).get("vision", {}).get("reason", "主體可見度未達要求")
+                raise ProduceError(f"鏡頭 {name} 需要修改：{reason}")
+            if shot_review.accepted(run, config, work_id, take, name):
+                continue
+            evidence = verdicts.get(name, {}).get("receipt")
+            decision = director_receipts.load(work_id, evidence) if evidence else None
+            provider = (decision or {}).get("report", {}).get("provenance", {}).get("name")
+            if not provider:
+                raise ProduceError(f"鏡頭 {name} 尚未採納，請在 Studio 審閱試拍。")
+            shot_review.review(work_id, take, name, provider, "adopt",
+                               note=f"試拍覆審收據 {evidence}", respect_lock=True)
+
+    start = WORK_STAGES.index(stage)
+    if start == 0:
+        update("direct")
+        spec = work.manifest(work_id)
+        if work.renderer_name(spec) != plugins.STORYBOARD:
+            result = director.direct(work_id, timeout=180)
+            if work.renderer_name(work.manifest(work_id)) != plugins.STORYBOARD:
+                raise ProduceError(result.get("error") or "AI 導演尚未完成分鏡。")
+    if start <= 2:
+        update("pilot" if start <= 1 else "review")
+        image_first_take = image_first.prepare_production(work_id, take)
+        if start <= 1 and not image_first_take:
+            work.pilot(work_id, take)
+        update("review")
+        if not image_first_take:
+            review_pilot()
+    if start <= 3:
+        update("render")
+        current = work.status(work_id, take)
+        if current["state"] != "REVIEW_REQUIRED" and not current.get("pid"):
+            work.render(work_id, take)
+        while True:
+            current = work.status(work_id, take)
+            if current["state"] == "REVIEW_REQUIRED":
+                break
+            if current["state"] not in {"RUNNING", "QUEUED"} or not current.get("pid"):
+                raise ProduceError(current.get("first_error") or f"渲染已停止（{current['state']}）")
+            update("render", frames=current.get("progress", {}).get("frames"), queued=current["state"] == "QUEUED")
+            time.sleep(2)
+    update("deliver")
+    motion_reviews = image_first.review_production(work_id, take)
+    report, cut, pins = assemble.prepare_shots(work_id, take, music, None)
+    if not report["ready"]:
+        pending = [f"{row['id']}：{row.get('issue') or row['status']}" for row in report["shots"]
+                   if row["status"] != "APPROVED"]
+        raise ProduceError("有鏡頭尚未通過交付檢查：" + "、".join(pending))
+    if motion_reviews:
+        evidence = cut.setdefault("director", {}).setdefault("motion_reviews", {})
+        for shot, key in motion_reviews.items():
+            path = director_receipts.attempt_directory(work_id, key) / "receipt.json"
+            checksum = sha256(path)
+            if not director_receipts.load(work_id, key) or sha256(path) != checksum:
+                raise ProduceError(f"鏡頭 {shot} 的動態覆審收據已變更。請重新審閱後交付。")
+            evidence[shot] = {"key": key, "sha256": checksum}
+            pins[path] = checksum
+    return assemble.deliver(work_id, cut, pins)
 
 
 def main(argv=None, *, delegated_commands=None) -> int:
@@ -586,6 +690,7 @@ def main(argv=None, *, delegated_commands=None) -> int:
                                help="每次模型請求逾時秒數（預設 %(default)s）")
     direct_parser.add_argument("--library", type=Path, help="視覺知識索引目錄")
     direct_parser.add_argument("--shot", help="只重寫指定的未鎖定鏡頭")
+    direct_parser.add_argument("--evidence-take", help="單鏡修訂時沿用指定試拍的已驗證幾何證據")
     direct_parser.add_argument("--note", default="", help="單鏡修改指示")
     direct_parser.add_argument("--adopted-plan", type=Path, help="用已核准的場景計畫建景，略過導演供應者")
     direct_parser.add_argument("--art-recovery", type=Path, help="依已採納的回收收據請主導演合併設計分鏡與定錨")
@@ -674,6 +779,8 @@ def main(argv=None, *, delegated_commands=None) -> int:
                 options["fit_director_evidence"] = a.fit_director_evidence
             if a.fit_visibility:
                 options["fit_visibility"] = a.fit_visibility
+            if a.evidence_take:
+                options["evidence_take"] = a.evidence_take
             out = director.direct(a.work, endpoint, a.timeout, a.library, shot=a.shot, note=note, premise=premise,
                                   **options)
         else:
@@ -698,6 +805,10 @@ def main(argv=None, *, delegated_commands=None) -> int:
                        work.render(a.work, a.take, a.from_take, a.frames) if a.cmd == "render" else
                        getattr(work, a.cmd)(a.work, a.take))
     except (ProduceError, OSError, KeyError, ValueError, subprocess.SubprocessError) as e:
+        if a.cmd != "status":
+            from clapperboard import operational_knowledge
+
+            operational_knowledge.note_failure("produce", e, work_id=getattr(a, "work", None))
         print(f"FAILED: {e}", file=sys.stderr)
         return 1
     print(json.dumps(out, ensure_ascii=False, indent=2))

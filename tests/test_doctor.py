@@ -20,6 +20,63 @@ def _listener():
 
 
 class TestDoctorProbes(unittest.TestCase):
+    def test_optional_models_prefer_shared_bundles_and_keep_legacy_readable(self):
+        from clapperboard import ace_step, dependencies, observed_worker, visual
+        from clapperboard.produce import sha256
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            runtime = root / "runtime"
+            primary = root / "models"
+            ace = runtime / "ace-step-1.5"
+            run = root / "run"
+            run.mkdir()
+
+            def file(path, data=b"fixture"):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+                return path
+
+            for relative in ace_step.RUNTIME_FILES:
+                file(ace / relative)
+            python = file(runtime / "observed-python/python.exe")
+            weights = {"model/weights.safetensors": sha256(file(ace / "checkpoints/model/weights.safetensors"))}
+            name = "sam2.1-hiera-tiny"
+            legacy = runtime / "observed-models"
+            relative = "sam2.1-hiera-tiny/model.safetensors"
+            observed_weight = file(legacy / relative)
+            manifest = json.dumps({"files": {observed_weight.name: sha256(observed_weight)}}).encode()
+            pin = sha256(file(legacy / name / "provenance.json", manifest))
+
+            with (patch.dict(os.environ, {"CLAPPERBOARD_MODELS": str(primary)}),
+                  patch.object(visual, "RUNTIME", runtime / "comfy"),
+                  patch.object(ace_step, "RUNTIME", ace),
+                  patch.object(ace_step, "WEIGHTS", weights),
+                  patch.object(observed_worker, "PINS", {name: pin})):
+                self.assertEqual(dependencies.observed_runtime(visual.RUNTIME), (python, legacy))
+                self.assertEqual(ace_step.checkpoint_root(), ace / "checkpoints")
+                self.assertTrue(diagnose.probe_observed(verify_weights=True)["available"])
+                self.assertFalse(primary.exists())
+                shared_ace = primary / "ace-step"
+                shared_observed = primary / "observed"
+                shared_ace.mkdir(parents=True)
+                self.assertEqual(ace_step.checkpoint_root(), ace / "checkpoints")
+                file(shared_ace / next(iter(weights)))
+                file(shared_observed / relative)
+                file(shared_observed / name / "provenance.json", manifest)
+                self.assertEqual(dependencies.observed_runtime(visual.RUNTIME), (python, shared_observed))
+                self.assertEqual(ace_step.verify()["checkpoint_root"], str(shared_ace))
+                self.assertEqual(Path(dependencies._ace_slots()["weight_0"]["root"]), shared_ace)
+                self.assertTrue(diagnose.probe_sound(verify_weights=True)["available"])
+                self.assertTrue(diagnose.probe_observed(verify_weights=True)["available"])
+                plan = ace_step.plan({}, run, "generate", {"prompt": "fixture", "duration": 10, "seed": 1})
+                self.assertEqual(plan["env"]["ACESTEP_CHECKPOINTS_DIR"], str(shared_ace))
+                self.assertIn(shared_ace.as_posix(), (run / "cue.toml").read_text(encoding="utf-8"))
+                file(shared_ace / next(iter(weights)), b"tampered")
+                file(shared_observed / relative, b"tampered")
+                self.assertFalse(diagnose.probe_sound(verify_weights=True)["available"])
+                self.assertFalse(diagnose.probe_observed(verify_weights=True)["available"])
+
     def test_paths_use_checkout_defaults_and_explicit_overrides(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -66,6 +123,202 @@ class TestDoctorProbes(unittest.TestCase):
             self.assertEqual(verified["weights"][image_weight.relative_to(root).as_posix()]["sha256_status"],
                              "computed_unpinned")
             self.assertFalse(verified["profiles"]["krea2"]["available"])
+
+    def test_doctor_accepts_the_same_local_variant_as_the_resolver(self):
+        from clapperboard import dependencies
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            comfy = root / "comfy"
+            comfy.mkdir()
+            (comfy / "main.py").write_text("", encoding="utf-8")
+            python = root / "python"
+            python.write_bytes(b"")
+            weight = root / "diffusion_models/variant.safetensors"
+            weight.parent.mkdir(parents=True)
+            weight.write_bytes(b"variant!!")
+            candidate = dependencies._candidate(
+                "probe-local-variant", "comfyui", "test", "https://example.invalid",
+                lambda: {"unet": [
+                    {"path": "diffusion_models/variant.safetensors", "size": 8, "sha256": "0" * 64},
+                    {"path": "diffusion_models/variant.safetensors", "size": 9, "local_only": True,
+                     "license_status": "UNRESOLVED"},
+                ]})
+            capabilities = {**dependencies.CAPABILITIES, "probe_local": (candidate,)}
+            hw = {"vram_total_mib": 99999, "ram_total_mib": 99999}
+            with (patch.dict(os.environ, {"CLAPPERBOARD_MODELS": str(root)}),
+                  patch.object(dependencies, "CAPABILITIES", capabilities),
+                  patch("clapperboard.comfy_locate.configured", return_value=(comfy, python)),
+                  patch("clapperboard.ace_step.RUNTIME", root / "ace")):
+                doctor = diagnose.probe_models(verify_hash=True, hw=hw)
+                resolved = dependencies.resolve("probe_local", hw=hw, _check_sources=False)
+            entry = doctor["weights"]["diffusion_models/variant.safetensors"]
+            self.assertTrue(resolved["ready"])
+            self.assertEqual(doctor["profiles"]["probe-local-variant"]["available"], resolved["ready"])
+            self.assertEqual(doctor["capabilities"]["probe_local"]["status"], "READY")
+            self.assertEqual(entry["source"], "local_variant")
+            self.assertIsNone(entry["expected_sha256"])
+            self.assertEqual(entry["sha256_status"], "computed_unpinned")
+            self.assertEqual(entry["license_status"], "UNRESOLVED")
+            self.assertEqual(resolved["files"]["unet"], str(weight))
+            self.assertEqual(resolved["model_artifacts"]["unet"]["source"], "local_variant")
+
+    def test_probe_models_accepts_flux2_local_variant_and_rejects_unknown_size(self):
+        import hashlib
+        from types import SimpleNamespace
+        from clapperboard import dependencies
+
+        payload = b"x"
+        x_sha = hashlib.sha256(payload).hexdigest()
+        pins = {
+            key: (
+                pin | {"size": len(payload), "sha256": x_sha if pin.get("sha256") else None}
+                if key[0] in ("flux2", "flux3") and key[1] != "vae/flux2-vae.safetensors"
+                else pin
+            )
+            for key, pin in dependencies.UPSTREAM_PINS.items()
+        }
+        with (tempfile.TemporaryDirectory() as tmp,
+              patch.dict(dependencies.UPSTREAM_PINS, pins),
+              patch.object(dependencies, "_evidence_for", return_value=[]),
+              patch("clapperboard.visual.check_model_source")):
+            root = Path(tmp)
+            comfy = root / "comfy"
+            comfy.mkdir()
+            (comfy / "main.py").write_text("", encoding="utf-8")
+            python = root / "python.exe"
+            python.write_bytes(b"")
+            for cid in ("flux2-klein-4b", "flux3-klein-distilled"):
+                cand = next(c for c in dependencies.CAPABILITIES["image_edit"] if c["id"] == cid)
+                for slot, alts in dependencies.candidate_slots(cand).items():
+                    if all(a.get("optional") for a in alts):
+                        continue
+                    target = root / alts[0]["path"]
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(payload)
+            vae_path = root / "vae/flux2-vae.safetensors"
+            orig_stat = Path.stat
+
+            def variant_stat(path, *args, **kwargs):
+                st = orig_stat(path, *args, **kwargs)
+                if path == vae_path:
+                    return SimpleNamespace(st_mode=st.st_mode, st_size=336213556)
+                return st
+
+            hw = {"vram_total_mib": 12227, "ram_total_mib": 65536}
+            with (patch.dict(os.environ, {"CLAPPERBOARD_MODELS": str(root)}),
+                  patch("clapperboard.comfy_locate.configured", return_value=(comfy, python)),
+                  patch("clapperboard.ace_step.RUNTIME", root / "ace")):
+                with patch.object(Path, "stat", autospec=True, side_effect=variant_stat):
+                    cheap = diagnose.probe_models(verify_hash=False, hw=hw)
+                    verified = diagnose.probe_models(verify_hash=True, hw=hw)
+                for report in (cheap, verified):
+                    for key in ("flux_klein", "flux2-klein-4b", "flux3-klein-distilled"):
+                        self.assertTrue(report["profiles"][key]["available"], key)
+                        self.assertEqual(report["profiles"][key]["status"], "READY", key)
+                        self.assertEqual(report["profiles"][key]["missing_or_invalid"], [], key)
+                vae_entry = verified["weights"]["vae/flux2-vae.safetensors"]
+                self.assertTrue(vae_entry["available"])
+                self.assertEqual(vae_entry["source"], "local_variant")
+                self.assertEqual(vae_entry["license_status"], "UNRESOLVED")
+                self.assertEqual(vae_entry["sha256_status"], "computed_unpinned")
+
+                wrong_doctor = diagnose.probe_models(verify_hash=False, hw=hw)
+                wrong_resolved = dependencies.resolve(
+                    "image_edit", preferred="flux2-klein-4b", hw=hw, _roots=[root], _check_sources=False,
+                )
+            self.assertFalse(wrong_resolved["ready"])
+            self.assertFalse(wrong_doctor["profiles"]["flux_klein"]["available"])
+            self.assertEqual(wrong_doctor["profiles"]["flux_klein"]["status"], "BLOCKED")
+            self.assertIn("vae/flux2-vae.safetensors", wrong_doctor["profiles"]["flux_klein"]["missing_or_invalid"])
+            self.assertEqual(
+                wrong_doctor["profiles"]["flux2-klein-4b"]["missing_or_invalid"],
+                list(wrong_resolved["missing"].values()),
+            )
+
+    def test_doctor_studio_cli_and_capability_index_share_resolver_authority(self):
+        import hashlib
+        from types import SimpleNamespace
+        from clapperboard import dependencies, operational_knowledge, studio, workflow_commands
+
+        payload = b"x"
+        x_sha = hashlib.sha256(payload).hexdigest()
+        pins = {
+            key: (
+                pin | {"size": len(payload), "sha256": x_sha if pin.get("sha256") else None}
+                if key[0] in ("flux2", "flux3", "qwen21") and key[1] != "vae/flux2-vae.safetensors"
+                else pin
+            )
+            for key, pin in dependencies.UPSTREAM_PINS.items()
+        }
+        with (tempfile.TemporaryDirectory() as tmp,
+              patch.dict(dependencies.UPSTREAM_PINS, pins),
+              patch.object(dependencies, "_evidence_for", return_value=[]),
+              patch("clapperboard.visual.check_model_source")):
+            root = Path(tmp)
+            comfy = root / "comfy"
+            comfy.mkdir()
+            (comfy / "main.py").write_text("", encoding="utf-8")
+            python = root / "python.exe"
+            python.write_bytes(b"")
+            for cid in ("flux2-klein-4b", "flux3-klein-distilled", "qwen-image-2.1-turbo"):
+                cand = next(c for c in dependencies.CAPABILITIES["image_edit"] if c["id"] == cid)
+                for alts in dependencies.candidate_slots(cand).values():
+                    if all(a.get("optional") for a in alts):
+                        continue
+                    target = root / alts[0]["path"]
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(payload)
+            vae_path = root / "vae/flux2-vae.safetensors"
+            orig_stat = Path.stat
+
+            def variant_stat(path, *args, **kwargs):
+                st = orig_stat(path, *args, **kwargs)
+                if path == vae_path:
+                    return SimpleNamespace(st_mode=st.st_mode, st_size=336213556)
+                return st
+
+            hw = {"gpu": "RTX 5070", "cuda": "13.0", "vram_total_mib": 12227, "ram_total_mib": 65536,
+                  "torch_indexes": ["cu130"]}
+            tela_stub = {"installed": False, "version": "v0.4.11", "binary": "tela.exe", "license": "Tela",
+                         "license_url": "https://example.invalid", "modes": {}}
+            cap_out = io.StringIO()
+            with (patch.dict(os.environ, {"CLAPPERBOARD_MODELS": str(root)}),
+                  patch.object(dependencies, "hardware", return_value=hw),
+                  patch("clapperboard.comfy_locate.configured", return_value=(comfy, python)),
+                  patch("clapperboard.comfy_locate.locate", return_value=[]),
+                  patch("clapperboard.tela.status", return_value=tela_stub),
+                  patch("clapperboard.ace_step.RUNTIME", root / "ace"),
+                  patch.object(Path, "stat", autospec=True, side_effect=variant_stat)):
+                resolved = {
+                    cid: dependencies.resolve("image_edit", preferred=cid, hw=hw, _roots=[root], _check_sources=False)
+                    for cid in ("flux2-klein-4b", "flux3-klein-distilled", "qwen-image-2.1-turbo")
+                }
+                doctor = diagnose.probe_models(hw=hw)
+                dep_status = dependencies.status()
+                html = studio.dependencies_page("tok")
+                cli_routes = workflow_commands.resolved_routes("image_edit", hw=hw, _roots=[root])["image_edit"]
+                with contextlib.redirect_stdout(cap_out):
+                    operational_knowledge.main("capability", ["show", "workflow-wave2-image"])
+            cap_record = json.loads(cap_out.getvalue())
+
+            self.assertEqual(doctor["capabilities"]["image_edit"]["id"], "flux2-klein-4b")
+            self.assertEqual(doctor["capabilities"]["image_edit"]["status"], "READY")
+            self.assertEqual(dep_status["profiles"], doctor["profiles"])
+            self.assertEqual(dep_status["capabilities"], doctor["capabilities"])
+            for cid, res in resolved.items():
+                self.assertEqual(doctor["profiles"][cid]["available"], res["ready"], cid)
+                self.assertEqual(cap_record["resolver"][cid]["ready"], res["ready"], cid)
+                route = next(r for r in cli_routes if r["id"] == cid)
+                self.assertEqual(route["resolver"]["ready"], res["ready"], cid)
+            self.assertEqual(doctor["profiles"]["flux_klein"]["available"], resolved["flux2-klein-4b"]["ready"])
+            self.assertEqual(doctor["profiles"]["qwen-image-2.1-turbo"]["missing_or_invalid"], [])
+            self.assertIn("test_only_noncommercial",
+                          [b["code"] for b in doctor["profiles"]["qwen-image-2.1-turbo"]["blockers"]])
+            self.assertIn("能力解析", html)
+            self.assertIn("image_edit · flux2-klein-4b · 就緒（含本機異版）", html)
+            self.assertIn("flux2-klein-4b · 齊全（含本機異版）", html)
+            self.assertNotIn("缺 0 個權重", html)
 
     def test_comfyui_checks_the_runtime_files_without_launching(self):
         from clapperboard import visual

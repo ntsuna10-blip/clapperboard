@@ -129,7 +129,7 @@ def _storyboard(path, production):
     return visual.digest(raw), json.loads(raw)["shots"]
 
 
-def adopt(work_id, content, proposed_by, adopted_by):
+def adopt(work_id, content, proposed_by, adopted_by, *, only_if_missing=False):
     scene_plan._validate_shape(content, DIRECTION, "art_direction")
     path = work.manifest_path(work_id)
     work.manifest(work_id)
@@ -144,6 +144,8 @@ def adopt(work_id, content, proposed_by, adopted_by):
             if missing := named_beats - {shot["id"] for shot in shots}:
                 raise ValueError(f"Unknown emotional arc shots: {', '.join(sorted(missing))}; use timeline frames before shots exist")
         previous = active(spec)
+        if previous and only_if_missing:
+            return previous
         if previous and (content, proposed_by, adopted_by) == (
                 {key: previous[key] for key in DIRECTION["properties"] if key in previous},
                 previous["source"]["proposed_by"], previous["source"]["adopted_by"]):
@@ -285,7 +287,7 @@ ART_TIMEOUT_SECONDS = 900
 
 
 @director_providers.exclusive
-def advise(work_id, action, note="", *, timeout=ART_TIMEOUT_SECONDS, resume=None, take=None):
+def advise(work_id, action, note="", *, timeout=ART_TIMEOUT_SECONDS, resume=None, take=None, production=False):
     """Ask the primary director for artistic advice and keep human adoption explicit."""
     from clapperboard import context_compile
 
@@ -302,7 +304,8 @@ def advise(work_id, action, note="", *, timeout=ART_TIMEOUT_SECONDS, resume=None
     else:
         task = "art_revision" if direction else "art_direction"
         schema = DIRECTION
-        instruction = ("Propose an artistic direction for human adoption. Use the locked timeline, propose no new "
+        recipient = "director-led production" if production else "human adoption"
+        instruction = (f"Propose an artistic direction for {recipient}. Use the locked timeline, propose no new "
                        "locks and preserve existing locks.")
     if resume:
         pending = director_receipts.retry_receipt(work_id, resume, task)
@@ -327,10 +330,15 @@ def advise(work_id, action, note="", *, timeout=ART_TIMEOUT_SECONDS, resume=None
         # Fix policy-owned values in the same schema that the provider decodes and the core validates.
         schema = {**schema, "properties": {**schema["properties"], "locks": scene_plan._object(
             {name: {"type": "boolean", "const": value} for name, value in locks.items()})}}
+    if production:
+        instruction += (" Form the art direction for immediate director-led production. Describe consistent "
+                        "physical characters, wardrobe, locations and props. Do not invent files or approvals.")
+        schema = {**schema, "properties": {name: rule for name, rule in schema["properties"].items()
+                                          if name not in ("anchors", "procedural_formal")}}
     request = context_compile.director_request(packet, instruction, {"note": note}) | {"schema_name": task}
     if take is not None:
-        if action != "review" or director_providers.Session(spec).task_provider(task) != director_providers.BASALT:
-            raise ValueError("--take applies to artistic review through local Qwen4")
+        if action != "review":
+            raise ValueError("--take applies to artistic review")
         run = work.run_dir(work_id, take).resolve()
         sheet = work.external_path(run, "pilot_contact.jpg")
         request["review_images"] = {"pilot": {"path": str(sheet), "sha256": sha256(sheet)}}
@@ -353,11 +361,11 @@ def advise(work_id, action, note="", *, timeout=ART_TIMEOUT_SECONDS, resume=None
             pass
         else:
             director_receipts.reuse(work_id, key)
-            return {**saved["report"], "result": validated, "cache_reused": True}
+            return {**saved["report"], "result": validated, "key": key, "cache_reused": True}
     session = director_providers.Session(spec, timeout=timeout,
                                         progress_dir=director_receipts.attempt_directory(work_id, key))
     try:
-        result = session.perform(task, request, schema, validate=validate)
+        result = session.perform(task, request, schema, validate=validate, stage="art_review" if action == "review" else "plan")
     except (ProduceError, ValueError) as error:
         retry = [sys.executable, "-m", "clapperboard", "art-direction", action, work_id, f"--note={note}"]
         if take is not None:
@@ -368,7 +376,7 @@ def advise(work_id, action, note="", *, timeout=ART_TIMEOUT_SECONDS, resume=None
         context = request["context_provenance"]
         provider = getattr(session, "last_provider", None)
         if provider:
-            context = {**context, "provider": provider, "failure": str(error)[:500]}
+            context = {**context, "provider": provider, "failure": str(error)[:500], "stage_providers": session.stage_routes}
         director_receipts.pending(work_id, key, task, retry, getattr(error, "reason", reason),
                                   context=context, resumed_from=resume)
         raise
@@ -376,7 +384,7 @@ def advise(work_id, action, note="", *, timeout=ART_TIMEOUT_SECONDS, resume=None
     if resume:
         report["resumed_from"] = resume
     director_receipts.save(work_id, key, task, result, report)
-    return {**report, "result": result}
+    return {**report, "result": result, "key": key}
 
 
 def main(command, argv):
@@ -400,7 +408,7 @@ def main(command, argv):
             action.add_argument("work")
             proposal = actions.add_parser("propose")
             review = actions.add_parser("review")
-            review.add_argument("--take", help="以本機 Qwen4 讀取此 take 的試拍接觸表")
+            review.add_argument("--take", help="使用作品的覆審供應者讀取此 take 的試拍接觸表")
             fitted_review = actions.add_parser("review-fit", help="合併覆審擬合試拍與定錨候選")
             fitted_review.add_argument("work")
             fitted_review.add_argument("--take", required=True)

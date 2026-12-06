@@ -10,7 +10,7 @@ from clapperboard.produce import ProduceError, sha256
 
 KINDS = {
     "world": 1, "scene": 1, "timeline": 1, "object": 2, "character": 2,
-    "material": 2, "state": 2, "event": 2, "acceptance": 2, "evidence": 4, "review-scope": 3,
+    "material": 2, "state": 2, "event": 2, "acceptance": 2, "evidence": 4, "review-scope": 3, "asset-version": 2,
 }
 SNAPSHOT = "theater_snapshot"
 
@@ -126,6 +126,8 @@ def view(work_id, *, spec=None, source=None, frame=None):
     if "object_continuity" in data:
         object_continuity.validate(data)
         object_continuity.verify_approvals(data, manifest.parent)
+        for identity, views in theater_semantics.reference_views(work_id, spec, data).items():
+            rows[ref("object", work_id, identity)]["reference_views"] = views
     contract = object_continuity.for_shot(data)
     if contract:
         for identity, state in object_continuity.at_frame(contract, frame if frame is not None else 0).items():
@@ -294,29 +296,48 @@ def prompt_state(work_id, spec, source, shots):
     facts = theater_semantics.transport_facts(summary)
     if facts:
         state["critical_facts"] = facts
+    if references := {ref: rows[ref]["reference_views"] for ref in summary["facts"] if "reference_views" in rows[ref]}:
+        state["prop_reference_views"] = references
     return state, {"snapshot_sha256": data["sha256"], "working_set_sha256": summary["sha256"],
                    "diff": difference(prior, data)}
 
 
 def search(work_id, query="", kind=None, limit=30):
-    from clapperboard import operational_knowledge
+    from clapperboard import mesh, operational_knowledge
 
     rows = list(view(work_id).values())
-    paths = [(operational_knowledge.INDEX, "operational"),
-             *((path, "lesson") for path in visual.art_lesson_indexes(visual.ROOT / "knowledge" / "sources"))]
-    for path, category in paths:
-        if kind is not None and kind not in ({category} if category == "lesson" else {"capability", "repair"}):
-            continue
-        for _, record in context_refs.indexed_rows(path):
-            ref = context_refs.reference("lesson", record["sha256"]) if category == "lesson" else record["id"]
+    if kind in {None, "asset-version"}:
+        for candidate in mesh.assets(work_id):
+            if "version" not in candidate:
+                continue
+            try:
+                if row := mesh.version_row(work_id, candidate["id"], verify=False):
+                    rows.append(row)
+            except (OSError, ValueError, ProduceError, KeyError):
+                continue
+    if kind in (None, "capability", "repair"):
+        for _, _, record in operational_knowledge.entries().values():
+            ref = record["id"]
             rows.append({"ref": ref, "kind": ref.partition(":")[0], "value": record.get("prompt", ""),
-                         "sha256": record["sha256"] if category == "lesson" else scene_plan.checksum(record)})
+                         "sha256": scene_plan.checksum(record)})
+    if kind in (None, "lesson"):
+        for path in visual.art_lesson_indexes(visual.ROOT / "knowledge" / "sources"):
+            for _, record in context_refs.indexed_rows(path):
+                rows.append({"ref": context_refs.reference("lesson", record["sha256"]), "kind": "lesson",
+                             "value": record.get("prompt", ""), "sha256": record["sha256"]})
     matches = {row["ref"]: row for row in rows if (kind is None or row["kind"] == kind)
                and query.casefold() in (row["ref"] + " " + str(row["value"])).casefold()}
     return [_pick(matches[key], ("ref", "kind", "sha256", "relations")) for key in sorted(matches)[:limit]]
 
 
 def entry(kind, parts, frame=None):
+    if kind == "asset-version":
+        from clapperboard import mesh
+
+        try:
+            return mesh.version_row(*parts)
+        except (OSError, ValueError, ProduceError, KeyError):
+            return None
     if kind in {"evidence", "review-scope"}:
         from clapperboard import theater_semantics
 
