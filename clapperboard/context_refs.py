@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
-from pathlib import Path
 from urllib.parse import quote, unquote
 
 from clapperboard import art_direction, scene_builder, scene_plan, shot_review, storyboard_renderer, style_research, visual, work

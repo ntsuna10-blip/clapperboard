@@ -10,10 +10,10 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import threading
 import time
+import traceback
 import urllib.request
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
@@ -392,6 +392,18 @@ DEEPSEEK = _candidate(
     "deepseek", "deepseek", "DeepSeek API terms", "https://platform.deepseek.com", {}, rank=0, paid=True
 )
 
+STABLE_SFX = _candidate(
+    "stable-audio-3-sfx",
+    COMFY,
+    "Stability AI Community License",
+    "https://stability.ai/license",
+    {
+        "checkpoint": "checkpoints/stable_audio_3_small_sfx.safetensors",
+        "clip": "text_encoders/t5gemma_b_b_ul2.safetensors",
+    },
+    **LOCAL_COMFY_MIN,
+)
+
 CAPABILITIES = {
     "video_upscale": UPSCALE,
     "image_edit": (*IMAGE, CLOUD),
@@ -400,6 +412,7 @@ CAPABILITIES = {
     "video_flf": (WAN_FLF, _tela("flf"), LTX, CLOUD),
     "video_av": (_tela("i2v"), LTX, CLOUD),
     "video_inpaint": (VACE, CLOUD),
+    "character_performance": (VACE,),
     "depth_control": (
         _candidate(
             "da3-small",
@@ -411,19 +424,7 @@ CAPABILITIES = {
             ram=4096,
         ),
     ),
-    "audio_sfx": (
-        _candidate(
-            "stable-audio-3-sfx",
-            COMFY,
-            "Stability AI Community License",
-            "https://stability.ai/license",
-            {
-                "checkpoint": "checkpoints/stable_audio_3_small_sfx.safetensors",
-                "clip": "text_encoders/t5gemma_b_b_ul2.safetensors",
-            },
-            **LOCAL_COMFY_MIN,
-        ),
-    ),
+    "audio_sfx": (STABLE_SFX,),
     "audio_score": (
         _candidate(
             "ace-step-1.5",
@@ -449,6 +450,7 @@ CAPABILITIES = {
         ),
     ),
     "audio_foley": (
+        STABLE_SFX,
         _candidate(
             "hunyuanvideo-foley-xl",
             COMFY,
@@ -1223,7 +1225,118 @@ _DEFAULT_CANDIDATE_ORDER = {
     "image_edit": ("flux2-klein-4b", "flux3-klein-distilled"),
     "keyframe_render": ("flux2-klein-4b", "flux3-klein-distilled"),
     "video_flf": ("wan2.2-14b-flf",),
+    "audio_foley": ("stable-audio-3-sfx",),
 }
+
+# Execution stays with the owning command. These entries attach discovery and evidence to resolver IDs.
+_WORKFLOW_ENTRYPOINTS = {
+    "lanczos": ("visual upscale --method lanczos", "workflow-wave2-upscale"),
+    "realesrgan-x2": ("visual upscale --method realesrgan-x2", "realesrgan-x2"),
+    "seedvr2-3b-int8": ("visual upscale --method seedvr2-3b-int8", "workflow-wave2-upscale"),
+    "relayvsr-2x": ("visual upscale --method relayvsr-2x", "workflow-wave2-upscale"),
+    "flux2-klein-4b": ("visual shot-image --provider klein", "workflow-wave2-image"),
+    "flux3-klein-distilled": ("visual shot-image --provider flux3", "workflow-wave2-image"),
+    "qwen-image-2.1-turbo": ("visual shot-image --provider qwen21 --noncommercial", "workflow-wave2-image"),
+    "krea2-turbo": ("visual generate", "ls5-independent-production"),
+    "krea2-identity-edit": ("visual shot-image --provider krea2edit", "krea2edit-identity-v2"),
+    "wan2.2-5b": ("visual shot-video", "wan-5b-i2v"),
+    "wan2.2-14b-flf": ("visual shot-video --end-image-receipt", "wan-14b-flf2v"),
+    "tela-h3": ("tela render", "engine-tela"),
+    "ltx-2.5-22b-distilled": ("visual ltx25", "workflow-wave2-motion"),
+    "wan-vace-1.3b": ("visual wan-vace", "workflow-wave2-motion"),
+    "da3-small": ("visual workflow native", "workflow-control-maps"),
+    "birefnet": ("visual workflow native", "workflow-control-maps"),
+    "stable-audio-3-sfx": ("visual workflow native", "workflow-stable-audio"),
+    "ace-step-1.5": ("sound generate", "ace-step-score"),
+    "comfy-cloud": ("visual workflow run --target cloud", None),
+}
+
+_WORKFLOW_ROUTE_NOTES = {
+    "lanczos": "Faithful CPU baseline; visual upscale still defaults to Lanczos unless AI/auto is requested.",
+    "seedvr2-3b-int8": "Keep as a texture candidate. Wave 2 used more time and VRAM than RelayVSR.",
+    "realesrgan-x2": "Lower-VRAM alternative in the Wave 2 comparison.",
+    "relayvsr-2x": "First AI candidate per Wave 2; keep the locked output size and frame count.",
+    "flux2-klein-4b": "An installed local VAE variant keeps separate identity and license evidence.",
+    "flux3-klein-distilled": "Composition candidate; respect the adopted keyframe and artifact-specific grants.",
+    "qwen-image-2.1-turbo": "Explicit noncommercial evaluation only.",
+    "krea2-identity-edit": "TEST_ONLY identity-edit candidate; pinned optional custom node.",
+    "wan-vace-1.3b": "Patch a supplied frame interval and mask; composite when outside pixels must be identical.",
+    "da3-small": "RGB depth fallback; prefer the original camera's Blender depth for deterministic scenes.",
+    "ltx-2.5-22b-distilled": "Optional audio/video generation with conv VAE first; verify timing before delivery.",
+    "hunyuanvideo-foley-xl": "Unavailable as a formal route: local node missing and supporting grants unresolved.",
+    "comfy-cloud": "Requires explicit work budget authorization and target-specific node validation.",
+}
+
+
+def workflow_routes(capability=None):
+    """Project native entrypoints and model slots from the resolver catalogue without starting an engine."""
+    if capability is not None and capability not in CAPABILITIES:
+        raise ValueError(f"Unknown capability: {capability}")
+    result = {}
+    for name, candidates in CAPABILITIES.items():
+        if capability is not None and capability != name:
+            continue
+        rows = []
+        for candidate in candidates:
+            identifier = candidate["id"]
+            if identifier not in _WORKFLOW_ENTRYPOINTS and identifier != "hunyuanvideo-foley-xl":
+                continue
+            command, evidence = _WORKFLOW_ENTRYPOINTS.get(identifier, ("", None))
+            order = _DEFAULT_CANDIDATE_ORDER.get(name, ())
+            if identifier == "lanczos":
+                status = "baseline"
+            elif not command:
+                status = "retired"
+            elif (order and identifier == order[0]) or len(candidates) == 1 or (name, identifier) in {
+                ("video_i2v", "wan2.2-5b"), ("video_inpaint", "wan-vace-1.3b"), ("video_av", "tela-h3"),
+            }:
+                status = "default"
+            else:
+                status = "candidate"
+            reason = _WORKFLOW_ROUTE_NOTES.get(identifier)
+            if name == "video_i2v" and identifier == "ltx-2.5-22b-distilled":
+                command = ""
+                reason = "The installed LTX route requires both endpoints; use video_flf or video_av."
+            elif identifier == "tela-h3":
+                command += " flf" if name == "video_flf" else " i2v"
+                if name == "video_av":
+                    command += " --audio generate"
+            elif command.endswith(" workflow native"):
+                command += f" <work> {name}"
+                if name == "audio_foley":
+                    reason = "Generate an effect for an explicit frame range; deliver an exactly aligned WAV."
+                    evidence = "workflow-timed-foley"
+            elif name == "character_performance":
+                command += " --reference-receipt"
+                reason = "Bind an adopted identity reference, a motion guide and an editable mask."
+                evidence = "workflow-character-performance"
+            rows.append({
+                "id": identifier, "engine": candidate["engine"], "status": status,
+                "slots": {
+                    slot: [option["path"] for option in alternatives]
+                    for slot, alternatives in candidate_slots(candidate).items()
+                },
+                "license": candidate["license"], "license_url": candidate["license_url"],
+                "commercial_gate": candidate["commercial_gate"], "paid": candidate["paid"],
+                "min_vram_mib": candidate["min_vram_mib"], "min_ram_mib": candidate["min_ram_mib"],
+                "command": command.split(),
+                "evidence": f"capability:{evidence}" if evidence else None,
+                "reason": reason,
+            })
+        if rows:
+            result[name] = rows
+    return result
+
+
+def test_only_workflow_models():
+    """Match the distinctive generator or LoRA, excluding shared encoders and VAEs."""
+    return {
+        Path(option["path"]).name.casefold()
+        for candidate in IMAGE if candidate["commercial_gate"] == "TEST_ONLY"
+        for slot, alternatives in candidate_slots(candidate).items()
+        if slot == ("lora" if candidate["id"] == "krea2-identity-edit" else "unet")
+        for option in alternatives
+    }
 
 
 def resolve(
@@ -1652,7 +1765,9 @@ def start(task, *args) -> None:
         try:
             task(*args)
         except Exception:
-            pass
+            # Background installs report failure through the dependency status page.
+            # Rethrowing here would still be discarded by threading.Thread, so log instead.
+            traceback.print_exc()
         finally:
             _lock.release()
 

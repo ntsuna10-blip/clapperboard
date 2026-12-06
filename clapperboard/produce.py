@@ -415,7 +415,17 @@ class Run:
         path = self.dir / "receipt.json"
         _carry_receipt_acceptance(path, rec)
         write_json(path, rec)
+        if type(self).receipt is Run.receipt:
+            self._archive_receipt(path)
         return path
+
+    @staticmethod
+    def _archive_receipt(path: Path) -> None:
+        try:
+            from clapperboard import delivery
+            delivery.archive_receipt(path)
+        except Exception:
+            pass
 
     def _reusable_receipt(self, path: Path, v: dict) -> bool:
         try:
@@ -499,7 +509,10 @@ class Run:
                     return path
                 stages = {"verify": "done", "encode": self.encode(v), "cover": self.cover(v)}
                 qc = self.qc(v)
-                return self.receipt(v, stages, qc)
+                path = self.receipt(v, stages, qc)
+                if type(self).receipt is not Run.receipt:
+                    self._archive_receipt(path)
+                return path
             finally:
                 lock.unlink(missing_ok=True)
 

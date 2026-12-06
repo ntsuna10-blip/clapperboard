@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
-from clapperboard import cloud_visual, image_first, visual, work, workflow
+from clapperboard import cloud_visual, image_first, work, workflow
 from clapperboard.produce import sha256
 
 

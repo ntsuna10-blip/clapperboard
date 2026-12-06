@@ -208,7 +208,8 @@ class DependenciesTest(unittest.TestCase):
             patch.object(dependencies, "_runtime_missing", return_value=[]),
             patch.object(dependencies, "_download_file") as download,
         ):
-            result = dependencies.ensure("audio_foley", accept_license=True, hw={}, _roots=[])
+            result = dependencies.ensure("audio_foley", preferred="hunyuanvideo-foley-xl",
+                                         accept_license=True, hw={}, _roots=[])
         self.assertFalse(result["ready"])
         self.assertEqual(
             {item["slot"] for item in result["blockers"] if item["code"] == "component_license_unresolved"},

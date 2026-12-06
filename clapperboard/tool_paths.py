@@ -33,7 +33,6 @@ def models_root(tools: Path | None = None, root: Path = ROOT) -> Path:
 
 
 def blender_path(tools: Path | None = None, root: Path = ROOT) -> Path:
-    config = tools or root / "config" / "tools.json"
     setting = os.environ.get(BLENDER_ENV) or settings(tools, root)["blender"]
     if setting != "blender":
         return (root / Path(setting).expanduser()).resolve()

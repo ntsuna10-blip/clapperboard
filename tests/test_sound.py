@@ -1,3 +1,5 @@
+import json
+import subprocess
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -69,30 +71,38 @@ class TestSound(unittest.TestCase):
                     sound.pinned_track("test", "score", 120, 24, cues)
 
 class TestDeliveryMix(unittest.TestCase):
-    def test_mix_preserves_picture_verifies_decode_and_pins_output(self):
-        from types import SimpleNamespace
-
+    def test_mix_normalizes_quiet_audio_and_copies_picture(self):
+        if not produce.FFMPEG.is_file() or not produce.FFPROBE.is_file():
+            self.skipTest("FFmpeg runtime missing")
         with TemporaryDirectory() as folder:
             root = Path(folder)
             video = root / "source.mp4"
             wav = root / "score.wav"
-            video.write_bytes(b"video")
-            wav.write_bytes(b"audio")
-            stream = {"width": 320, "height": 180, "codec_name": "h264", "nb_read_frames": "24"}
-
-            def transcode(argv, **kwargs):
-                if argv[-1].endswith(".mp4"):
-                    Path(argv[-1]).write_bytes(b"muxed")
-                return SimpleNamespace(returncode=0)
-
-            with (
-                patch("clapperboard.upscale._video_probe", return_value=stream),
-                patch.object(sound.audio_check, "has_audio", return_value=True),
-                patch.object(sound.audio_check, "measure", return_value={"integrated_lufs": -18.0}),
-                patch.object(sound.subprocess, "run", side_effect=transcode) as proc,
-            ):
-                receipt = sound.mix_delivery(video, wav, root / "mix")
-            self.assertEqual(receipt["frames"], 24)
+            ffmpeg = [str(produce.FFMPEG), "-v", "error", "-nostdin"]
+            subprocess.run([*ffmpeg, "-f", "lavfi", "-i", "testsrc2=s=64x48:r=24:d=2",
+                            "-c:v", "libx264", str(video)], check=True, capture_output=True)
+            subprocess.run([*ffmpeg, "-f", "lavfi", "-i", "sine=frequency=433:sample_rate=48000:d=3",
+                            "-af", "volume=-18dB", str(wav)], check=True, capture_output=True)
+            receipt = sound.mix_delivery(video, wav, root / "mix")
+            output = root / "mix/video.mp4"
+            after = sound.audio_check.measure(output)
+            self.assertGreaterEqual(after["integrated_lufs"], -16)
+            self.assertLessEqual(after["integrated_lufs"], -14)
+            self.assertLessEqual(after["true_peak_dbtp"], -1)
+            self.assertLess(receipt["loudness_before"]["integrated_lufs"], -33)
+            self.assertEqual(receipt["loudness"]["integrated_lufs"], after["integrated_lufs"])
+            self.assertEqual(receipt["loudness"]["true_peak_dbtp"], after["true_peak_dbtp"])
+            self.assertEqual(receipt["frames"], 48)
             self.assertEqual(receipt["full_decode"], "PASS")
-            self.assertIn("-xerror", proc.call_args.args[0])
-            self.assertEqual(receipt["output"]["sha256"], produce.sha256(root / "mix/video.mp4"))
+            self.assertEqual(receipt["output"]["sha256"], produce.sha256(output))
+            self.assertEqual(json.loads((output.parent / "receipt.json").read_bytes()), receipt)
+
+            def video_packets(path):
+                return subprocess.check_output([*ffmpeg, "-i", str(path), "-map", "0:v:0", "-c", "copy",
+                                                "-f", "streamhash", "-hash", "sha256", "-"])
+
+            self.assertEqual(video_packets(video), video_packets(output))
+            streams = subprocess.check_output([str(produce.FFPROBE), "-v", "error", "-show_streams",
+                                               "-of", "json", str(output)])
+            visual, audio = json.loads(streams)["streams"]
+            self.assertEqual(audio["duration"], visual["duration"])

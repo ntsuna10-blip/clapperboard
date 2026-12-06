@@ -8,7 +8,6 @@ import hashlib
 import io
 import json
 import math
-import os
 from pathlib import Path
 import re
 import secrets
@@ -393,7 +392,8 @@ def visual_session(work_id, endpoint, timeout, spec=None):
         yield director_providers.Session(current_spec, endpoint, timeout)
 
 
-def visual_task(work_id, session, task, context, schema, validate, *, model=None, retry_command=None):
+def visual_task(work_id, session, task, context, schema, validate, *, model=None, retry_command=None,
+                include_receipt=False):
     if work_id:
         from clapperboard import art_direction
 
@@ -412,7 +412,7 @@ def visual_task(work_id, session, task, context, schema, validate, *, model=None
                 pass
             else:
                 director_receipts.reuse(work_id, key)
-                return plan, saved["report"]
+                return plan, saved["report"] | ({"key": key} if include_receipt else {})
     try:
         plan = session.perform(task, context, schema, validate=validate, model=model)
     except director_providers.ProviderUnavailable as exc:
@@ -425,7 +425,7 @@ def visual_task(work_id, session, task, context, schema, validate, *, model=None
         report["director"] = session.receipt()
     if work_id:
         director_receipts.save(work_id, key, task, plan, report)
-    return plan, report
+    return plan, report | ({"key": key} if include_receipt and work_id else {})
 
 
 def enrich_shot_brief(brief, endpoint, timeout, *, spec=None, work_id=None, retry_command=None):
@@ -806,7 +806,12 @@ def run_workflow(base, graph, run, count, timeout, *, output="9", kind="image", 
             if history["status"]["status_str"] != "success":
                 raise ValueError(f"ComfyUI 出圖失敗：{history['status']['messages']}")
             assets = history["outputs"][output]
-            images = (assets.get("videos") or assets.get("gifs") or assets.get("images", [])) if kind == "video" else assets["images"]
+            if kind == "audio":
+                images = assets.get("audio", [])
+            elif kind == "video":
+                images = assets.get("videos") or assets.get("gifs") or assets.get("images", [])
+            else:
+                images = assets["images"]
             if len(images) != count:
                 raise ValueError(f"預期得到 {count} 張圖，實際得到 {len(images)} 張")
             outputs = []
@@ -815,7 +820,12 @@ def run_workflow(base, graph, run, count, timeout, *, output="9", kind="image", 
                 if not location.resolve().is_relative_to((run / "output").resolve()):
                     raise ValueError("ComfyUI 回傳了不在本次輸出目錄的圖片")
                 data = location.read_bytes()
-                if kind == "video":
+                if kind == "audio":
+                    suffix = location.suffix.lower()
+                    if suffix not in {".flac", ".wav"} or not data:
+                        raise ValueError("ComfyUI did not return a non-empty FLAC or WAV")
+                    name = f"audio-{number:02}{suffix}"
+                elif kind == "video":
                     suffix = location.suffix.lower()
                     if suffix not in {".mp4", ".webm", ".mkv", ".mov"} or not data:
                         raise ValueError("ComfyUI 回傳了未支援的影片資產")
@@ -914,18 +924,31 @@ def decide(args, facets):
     path = receipt_path(args.run)
     with exclusive(args.run / ".decision.lock"):
         receipt = load(path)
-        decision = receipt["decision"]
+        workflow_run = receipt.get("kind") == "comfy-workflow-run"
+        decision = (receipt.get("decision", {"state": "PENDING", "locks": {}}) if workflow_run else receipt["decision"])
         purpose = visual_purpose(receipt)
         if args.decision == "adopt":
+            if receipt.get("requires_scoped_compositing"):
+                raise ValueError("Composite the approved motion region before adopting the performance")
             if receipt.get("usage") == "TEST_ONLY":
                 raise ValueError("TEST_ONLY images cannot be adopted as formal assets")
             from clapperboard import art_direction, work
 
             work_id = getattr(args, "work", None)
+            if workflow_run:
+                from clapperboard.produce import digest as data_digest
+
+                binding = receipt["binding"]
+                if ((work_id and work_id != binding["work"]) or data_digest(binding) != receipt["binding_sha256"]
+                        or work.workflow_output_status(args.run, receipt)["first_error"]):
+                    raise ValueError("Workflow output failed work binding or integrity verification")
+                work_id = binding["work"]
             direction = art_direction.active(work.manifest(work_id)) if work_id else None
             require_formal(purpose, bool(direction and direction.get("procedural_formal")))
         locks = decision["locks"] | assignments(args.lock, facets)
         new = dict(state=args.decision.upper(), note=args.note, locks=locks)
+        if workflow_run:
+            new["provenance"] = "user"
         if decision != new:
             receipt.setdefault("decision_history", []).append(decision)
             receipt["decision"] = new

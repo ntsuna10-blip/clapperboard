@@ -1,4 +1,5 @@
 import hashlib
+from html import unescape
 import json
 import os
 import re
@@ -27,6 +28,29 @@ def png(color: bytes) -> bytes:
     corners = (b"\0" + color * 2) * 2
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0))
             + chunk(b"IDAT", zlib.compress(corners)) + chunk(b"IEND", b""))
+
+
+class TestStudioHome(unittest.TestCase):
+    def test_shortcut_argv_starts_home_without_work(self):
+        from clapperboard.__main__ import main
+
+        with (patch.object(studio, "StudioServer") as constructor,
+              patch("clapperboard.cli_output.ready") as ready,
+              patch.object(studio.sys.stdout, "isatty", return_value=True),
+              patch.object(studio.webbrowser, "open") as browser):
+            server = constructor.return_value.__enter__.return_value
+            server.server_port = 8090
+            self.assertEqual(main(["studio"]), 0)
+        constructor.assert_called_once_with(None, 8090)
+        server.serve_forever.assert_called_once_with()
+        ready.assert_called_once_with("http://127.0.0.1:8090/")
+        browser.assert_called_once_with("http://127.0.0.1:8090/")
+
+    def test_empty_home_has_a_local_new_command_and_models_link(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(work, "ROOT", Path(folder)):
+            page = studio.home_page()
+        self.assertIn("clapperboard new first-film --local-files", page)
+        self.assertIn('href="/dependencies"', page)
 
 
 class TestStudio(unittest.TestCase):
@@ -96,6 +120,44 @@ class TestStudio(unittest.TestCase):
 
     def get(self, path, expected=200, headers=None):
         return self.request(path, expected, headers=headers)
+
+    def test_home_links_each_work_to_its_own_review_and_preserves_token(self):
+        work.new("second-film", "Second film", "0.5", "64x48", 24, local=True)
+        (self.root / "runs/works" / self.work_id).mkdir(parents=True, exist_ok=True)
+        (self.root / "runs/works/orphan").mkdir()
+        with studio.StudioServer(None, 0) as home:
+            worker = threading.Thread(target=home.serve_forever, daemon=True)
+            worker.start()
+            original = self.base
+            self.base = f"http://127.0.0.1:{home.server_port}"
+            try:
+                page, _ = self.get("/")
+                self.assertIn(b'href="/work/night-lantern/"', page)
+                self.assertIn(b'href="/work/second-film/"', page)
+                self.assertIn(b'href="/dependencies"', page)
+                self.assertNotIn(b"orphan", page)
+                with patch.object(studio, "dependencies_page", return_value="engines") as dependencies:
+                    self.assertEqual(self.get("/dependencies")[0], b"engines")
+                    dependencies.assert_called_once_with(home.token)
+                page, _ = self.get("/work/night-lantern/")
+                self.assertIn(b'action="/work/night-lantern/review"', page)
+                self.assertIn(b'src="/work/night-lantern/image?', page)
+                scoped_images = re.findall(rb'src="(/work/night-lantern/image\?[^\"]+)"', page)
+                self.assertTrue(scoped_images)
+                self.assertTrue(self.get(unescape(scoped_images[0].decode()))[0].startswith(b"\x89PNG"))
+                self.assertIn(b"second film", self.get("/work/second-film/")[0])
+                self.get("/work/orphan/", expected=404)
+                form = {"take": self.current, "shot": self.shot, "action": "note", "note": "Scope stays on this work",
+                        "reviewer": "Fixture reviewer"}
+                path = "/work/night-lantern/review"
+                self.request(path, 403, data=urlencode(form).encode())
+                body, _ = self.request(path, 200, data=urlencode(form | {"token": home.token}).encode())
+                self.assertIn(b"Scope stays on this work", body)
+                self.assertNotIn(b"Scope stays on this work", self.get("/work/second-film/")[0])
+            finally:
+                self.base = original
+                home.shutdown()
+                worker.join(timeout=3)
 
     def test_qwen4_panel_reports_pending_storyboard_stage(self):
         from clapperboard import director_providers

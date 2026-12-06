@@ -407,3 +407,14 @@ def gpu_lease(engine, *, timeout=PATIENT, vram_mib=None, ram_mib=None, metrics=N
     from clapperboard.gpu_process import guarded_process
     return guarded_process(engine=engine, timeout=timeout, vram_mib=vram_mib,
                            ram_mib=ram_mib, metrics=metrics, on_wait=on_wait)
+
+
+@contextmanager
+def idle_guard(engine):
+    """Exclude GPU work for a short host operation without requesting telemetry or starting a worker."""
+    from clapperboard import mesh
+
+    with mesh.system_guard() as guard:
+        path = guard.name
+    with _reservation(path, engine, os.getpid()) as (owner, _busy):
+        yield owner is not None

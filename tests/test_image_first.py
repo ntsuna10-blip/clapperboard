@@ -399,6 +399,19 @@ class CroppedAnchorTests(unittest.TestCase):
         self.assertEqual(graph[node["image"][0]]["inputs"]["image"], "appearance.png")
 
 class NativeGraphSchemaTests(unittest.TestCase):
+    def test_vace_performance_uses_a_separate_identity_anchor(self):
+        from clapperboard import image_first
+
+        graph, output = image_first.wan_vace_patch_workflow(
+            "guide.mp4", "mask.mp4", "raise left hand", 640, 352, 9, 42,
+            models={"unet": "wan", "clip": "clip", "vae": "vae"}, reference="identity.png",
+        )
+        inputs = next(node["inputs"] for node in graph.values() if node["class_type"] == "WanVaceToVideo")
+        self.assertEqual(graph[inputs["reference_image"][0]]["inputs"]["image"], "identity.png")
+        self.assertIn("control_video", inputs)
+        self.assertIn("control_masks", inputs)
+        self.assertEqual(graph[output]["class_type"], "SaveImage")
+
     def test_flux_and_qwen_dynamic_reference_keys_match_installed_schema(self):
         from clapperboard import image_first
 

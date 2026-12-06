@@ -190,11 +190,15 @@ def finite(value):
     return number if math.isfinite(number) else None
 
 
-def loudness(stderr: str) -> dict:
+def loudnorm_stats(stderr: str) -> dict:
     match = re.search(r'\{\s*"input_i"\s*:[^{}]*\}', stderr)
     if not match:
         raise produce.ProduceError("FFmpeg 未回傳 loudnorm 量測結果")
-    result = json.loads(match[0])
+    return json.loads(match[0])
+
+
+def loudness(stderr: str) -> dict:
+    result = loudnorm_stats(stderr)
     return {"integrated_lufs": finite(result["input_i"]), "true_peak_dbtp": finite(result["input_tp"])}
 
 

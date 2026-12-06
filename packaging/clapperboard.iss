@@ -1,4 +1,4 @@
-﻿#define AppVer "3.2.0"
+﻿#define AppVer "3.2.1"
 [Setup]
 AppId={{6F1C2B7E-3A54-4C1E-9B2D-C1A9B0A3F301}
 AppName=拍板 Clapperboard

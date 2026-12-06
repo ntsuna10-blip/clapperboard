@@ -1,5 +1,4 @@
 """Verified Wan segment continuation and advisory seam measurements."""
-from pathlib import Path
 import math
 import shutil
 import subprocess

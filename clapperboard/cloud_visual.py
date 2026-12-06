@@ -247,7 +247,7 @@ def _template_index():
         if len(data) > 4_000_000:
             raise ValueError
         return json.loads(data)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError):
         raise ValueError("Comfy Org public workflow template catalogue could not be read") from None
 
 

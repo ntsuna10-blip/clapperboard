@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from fractions import Fraction
 import hashlib
 import json
 import math
@@ -97,18 +98,26 @@ def queued_gpu(seconds, **options):
     return gpu_process.guarded_process(engine="ace-step", timeout=seconds, **options)
 
 
-def format_score(run, raw, frames, fps):
+def format_score(run, raw, frames, fps, *, start_frame=0, cue_frames=None, name="score.wav"):
     samples, remainder = divmod(frames * RATE, fps)
-    if remainder:
+    cue_frames = frames if cue_frames is None else cue_frames
+    offset, offset_remainder = divmod(start_frame * RATE, fps)
+    cue_samples, cue_remainder = divmod(cue_frames * RATE, fps)
+    if remainder or offset_remainder or cue_remainder:
         raise ValueError("The timeline does not fall on a 48 kHz audio sample")
+    if not 0 <= start_frame < start_frame + cue_frames <= frames:
+        raise ValueError("The audio cue must fit the locked timeline")
     probe = audio_check.tools([FFPROBE, "-v", "error", "-select_streams", "a:0",
                                "-show_entries", "stream=duration", "-of", "csv=p=0", raw])
-    if float(probe.stdout.strip()) + 0.1 < samples / RATE:
+    if float(probe.stdout.strip()) + 0.1 < cue_samples / RATE:
         raise ValueError("Generated audio is shorter than the requested duration")
-    path = run / "score.wav"
+    path = run / name
+    filters = f"aresample={RATE},apad,atrim=end_sample={cue_samples}"
+    if offset or cue_samples != samples:
+        filters += f",adelay={offset}S:all=1,apad,atrim=end_sample={samples}"
     produce_cmd = [FFMPEG, "-v", "error", "-nostdin", "-xerror", "-n", "-i", raw,
                    "-map", "0:a:0", "-ac", "2", "-ar", str(RATE),
-                   "-af", f"aresample={RATE},apad,atrim=end_sample={samples}", "-c:a", "pcm_s24le", path]
+                   "-af", filters, "-c:a", "pcm_s24le", path]
     audio_check.tools(produce_cmd)
     return {"path": path.name, "sha256": sha256(path), "samples": samples, "sample_rate": RATE,
             "channels": 2, "duration_seconds": frames / fps, "loudness": audio_check.measure(path)}
@@ -202,6 +211,26 @@ def sfx_resources():
     return dependencies.resolve("audio_sfx", preferred="stable-audio-3-sfx")
 
 
+def sfx_workflow(models, prompt, seconds, seed):
+    """The checked Stable Audio Small SFX graph used for the vending-machine ambience."""
+    from clapperboard.visual import add_node
+
+    graph = {}
+    checkpoint = add_node(graph, "CheckpointLoaderSimple", ckpt_name=Path(models["checkpoint"]).name)
+    clip = add_node(graph, "CLIPLoader", clip_name=Path(models["clip"]).name, type="stable_audio", device="default")
+    positive = add_node(graph, "CLIPTextEncode", clip=clip, text=prompt)
+    negative = add_node(graph, "CLIPTextEncode", clip=clip, text="")
+    conditioning = add_node(graph, "ConditioningStableAudio", positive=positive, negative=negative,
+                            seconds_start=0.0, seconds_total=seconds)
+    latent = add_node(graph, "EmptyLatentAudio", seconds=seconds, batch_size=1)
+    sampled = add_node(graph, "KSampler", model=checkpoint, positive=conditioning, negative=[conditioning[0], 1],
+                       latent_image=latent, seed=seed, steps=8, cfg=1.0, sampler_name="lcm",
+                       scheduler="simple", denoise=1.0)
+    audio = add_node(graph, "VAEDecodeAudio", vae=[checkpoint[0], 2], samples=sampled)
+    save = add_node(graph, "SaveAudioAdvanced", audio=audio, filename_prefix="sfx", format="flac")
+    return graph, save[0]
+
+
 def mix_delivery(video, wav, output_dir, *, gain_db=0.0, timeout=120):
     from clapperboard.upscale import _video_probe
 
@@ -211,44 +240,50 @@ def mix_delivery(video, wav, output_dir, *, gain_db=0.0, timeout=120):
     run = Path(output_dir).resolve()
     run.mkdir(parents=True)
     expected = _video_probe(video, timeout)
+    duration = (int(expected["duration_ts"]) * Fraction(expected["time_base"])
+                if "duration_ts" in expected else Fraction(expected["duration"]))
+    samples = round(duration * RATE)
+    if samples < 1:
+        raise ValueError("Mix delivery requires a video with positive duration")
     source_hashes = {
         "video": {"path": str(video), "sha256": sha256(video)},
         "audio": {"path": str(wav), "sha256": sha256(wav)},
     }
-    filters = f"[1:a]volume={gain_db:g}dB,apad[added]"
+    filters = f"[1:a:0]volume={gain_db:g}dB"
     if audio_check.has_audio(video):
-        filters += ";[0:a][added]amix=inputs=2:duration=longest:normalize=0[mix]"
-        audio = "[mix]"
-    else:
-        audio = "[added]"
+        filters += "[added];[0:a:0][added]amix=inputs=2:duration=longest:normalize=0"
+    trim = f"apad=whole_len={samples},atrim=end_sample={samples}"
+    filters += f",aresample={RATE},{trim}[mix]"
+    low, high, peak = audio_check.TARGET
+    # Leave headroom for AAC reconstruction peaks and use the center of the LUFS band.
+    target = f"loudnorm=I={(low + high) / 2:g}:TP={peak - 1:g}:LRA=11"
+    ffmpeg = [str(FFMPEG), "-hide_banner", "-nostdin", "-xerror"]
     output = run / "video.mp4"
     with TemporaryDirectory(dir=run) as tmp:
+        pcm = Path(tmp) / "mix.wav"
+        subprocess.run(
+            [*ffmpeg, "-v", "error", "-i", str(video), "-i", str(wav), "-filter_complex", filters,
+             "-map", "[mix]", "-c:a", "pcm_f32le", str(pcm)],
+            check=True, capture_output=True, timeout=timeout,
+        )
+        first = subprocess.run(
+            [*ffmpeg, "-i", str(pcm), "-af", f"{target}:print_format=json", "-f", "null", "-"],
+            check=True, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+        )
+        stats = audio_check.loudnorm_stats(first.stderr)
+        before = {"integrated_lufs": audio_check.finite(stats["input_i"]),
+                  "true_peak_dbtp": audio_check.finite(stats["input_tp"])}
+        measured = {"I": "input_i", "TP": "input_tp", "LRA": "input_lra", "thresh": "input_thresh"}
+        parameters = [f"measured_{key}={stats[field]}" for key, field in measured.items()]
+        parameters.append(f"offset={stats['target_offset']}")
+        normalizable = all(audio_check.finite(stats[field]) is not None for field in (*measured.values(), "target_offset"))
+        audio_filters = f"aresample={RATE},{trim}"
+        if normalizable:
+            audio_filters = f"{target}:{':'.join(parameters)}:linear=true,{audio_filters}"
         mixed = Path(tmp) / "video.mp4"
         subprocess.run(
-            [
-                str(FFMPEG),
-                "-nostdin",
-                "-v",
-                "error",
-                "-i",
-                str(video),
-                "-i",
-                str(wav),
-                "-filter_complex",
-                filters,
-                "-map",
-                "0:v:0",
-                "-map",
-                audio,
-                "-c:v",
-                "copy",
-                "-c:a",
-                "aac",
-                "-shortest",
-                "-movflags",
-                "+faststart",
-                str(mixed),
-            ],
+            [*ffmpeg, "-v", "error", "-i", str(video), "-i", str(pcm), "-map", "0:v:0", "-map", "1:a:0",
+             "-af", audio_filters, "-c:v", "copy", "-c:a", "aac", "-movflags", "+faststart", str(mixed)],
             check=True,
             capture_output=True,
             timeout=timeout,
@@ -287,6 +322,8 @@ def mix_delivery(video, wav, output_dir, *, gain_db=0.0, timeout=120):
         "gain_db": gain_db,
         "full_decode": "PASS",
         "frames": int(observed["nb_read_frames"]),
+        "normalization": "two_pass_loudnorm" if normalizable else "unmeasurable_audio",
+        "loudness_before": before,
         "loudness": loudness,
         "output": {"path": str(output), "sha256": sha256(output)},
     }

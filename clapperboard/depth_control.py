@@ -1,6 +1,5 @@
 """Pinned local depth estimation and video control model evidence."""
 
-from pathlib import Path
 
 from clapperboard.produce import sha256
 
@@ -28,6 +27,29 @@ MODELS = {
         "license_sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
     },
 }
+
+
+def control_workflow(image, model, *, depth):
+    """Produce a DA3 depth image or BiRefNet foreground mask from one RGB reference."""
+    from pathlib import Path
+
+    from clapperboard.visual import add_node
+
+    graph = {}
+    source = add_node(graph, "LoadImage", image=image)
+    name = Path(model).name
+    if depth:
+        loader = add_node(graph, "LoadDA3Model", model_name=name, weight_dtype="default")
+        geometry = add_node(graph, "DA3Inference", da3_model=loader, image=source, resolution=504,
+                            resize_method="upper_bound_resize", mode="mono")
+        image = add_node(graph, "DA3Render", da3_geometry=geometry, output="depth",
+                         **{"output.normalization": "v2_style", "output.apply_sky_clip": False})
+    else:
+        loader = add_node(graph, "LoadBackgroundRemovalModel", bg_removal_name=name)
+        mask = add_node(graph, "RemoveBackground", bg_removal_model=loader, image=source)
+        image = add_node(graph, "MaskToImage", mask=mask)
+    save = add_node(graph, "SaveImage", images=image, filename_prefix="control")
+    return graph, save[0]
 
 
 def verify_installation(models_directory):

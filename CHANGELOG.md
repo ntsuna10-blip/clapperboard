@@ -1,5 +1,11 @@
 # 變更紀錄 / Changelog
 
+## 3.2.1（2026-12-06）
+
+- 素材歸檔：`delivery archive` 可先預覽，再按 SHA-256 歸檔；`delivery restore` 可依日誌還原。釋放原件前會再次核對選定預覽、歸檔副本與作品引用，保留仍在使用的素材。
+- 工作流索引：`visual workflow routes` 與 `select` 串接既有 resolver。新增 DA3 深度、BiRefNet 遮罩、Stable Audio SFX、逐幀 Foley 與採納參考約束的 VACE 表演。工作流單張圖像可交由作品的視覺導演覆審，並保存採納證據。
+- Studio：未指定作品時開啟本機首頁，顯示作品清單或建立作品的指令。Windows 的「拍板 Studio」捷徑可直接開啟首頁。
+
 ## 3.2.0（2026-12-06）
 
 - 資源解析：`clapperboard dependencies resolve <capability>` 依硬體、相容性、授權、品質與成本選擇候選，優先重用兩個模型根中的本機權重。加上 `--ensure` 可在授權確認後補齊缺項並驗證位元組數與 SHA-256。大型堆疊仍須 `--allow-large`，付費候選仍須作品預算授權。

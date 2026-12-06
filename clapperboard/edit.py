@@ -809,7 +809,9 @@ def assemble(cut_path: Path, *, cut_data: bytes | None = None) -> Path:
             if not directory.is_dir() or cut_path.read_bytes() != raw:
                 raise
             return reuse_published(directory, job_bytes, clips, files, hashes, locked)
-    return directory / "receipt.json"
+    receipt = directory / "receipt.json"
+    produce.Run._archive_receipt(receipt)
+    return receipt
 
 
 def main(argv=None) -> int:

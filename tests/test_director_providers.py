@@ -8,7 +8,6 @@ from importlib.metadata import EntryPoint, EntryPoints
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-from urllib.error import HTTPError, URLError
 
 from clapperboard import (ai_review, director, director_providers as providers, director_receipts,
                           plan_fit, plugins, produce, scene_plan, work)
@@ -132,7 +131,6 @@ class TestDirectorProviders(unittest.TestCase):
         launch.assert_not_called()
 
     def test_art_advisory_has_a_separate_configurable_deadline(self):
-        from clapperboard import art_direction
         from clapperboard import director_receipts
 
         self.create()

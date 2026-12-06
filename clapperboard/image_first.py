@@ -121,7 +121,7 @@ def qwen_image_21_workflow(images, prompt, width, height, seed, *, models, crops
     return _save_image(graph, _sample(graph, model, pos, [pos[0], 1], latent, seed), vae, "qwen-shot")
 
 
-def wan_vace_patch_workflow(video, masks, prompt, width, height, frames, seed, *, models, steps=20):
+def wan_vace_patch_workflow(video, masks, prompt, width, height, frames, seed, *, models, steps=20, reference=None):
     graph = {}
     model, clip, vae = loaders(graph, models, "wan")
     pixels = upscale._video_pixels(graph, video)
@@ -129,6 +129,7 @@ def wan_vace_patch_workflow(video, masks, prompt, width, height, frames, seed, *
     mask = add_node(graph, "ImageToMask", image=mask_pixels, channel="red")
     pos = add_node(graph, "CLIPTextEncode", clip=clip, text=prompt)
     neg = add_node(graph, "ConditioningZeroOut", conditioning=pos)
+    identity = {"reference_image": add_node(graph, "LoadImage", image=reference)} if reference else {}
     condition = add_node(
         graph,
         "WanVaceToVideo",
@@ -142,6 +143,7 @@ def wan_vace_patch_workflow(video, masks, prompt, width, height, frames, seed, *
         strength=1.0,
         control_video=pixels,
         control_masks=mask,
+        **identity,
     )
     out = _sample(graph, model, condition, [condition[0], 1], [condition[0], 2], seed, steps=steps)
     trimmed = add_node(graph, "TrimVideoLatent", samples=out, trim_amount=[condition[0], 3])
@@ -1485,11 +1487,19 @@ def add_native_video_commands(commands):
         parser.add_argument("--frames", type=int, required=True)
         parser.add_argument("--fps", type=int, default=24)
         parser.add_argument("--run", type=Path, required=True)
+        if name == "wan-vace":
+            parser.add_argument("--reference-receipt", type=Path,
+                                help="Use one adopted appearance reference for a masked performance")
+            parser.add_argument("--reference-sha256", help="Expected SHA-256 of the adopted reference receipt")
         generation_options(parser)
 
 
 def run_native_video(args):
     vace = args.command == "wan-vace"
+    reference_path = getattr(args, "reference_receipt", None) if vace else None
+    receipt_pin = getattr(args, "reference_sha256", None)
+    if receipt_pin and not reference_path:
+        raise ValueError("--reference-sha256 requires --reference-receipt")
     capability, provider = ("video_inpaint", "wan-vace-1.3b") if vace else ("video_flf", "ltx-2.5-22b-distilled")
     if (
         not 1 <= args.frames <= 257
@@ -1497,21 +1507,37 @@ def run_native_video(args):
         or any(not 32 <= x <= 2048 or x % (16 if vace else 32) for x in (args.width, args.height))
     ):
         raise ValueError("Invalid native video dimensions, frame count or fps")
+    sources = (args.control_video, args.control_masks) if vace else (args.first, args.last)
+    references = [{"path": str(path.resolve(strict=True)), "sha256": sha256(path)} for path in sources]
+    appearance = None
+    if reference_path:
+        capability = "character_performance"
+        appearance = visual.adopted_reference(reference_path, receipt_pin)
+        if len(appearance["outputs"]) != 1:
+            raise ValueError("Performance requires exactly one adopted appearance image")
+        from fractions import Fraction
+
+        for source in sources:
+            probe = upscale._video_probe(source, args.timeout)
+            if (int(probe["nb_read_frames"]) != args.frames
+                    or Fraction(probe["avg_frame_rate"]) != args.fps
+                    or (probe["width"], probe["height"]) != (args.width, args.height)):
+                raise ValueError("Motion guide and mask must match the requested size, fps and exact frame count")
+        references.append(appearance["outputs"][0] | {"receipt_sha256": appearance["sha256"]})
     result = dependencies.require(
         capability,
         preferred=provider,
         allow_large=args.allow_large,
         _roots=dependencies.execution_roots(args.model_root, runtime=visual.RUNTIME),
     )
-    sources = (args.control_video, args.control_masks) if vace else (args.first, args.last)
-    references = [{"path": str(path.resolve(strict=True)), "sha256": sha256(path)} for path in sources]
     seed = args.seed if args.seed is not None else secrets.randbits(64)
     params = dict(width=args.width, height=args.height, frames=args.frames, fps=args.fps, seed=seed)
 
     def graph(inputs):
         dims = args.width, args.height, args.frames
         if vace:
-            return wan_vace_patch_workflow(*inputs, args.prompt, *dims, seed, models=result["files"])
+            return wan_vace_patch_workflow(*inputs[:2], args.prompt, *dims, seed, models=result["files"],
+                                           reference=inputs[2] if appearance else None)
         return ltx25_flf_av_workflow(
             inputs,
             args.prompt,
@@ -1544,6 +1570,13 @@ def run_native_video(args):
             raise ValueError("LTX output dimensions, frame count or audio stream did not match")
         upscale._ffmpeg("-i", video, "-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-", timeout=args.timeout)
         output["decoded_av"] = True
-    output.update(usage="TEST_ONLY", resource_resolution=result)
+    if appearance:
+        if sha256(reference_path) != appearance["sha256"]:
+            raise ValueError("Adopted reference receipt changed during generation")
+        output["performance_reference"] = {"path": appearance["path"], "sha256": appearance["sha256"]}
+        output["requires_scoped_compositing"] = True
+    else:
+        output["usage"] = "TEST_ONLY"
+    output["resource_resolution"] = result
     visual.save(args.run / "receipt.json", output)
     return output
