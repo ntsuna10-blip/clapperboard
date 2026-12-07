@@ -255,17 +255,16 @@ class StudioMaintainApiTests(unittest.TestCase):
         except Exception as exc:
             return getattr(exc, "code", None), getattr(exc, "headers", {}), b""
 
-    def test_status_api_and_panel_name_the_missing_local_model(self):
+    def test_status_api_and_spa_shell_serve_cleanly(self):
         with patch.object(maintain, "status", return_value=self.info):
             with self.client.open(self.base + "/api/maintain/status", timeout=5) as response:
                 payload = json.loads(response.read())
-            with self.client.open(self.base + "/", timeout=5) as response:
+            with self.client.open(self.base + "/settings/maintain", timeout=5) as response:
                 page = response.read().decode("utf-8")
         self.assertFalse(payload["available"])
         self.assertEqual(payload["start_command"], "python -m clapperboard maintain serve")
-        self.assertIn("本地模型未啟動", page)
-        self.assertIn("python -m clapperboard maintain serve", page)
-        self.assertIn("/api/maintain/sessions", page)
+        self.assertIn("拍板 Studio", page)
+        self.assertIn("/assets/app.js", page)
 
     def test_session_creation_and_actions_require_the_studio_token(self):
         fake = {"id": "20261206-120000-abcdef", "layer": "A", "state": "created"}
@@ -303,7 +302,7 @@ class StudioMaintainApiTests(unittest.TestCase):
         self.assertEqual(payload["diff"]["files"], ["a.py"])
 
 
-    def test_panel_renders_plan_diff_tests_and_decisions(self):
+    def test_session_api_returns_plan_diff_tests_and_receipt(self):
         fake = {"id": "20261206-120000-abcdef", "layer": "B", "state": "awaiting_approval",
                 "problem": "修補", "error": None,
                 "plan": {"summary": "s", "diagnosis": "d",
@@ -311,12 +310,13 @@ class StudioMaintainApiTests(unittest.TestCase):
                 "step_receipts": [], "diff": {"files": ["a.py"], "sha256": "x"},
                 "tests": {"passed": True, "tests": 687, "seconds": 338, "output_tail": "OK"},
                 "commit": None, "receipt": {"sha256": "y"}}
-        with (patch.object(maintain, "status", return_value=self.info),
-              patch.object(maintain, "public_session", return_value=fake),
-              patch.object(maintain, "artifact", return_value=b"diff --git a/a.py")):
-            page = self.studio.home_page("fixture-token", (), fake["id"])
-        for needle in ("本地維護", "程式差異", "全套測試", "核准", "拒絕", "收據 JSON"):
-            self.assertIn(needle, page)
+        with patch.object(maintain, "public_session", return_value=fake):
+            with self.client.open(
+                    self.base + "/api/maintain/sessions/20261206-120000-abcdef", timeout=5) as response:
+                payload = json.loads(response.read())
+        self.assertEqual(payload["plan"]["summary"], "s")
+        self.assertEqual(payload["tests"]["tests"], 687)
+        self.assertEqual(payload["receipt"]["sha256"], "y")
 
 
 if __name__ == "__main__":

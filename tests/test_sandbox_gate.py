@@ -132,9 +132,9 @@ class DoctorRequiredTests(unittest.TestCase):
 
 class StudioRetryFormTests(unittest.TestCase):
     def setUp(self):
-        from clapperboard import studio, work
+        from clapperboard import studio, studio_api, work
 
-        self.studio, self.work = studio, work
+        self.studio, self.studio_api, self.work = studio, studio_api, work
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
@@ -157,7 +157,7 @@ class StudioRetryFormTests(unittest.TestCase):
         from urllib.parse import urlencode
 
         body = urlencode({"token": self.server.token} | data).encode()
-        request = Request(self.base + "/dependencies", data=body,
+        request = Request(self.base + "/api/dependencies", data=body,
                           headers={"Content-Type": "application/x-www-form-urlencoded"})
         try:
             response = self.opener.open(request, timeout=30)
@@ -186,17 +186,15 @@ class StudioRetryFormTests(unittest.TestCase):
         info = {"comfyui": {"available": False, "found": [], "install": {}}, "capabilities": {},
                 "models_root": "C:/models", "model_folder_choices": [],
                 "image_analysis": {"available": True}, "ffmpeg_job": {"state": "failed", "error": "offline"}}
-        with patch.object(self.studio, "SETUP_CAPABILITIES", {}), \
-                patch.object(self.studio, "FIRST_FILM_CAPABILITIES", ()), \
+        with patch.object(self.studio_api, "SETUP_CAPABILITIES", {}), \
+                patch.object(self.studio_api, "FIRST_FILM_CAPABILITIES", ()), \
                 patch("clapperboard.produce.FFMPEG", self.root / "absent" / "ffmpeg.exe"), \
                 patch("clapperboard.produce.FFPROBE", self.root / "absent" / "ffprobe.exe"), \
                 patch("clapperboard.tool_paths.blender_path", return_value=Path("missing-blender.exe")):
-            page = self.studio.setup_panel("token", info)
-        self.assertIn('value="install-ffmpeg"', page)
-        self.assertIn("下載 FFmpeg", page)
-        self.assertIn('value="install-blender"', page)
-        self.assertIn("blender.org/download", page)
-        self.assertIn("offline", page)
+            payload = self.studio_api.setup_payload(info)
+        self.assertFalse(payload["tools"]["ffmpeg"]["available"])
+        self.assertFalse(payload["tools"]["blender"]["available"])
+        self.assertEqual(payload["jobs"]["ffmpeg"]["error"], "offline")
 
 
 if __name__ == "__main__":

@@ -465,9 +465,7 @@ def _images(folder, candidates):
             source = path
             path = folder / f"{code}.png"
             count = row["metrics"]["frames"]
-            indexes = _video_samples(row)
-            if row.get("dense_review"):
-                indexes = sorted(set(indexes) | set(_dense_indexes(count)))
+            indexes = _review_samples(row)
             columns = min(4, len(indexes))
             rows = (len(indexes) + columns - 1) // columns
             select = "+".join(f"eq(n\\,{index})" for index in indexes)
@@ -490,6 +488,11 @@ def _video_samples(row):
                      if start <= moment["frame"] < start + count})
 
 
+def _review_samples(row):
+    """Dense even grid plus the event/cut frames the quality review needs."""
+    return sorted(set(_video_samples(row)) | set(_dense_indexes(row["metrics"]["frames"])))
+
+
 def _run_tier(work_id, spec, tier, candidates, prompt, caps, timeout, retry, *, observations=(), resume=None,
               spec_ids=(), shot_ids=()):
     session = providers.Session(spec, timeout=timeout)
@@ -499,7 +502,7 @@ def _run_tier(work_id, spec, tier, candidates, prompt, caps, timeout, retry, *, 
     field, schema = _schema(tier, ids, spec_ids)
     summary = {code: {"sha256": row["sha256"], "metrics": row["metrics"],
                       "shot": row.get("shot"), "impossible_moment": row.get("impossible_moment", []),
-                      **({"sampled_frames": _video_samples(row)} if row["kind"] == "video" else {}),
+                      **({"sampled_frames": _review_samples(row)} if row["kind"] == "video" else {}),
                       **({"spec_residuals": row["spec_residuals"]} if "spec_residuals" in row else {}),
                       **({"detail_frames": details} if (details := _detail_frames(row)) else {})}
                for code, row in candidates.items()}
@@ -536,7 +539,7 @@ def _run_tier(work_id, spec, tier, candidates, prompt, caps, timeout, retry, *, 
     weight = (providers.strata_runtime.weight_pin() if route["provider"] == providers.STRATA else
               ai_review.DEFAULT_MODEL_SHA256 if route["provider"] == providers.BASALT else None)
     request = {"context": context, "schema": schema, "route": route,
-               "director": session.receipt_selection(), "media_contract": 2, "weight": weight}
+               "director": session.receipt_selection(), "media_contract": 3, "weight": weight}
     # Existing pending attempts may be resumed against their original request identity.
     legacy_key = receipts.key(work_id, TASKS[tier], request)
     implementation = [Path(__file__), Path(providers.__file__), Path(ai_review.__file__)]
@@ -757,8 +760,7 @@ def review(work_id, spec, rows, note, *, top_k=3, timeout=180, retry=(), resume=
     for row in final["decisions"]:
         candidate = candidates[row["id"]]
         shot = candidate.get("shot") or candidate["id"]
-        decision = {**row, "id": candidate["id"],
-                    **({"shot": candidate["shot"]} if candidate.get("shot") else {})}
+        decision = {**row, "id": candidate["id"], "shot": shot}
         if row["decision"] == "REVISE" and row.get("element"):
             decision["note"] = f"{shot} / {row['element']}: {row['note']}"
         decisions.append(decision)

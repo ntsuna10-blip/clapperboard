@@ -135,6 +135,11 @@ class FailureCodeTests(Fixture):
         points = review_cascade._dense_indexes(120)
         self.assertEqual((len(points), points[0], points[-1]), (8, 0, 119))
         self.assertEqual(points, sorted(set(points)))
+        row = {"metrics": {"frames": 120}, "quality_evidence": {"shot_start": 0},
+               "impossible_moment": [{"frame": 5}]}
+        samples = review_cascade._review_samples(row)
+        self.assertEqual(len(set(points) & set(samples)), 8)
+        self.assertIn(5, samples)
 
     def test_redo_budget_counts_completed_final_reviews(self):
         for index in range(3):

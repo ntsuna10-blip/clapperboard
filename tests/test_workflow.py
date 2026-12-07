@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from clapperboard import work, workflow
+from clapperboard.integrity import digest
 
 
 CATALOG = {
@@ -113,6 +114,27 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             workflow.load("film", "../work.json")
 
+    def test_recipe_listing_verifies_every_stored_file(self):
+        operations = [{"op": "set", "id": "1", "input": "image", "value": "revised.png"}]
+        workflow.save_recipe("film", "replace-image", operations)
+        self.assertEqual(workflow.recipes("film"), [{
+            "name": "replace-image", "sha256": digest(operations),
+            "operations": 1, "integrity": "OK",
+        }])
+        folder = self.root / "runs" / "works" / "film" / "workflows" / "recipes"
+        (folder / "broken-recipe.json").write_text(json.dumps({
+            "schema": workflow.RECIPE_SCHEMA, "name": "broken-recipe",
+            "sha256": "0" * 64, "operations": operations,
+        }), encoding="utf-8")
+        (folder / "unreadable-recipe.json").write_text("{", encoding="utf-8")
+        listed = {row["name"]: row for row in workflow.recipes("film")}
+        self.assertEqual(listed["broken-recipe"], {
+            "name": "broken-recipe", "sha256": "0" * 64, "operations": 1, "integrity": "FAILED",
+        })
+        self.assertEqual(listed["unreadable-recipe"], {
+            "name": "unreadable-recipe", "sha256": None, "operations": None, "integrity": "FAILED",
+        })
+
     def test_uploaded_filename_must_match_an_explicit_file_widget(self):
         catalog = CATALOG | {"ImageLoader": {
             "input": {"required": {"image": [[], {"image_upload": True}]}},
@@ -125,6 +147,23 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(workflow.validate(staged, catalog, uploads=["other.png"])["valid"])
         staged["1"]["inputs"]["image"] = "../source.png"
         self.assertFalse(workflow.validate(staged, catalog, uploads=["../source.png"])["valid"])
+
+    def test_native_crop_widget_accepts_only_pixel_rectangles(self):
+        catalog = CATALOG | {"ImageCropV2": {
+            "input": {"required": {"image": ["IMAGE", {}],
+                                   "crop_region": ["BOUNDING_BOX", {"component": "ImageCrop"}]}},
+            "output": ["IMAGE"],
+        }}
+        crop = {"x": 675, "y": 590, "width": 156, "height": 116}
+        graph = {"1": GRAPH["1"], "2": {
+            "class_type": "ImageCropV2", "inputs": {"image": ["1", 0], "crop_region": crop},
+        }}
+        self.assertTrue(workflow.validate(graph, catalog)["valid"])
+        for invalid in (crop | {"width": 0}, crop | {"x": -1}, crop | {"y": True},
+                        crop | {"width": 1.5}, crop | {"units": "px"}, {"x": 0}):
+            with self.subTest(invalid=invalid):
+                graph["2"]["inputs"]["crop_region"] = invalid
+                self.assertFalse(workflow.validate(graph, catalog)["valid"])
 
     def test_dynamic_output_format_accepts_only_the_selected_codec_schema(self):
         dynamic = "COMFY_DYNAMICCOMBO_V3"

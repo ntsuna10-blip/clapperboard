@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-Hant" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="studio-token" content="__STUDIO_TOKEN__">
+  <meta name="studio-browser-bound" content="__STUDIO_BROWSER_BOUND__">
+  <title>拍板 Studio</title>
+  <link rel="stylesheet" href="/assets/styles/tokens.css">
+  <link rel="stylesheet" href="/assets/styles/studio.css">
+</head>
+<body>
+  <a class="skip-link" href="#studio-main">跳至主要工作區</a>
+  <div id="studio-root" class="studio-shell">
+    <header id="studio-topbar" class="topbar"></header>
+    <main id="studio-main" class="main-area" tabindex="-1"></main>
+  </div>
+  <div id="studio-toasts" class="toast-stack" role="region" aria-label="系統通知" aria-live="polite"></div>
+  <div id="studio-modal-root"></div>
+  <script type="module" src="/assets/app.js"></script>
+</body>
+</html>

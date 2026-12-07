@@ -22,10 +22,10 @@ Studio 支援逐鏡審閱、採納、組接、音軌與字幕。導演與執行�
 
 ## 下載
 
-目前提供已發布的 `3.2.3`。新版套件發布後可在 [Releases](https://github.com/ntsuna10-blip/clapperboard/releases) 取得。
+目前提供已發布的 `3.2.4`。新版套件發布後可在 [Releases](https://github.com/ntsuna10-blip/clapperboard/releases) 取得。
 
-- Windows x64 安裝包：[Clapperboard-3.2.3-Setup.exe](https://github.com/ntsuna10-blip/clapperboard/releases/download/v3.2.3/Clapperboard-3.2.3-Setup.exe)（含 Python 執行環境；安裝時可選擇下載 FFmpeg；需要 Blender 時可由 Studio 首次引導安裝）
-- Python 套件與原始碼：[v3.2.3 Release](https://github.com/ntsuna10-blip/clapperboard/releases/tag/v3.2.3)・[SHA256SUMS.txt](https://github.com/ntsuna10-blip/clapperboard/releases/download/v3.2.3/SHA256SUMS.txt)
+- Windows x64 安裝包：[Clapperboard-3.2.4-Setup.exe](https://github.com/ntsuna10-blip/clapperboard/releases/download/v3.2.4/Clapperboard-3.2.4-Setup.exe)（含 Python 執行環境；安裝時可選擇下載 FFmpeg；需要 Blender 時可由 Studio 首次引導安裝）
+- Python 套件與原始碼：[v3.2.4 Release](https://github.com/ntsuna10-blip/clapperboard/releases/tag/v3.2.4)・[SHA256SUMS.txt](https://github.com/ntsuna10-blip/clapperboard/releases/download/v3.2.4/SHA256SUMS.txt)
 
 ## 在 Windows 安裝
 

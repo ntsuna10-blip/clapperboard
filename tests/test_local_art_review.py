@@ -213,14 +213,16 @@ class LocalArtReviewTest(unittest.TestCase):
                   patch.object(scene_plan, "validate", side_effect=lambda value, locked: value),
                   patch.object(art_direction, "active", return_value=direction),
                   patch.object(art_direction, "anchor_references", return_value=[]),
-                  patch.object(plan_fit, "_review_sheet", return_value=pilot),
+                  patch.object(plan_fit, "_review_sheet", return_value=pilot) as prepare,
                   patch.object(plan_fit, "_review_anchors", return_value=({}, {})),
                   patch.object(context_compile, "compile_context", return_value={"context": {"evidence": [rubric]}}),
                   patch.object(providers.Session, "perform", autospec=True, side_effect=perform) as model):
                 receipt = director_receipts.save("lantern", previous_key, "art_review", previous, {
                     "take": "old", "fit_sha256": "a" * 64, "source_contact": {"sha256": "c" * 64},
                     "provenance": {"name": providers.BASALT}})
-                report = plan_fit.review("lantern", "new", previous_review=previous_key)
+                with patch.object(director_receipts, "key", wraps=director_receipts.key) as key:
+                    report = plan_fit.review("lantern", "new", previous_review=previous_key)
+                review_inputs = key.call_args_list[0].args[2]
                 prompt = model.call_args.args[2]["messages"]
                 self.assertIn("visible evidence", prompt[0]["content"])
                 body = json.loads(prompt[1]["content"])
@@ -233,3 +235,28 @@ class LocalArtReviewTest(unittest.TestCase):
                 with self.assertRaisesRegex(produce.ProduceError, "completed.*Qwen4"):
                     plan_fit.review("lantern", "new", previous_review="d" * 64)
                 self.assertEqual(model.call_count, 1)
+
+                legacy_key = director_receipts.key(
+                    "lantern", "art_review", review_inputs | {"images": report["evidence"]})
+                legacy_report = {key: value for key, value in report.items() if key != "result"}
+                legacy_report["key"] = legacy_key
+                director_receipts.save("lantern", legacy_key, "art_review", report["result"], legacy_report)
+                legacy_file = director_receipts.attempt_directory("lantern", legacy_key) / "receipt.json"
+                legacy_bytes = legacy_file.read_bytes()
+
+                relocated = root / "other-checkout" / "contact.png"
+                relocated.parent.mkdir()
+                relocated.write_bytes(pilot.read_bytes())
+                prepare.return_value = relocated
+                self.assertEqual(plan_fit.review("lantern", "new", previous_review=previous_key)["key"], report["key"])
+                self.assertEqual(model.call_count, 1)
+                self.assertNotEqual(legacy_key, report["key"])
+
+                current_file = director_receipts.attempt_directory("lantern", report["key"]) / "receipt.json"
+                current_file.unlink()
+                cached = plan_fit.review("lantern", "new", previous_review=previous_key)
+                self.assertEqual(cached["key"], legacy_key)
+                self.assertEqual(cached["result"], report["result"])
+                self.assertEqual(model.call_count, 1)
+                self.assertEqual(legacy_file.read_bytes(), legacy_bytes)
+                self.assertFalse(current_file.exists())

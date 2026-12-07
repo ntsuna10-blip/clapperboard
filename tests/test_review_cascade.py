@@ -84,6 +84,23 @@ class TestReviewCascade(TestCase):
         self.assertTrue(repeat["T2"]["reused"])
         self.assertEqual(repeat["budget"]["used"]["tokens"], 200)
 
+    def test_decisions_carry_the_shot_or_candidate_id(self):
+        def call(session, task, context, schema, *, tier, **kwargs):
+            ids = list(context["review_images"])
+            if tier == "T1":
+                return {"ranking": [{"id": item, "verdict": "PASS", "confidence": 0.95, "note": "Clear"}
+                                    for item in ids]}
+            return {"decisions": [{"id": item, "decision": "ADOPT", "note": "Visible",
+                                   "ai_native": None, "craft": 0.9} for item in ids]}
+
+        rows = [self.rows[0] | {"shot": "opening"}, *self.rows[1:]]
+        with (patch.object(review_cascade, "technical_gate", return_value={"decoded": True}),
+              patch.object(director_providers.Session, "perform", autospec=True, side_effect=call)):
+            report = self.run_review(rows, top_k=3)
+        self.assertEqual(report["status"], "COMPLETE")
+        self.assertEqual({row["id"]: row["shot"] for row in report["decisions"]},
+                         {"first": "opening", "second": "second", "third": "third"})
+
     def test_budget_stops_at_t1_and_retains_results(self):
         self.spec["director"]["review_budget"] = {"tokens": 8192}
         screening = {"ranking": [{"id": f"candidate_{i}", "verdict": "PASS", "confidence": 0.95,

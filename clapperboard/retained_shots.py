@@ -147,14 +147,25 @@ def _publish(source, target, checksum):
     temporary.replace(target)
 
 
+def _publish_cache(image, target, shot, frame, checksum):
+    contract = shot.get("object_continuity", {})
+    if not renderer.object_continuity.verify_frame(image, contract, frame, checksum):
+        raise ValueError(f"{shot['id']}: object evidence differs for frame {frame}")
+    _publish(image, target, checksum)
+    for suffix in (".png.sha256", ".png.objects.json") if contract else (".png.sha256",):
+        record = renderer.confined(image.parent, image.with_suffix(suffix).name)
+        destination = renderer.confined(target.parent, target.with_suffix(suffix).name)
+        _publish(record, destination, renderer.file_hash(record))
+
+
 def _cache(root, shot, frame, ref):
-    path = renderer.confined(root, f"cache/{shot['cache_key']}/{frame}.png")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    renderer.materialize(Path(ref["still"]), path, ref["still_sha256"])
-    record = renderer.confined(path.parent, path.name + ".sha256")
-    temporary = record.with_suffix(".part.sha256")
-    temporary.write_text(ref["still_sha256"] + "\n", encoding="utf-8")
-    temporary.replace(record)
+    relative = f"cache/{shot['cache_key']}/{frame}.png"
+    path = renderer.confined(root, relative)
+    source = renderer.confined(Path(ref["still"]).parent.parent, relative)
+    checksum = ref["still_sha256"]
+    if renderer.verified_hash(source) != checksum:
+        raise ValueError(f"{shot['id']}: retained cache differs from its pilot")
+    _publish_cache(source, path, shot, frame, checksum)
     return path
 
 
@@ -216,9 +227,7 @@ def run(action, root, checksum, ffmpeg, base):
                 if not digest:
                     raise ValueError(f"{shot['id']}: component render produced an unverified frame")
                 target = renderer.confined(root, relative)
-                _publish(image, target, digest)
-                record = image.with_suffix(".png.sha256")
-                _publish(record, target.with_suffix(".png.sha256"), renderer.file_hash(record))
+                _publish_cache(image, target, shot, frame, digest)
                 if action == "render":
                     _publish(image, renderer.confined(root, f"frames/{offset + frame - start:04}.png"), digest)
                 if frame == middle:

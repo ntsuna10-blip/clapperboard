@@ -34,7 +34,14 @@ clapperboard = "clapperboard.__main__:main"
 packages = ["clapperboard"]
 
 [tool.setuptools.package-data]
-clapperboard = ["deepseek_models.json"]
+clapperboard = [
+    "deepseek_models.json",
+    "studio_web/*.html",
+    "studio_web/assets/*.js",
+    "studio_web/assets/lib/*.js",
+    "studio_web/assets/views/*.js",
+    "studio_web/assets/styles/*.css",
+]
 
 [tool.setuptools.dynamic]
 version = {attr = "clapperboard.__version__"}

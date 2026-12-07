@@ -892,6 +892,26 @@ def _prior_local_fit(work_id, receipt_key):
             "verdict": verdict["fit"]}
 
 
+def _legacy_fitted_review(work_id, key, inputs):
+    if cached := director_receipts.load(work_id, key):
+        return cached
+
+    # Reconstruct the old key from its own evidence paths after a checkout move.
+    hashes = inputs["images"]
+    for receipt in director_receipts.for_tasks(work_id, "art_review"):
+        if receipt["status"] != "completed":
+            continue
+        evidence = receipt["report"].get("evidence")
+        if not isinstance(evidence, dict) or evidence.keys() != hashes.keys():
+            continue
+        if any(not isinstance(evidence[label], dict) or evidence[label].get("sha256") != checksum
+               for label, checksum in hashes.items()):
+            continue
+        if director_receipts.key(work_id, "art_review", inputs | {"images": evidence}) == receipt["key"]:
+            return receipt
+    return None
+
+
 @director_providers.exclusive
 def review(work_id, take, *, candidate_set="anchor-candidates", previous_review=None):
     spec = work.manifest(work_id)
@@ -987,19 +1007,31 @@ def review(work_id, take, *, candidate_set="anchor-candidates", previous_review=
                  if antigravity else "provider-inline-images")
     # Preserve reviewed evidence and existing one-attempt protection when the transport did not change.
     legacy_provider = director_providers.Session(spec).task_provider("art_review")
-    key = director_receipts.key(work_id, "art_review", {
-        "fit_sha256": fit_ref["sha256"], "take": take, "images": images,
+    inputs = {
+        "fit_sha256": fit_ref["sha256"], "take": take,
+        "images": {label: image["sha256"] for label, image in images.items()},
         "director": selection, "schema": schema, "transport": transport,
         **({"stage_provider": route} if route["provider"] != legacy_provider or not (local or antigravity) else {}),
         "art_direction_sha256": art_direction.version_hash(direction), "instruction_sha256": instruction_hash,
         "rubric": rubric,
         **({"previous_fit_review": prior} if prior is not None else {}),
-    })
-    if cached := director_receipts.load(work_id, key):
+    }
+    key = director_receipts.key(work_id, "art_review", inputs)
+    legacy_key = director_receipts.key(work_id, "art_review", inputs | {"images": images})
+    cached = director_receipts.load(work_id, key)
+    if cached is None:
+        cached = _legacy_fitted_review(work_id, legacy_key, inputs)
+    if cached is not None:
+        for label, image in images.items():
+            if sha256(Path(image["path"])) != image["sha256"]:
+                raise ProduceError(f"{label}: review image hash mismatch")
         return cached["report"] | {"result": cached["plan"]}
     folder = director_receipts.attempt_directory(work_id, key)
-    if antigravity and folder.exists() and any(folder.glob("agy-*/stdout.ndjson")):
-        raise ProduceError(f"Review already attempted; inspect director evidence {key}")
+    if antigravity:
+        for attempt_key in (key, legacy_key):
+            attempt = director_receipts.attempt_directory(work_id, attempt_key)
+            if attempt.exists() and any(attempt.glob("agy-*/stdout.ndjson")):
+                raise ProduceError(f"Review already attempted; inspect director evidence {attempt_key}")
     request = {"messages": [{"role": "system", "content": instruction},
                             {"role": "user", "content": json.dumps(body, ensure_ascii=False, separators=(",", ":"))}],
                "schema_name": "fitted_pilot_art_review", "review_images": images}

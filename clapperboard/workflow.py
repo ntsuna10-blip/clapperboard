@@ -159,6 +159,12 @@ def _literal_error(value, kind, rules, uploads):
     scalar_types = {"INT": (int,), "FLOAT": (int, float), "STRING": (str,), "BOOLEAN": (bool,)}
     if kind == "*":
         return None
+    if kind == "BOUNDING_BOX" and not rules.get("forceInput"):
+        fields = {"x": 0, "y": 0, "width": 1, "height": 1}
+        if (not isinstance(value, dict) or value.keys() != fields.keys()
+                or any(type(value[name]) is not int or value[name] < minimum for name, minimum in fields.items())):
+            return "expected a pixel rectangle with nonnegative x/y and positive width/height"
+        return None
     types = scalar_types.get(kind) if isinstance(kind, str) else None
     if types is None:
         return f"expected a connection of type {kind}"
@@ -503,3 +509,31 @@ def load_recipe(work_id, name):
             or recipe.get("name") != name or digest(recipe.get("operations")) != recipe.get("sha256")):
         raise ValueError("Workflow recipe integrity check failed")
     return _checked_operations(recipe["operations"])
+
+
+def recipes(work_id):
+    """List saved recipes and verify every stored file instead of skipping broken ones."""
+    folder = work.external_path(_root(work_id), "recipes")
+    listed = []
+    for path in sorted(folder.glob("*.json")):
+        if not path.is_file():
+            continue
+        name = path.stem
+        row = {"name": name, "sha256": None, "operations": None, "integrity": "FAILED"}
+        try:
+            stored = json.loads(path.read_bytes())
+        except (OSError, ValueError):
+            stored = None
+        if isinstance(stored, dict):
+            if isinstance(stored.get("sha256"), str):
+                row["sha256"] = stored["sha256"]
+            if isinstance(stored.get("operations"), list):
+                row["operations"] = len(stored["operations"])
+        try:
+            operations = load_recipe(work_id, name)
+        except (OSError, ValueError):
+            listed.append(row)
+            continue
+        row.update(sha256=digest(operations), operations=len(operations), integrity="OK")
+        listed.append(row)
+    return listed

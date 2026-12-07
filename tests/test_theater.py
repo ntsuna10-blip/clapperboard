@@ -1,4 +1,5 @@
 import copy
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,6 +9,7 @@ from clapperboard import (context_compile, context_refs, delivery, director_prov
                          object_continuity, plugins, scene_builder, scene_plan, shot_review, storyboard_renderer, story_events,
                          theater, theater_semantics, visual, work)
 from clapperboard.produce import ProduceError, sha256, write_json
+from scripts.validate_theater_sale import sale_request
 from test_scene_plan import sample_plan
 
 
@@ -295,9 +297,17 @@ class TheaterOperationsTests(unittest.TestCase):
         self.assertEqual(after["epistemics"]["characters"], {"status": "UNKNOWN"})
         self.assertEqual(after["epistemics"]["audience"]["status"], "UNKNOWN")
         self.assertIn("object:stage/spare", after["layers"]["Expected"]["facts"])
-        state = context_compile.compile_context(self.name, "shot_2", "revise")["context"]["persistent_object_state"]
+        packet = context_compile.compile_context(self.name, "shot_2", "revise")
+        state = packet["context"]["persistent_object_state"]
         self.assertEqual(state["inventory_events"][0]["inventory"]["stock_at_frame"][0]["quantity"], 1)
         self.assertEqual(state["inventory_at_shot_start"]["shot_2"][0]["quantity"], 2)
+        request = sale_request(packet)
+        body = json.loads(request["messages"][1]["content"])
+        self.assertEqual(set(body), {"locked_sale"})
+        sale = body["locked_sale"]
+        self.assertEqual(sale["stock_before_frame"][0]["quantity"], 2)
+        self.assertEqual(sale["stock_at_frame"][0]["quantity"], 1)
+        self.assertEqual(sale["stock"]["packaging_sha256"], packaging)
 
     def test_candidate_requires_pinned_adoption_and_acceptance_and_restore_reuses_bundle(self):
         self.take("initial", self.original, self.plan)

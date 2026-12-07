@@ -7,12 +7,36 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from clapperboard import headless, produce, retained_shots, work
+from clapperboard import headless, object_continuity, produce, retained_shots, work
 from test_storyboard_renderer import SCENE
 from test_work_delivery import local_blender
 
 
 class RetainedShotTests(unittest.TestCase):
+    def test_retained_cache_preserves_and_validates_object_evidence(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            source, staged, published = (root / name for name in ("source", "staged", "published"))
+            shot = {"id": "wide", "cache_key": "key", "object_continuity": {
+                "prop": {"base": {"visible": True}, "asset_sha256": "a" * 64, "changes": []},
+            }}
+            image = source / "cache/key/4.png"
+            image.parent.mkdir(parents=True)
+            image.write_bytes(b"fixture")
+            checksum = produce.sha256(image)
+            image.with_suffix(".png.sha256").write_text(checksum, encoding="utf-8")
+            proof = object_continuity.frame_record(shot["object_continuity"], 4, checksum)
+            produce.write_json(image.with_suffix(".png.objects.json"), proof)
+            ref = {"still": str(source / "pilot/shot_0000.png"), "still_sha256": checksum}
+            cached = retained_shots._cache(staged, shot, 4, ref)
+            self.assertTrue(object_continuity.verify_frame(cached, shot["object_continuity"], 4, checksum))
+            target = published / "cache/key/4.png"
+            retained_shots._publish_cache(cached, target, shot, 4, checksum)
+            self.assertTrue(object_continuity.verify_frame(target, shot["object_continuity"], 4, checksum))
+            produce.write_json(cached.with_suffix(".png.objects.json"), proof | {"frame": 5})
+            with self.assertRaisesRegex(ValueError, "object evidence differs"):
+                retained_shots._publish_cache(cached, target, shot, 4, checksum)
+
     def test_retained_pilot_and_uncached_frames_use_original_scene(self):
         blender = local_blender()
         if not all(Path(p).is_file() for p in (blender, produce.FFMPEG, produce.FFPROBE)):

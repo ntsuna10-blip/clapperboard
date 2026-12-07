@@ -1,0 +1,120 @@
+/* Darkroom ("暗房") & Archival Call Sheet ("通告單") Design Tokens */
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Surfaces — achromatic neutral charcoal so film color judgment stays true */
+  --bg-canvas: #0A0B0D;
+  --bg-surface: #121418;
+  --bg-elevated: #191C22;
+  --bg-control: #0E1014;
+  --bg-well: #050607;
+  --bg-glass: rgba(18, 20, 24, 0.88);
+
+  /* Borders */
+  --border-subtle: #242830;
+  --border-control: #4C5361;
+  --border-strong: #6A7385;
+  --border-active: #E5B85B;
+
+  /* Ink — WCAG AA >= 4.5:1 */
+  --ink-primary: #F4F3EF;
+  --ink-secondary: #A9AEB9;
+  --ink-muted: #7C8290;
+  --ink-on-accent: #181205;
+
+  /* Brand & Semantic */
+  --accent: #E5B85B;
+  --accent-hover: #F2CB78;
+  --accent-soft: rgba(229, 184, 91, 0.14);
+
+  --status-pass: #4FD18B;
+  --status-pass-bg: rgba(79, 209, 139, 0.13);
+  --status-warn: #F2B44D;
+  --status-warn-bg: rgba(242, 180, 77, 0.14);
+  --status-fail: #F06A6A;
+  --status-fail-bg: rgba(240, 106, 106, 0.14);
+  --status-lock: #7DA6F5;
+  --status-lock-bg: rgba(125, 166, 245, 0.14);
+  --status-neutral: #8B919E;
+  --status-neutral-bg: rgba(139, 145, 158, 0.12);
+
+  /* Typography */
+  --font-sans: "Inter", "Noto Sans TC", "Microsoft JhengHei UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
+
+  --text-xs: 11.5px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-lg: 16px;
+  --text-xl: 20px;
+  --text-2xl: clamp(22px, 2.2vw, 28px);
+
+  /* Spacing & Shape */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+
+  --r-frame: 4px;
+  --r-control: 7px;
+  --r-panel: 10px;
+  --r-pill: 999px;
+
+  --topbar-h: 52px;
+  --inspector-w: 348px;
+  --container-max: 1480px;
+
+  --shadow-bar: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-card: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 8px 24px rgba(0, 0, 0, 0.25);
+  --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.72);
+  --focus-ring: 0 0 0 2px #0A0B0D, 0 0 0 4px #E5B85B;
+
+  --ease-ui: cubic-bezier(0.2, 0, 0, 1);
+  --dur-fast: 110ms;
+  --dur-mid: 180ms;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+
+  --bg-canvas: #F3F0E9;
+  --bg-surface: #FFFFFF;
+  --bg-elevated: #EAE5DA;
+  --bg-control: #FFFFFF;
+  --bg-well: #050607; /* Keep pure dark cinema matte around all imagery */
+  --bg-glass: rgba(255, 255, 255, 0.92);
+
+  --border-subtle: #DCD6C8;
+  --border-control: #847F74;
+  --border-strong: #5E5A50;
+  --border-active: #946308;
+
+  --ink-primary: #17171A;
+  --ink-secondary: #484A52;
+  --ink-muted: #666872;
+  --ink-on-accent: #FFFFFF;
+
+  --accent: #946308;
+  --accent-hover: #795005;
+  --accent-soft: rgba(148, 99, 8, 0.12);
+
+  --status-pass: #146B3F;
+  --status-pass-bg: rgba(20, 107, 63, 0.10);
+  --status-warn: #8B4E00;
+  --status-warn-bg: rgba(139, 78, 0, 0.11);
+  --status-fail: #B42318;
+  --status-fail-bg: rgba(180, 35, 24, 0.10);
+  --status-lock: #234F9B;
+  --status-lock-bg: rgba(35, 79, 155, 0.11);
+  --status-neutral: #555863;
+  --status-neutral-bg: rgba(85, 88, 99, 0.10);
+
+  --shadow-bar: 0 4px 16px rgba(24, 24, 26, 0.08);
+  --shadow-card: 0 1px 3px rgba(24, 24, 26, 0.06);
+  --shadow-modal: 0 24px 64px rgba(24, 24, 26, 0.24);
+  --focus-ring: 0 0 0 2px #F3F0E9, 0 0 0 4px #946308;
+}

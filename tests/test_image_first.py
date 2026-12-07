@@ -160,7 +160,7 @@ class MotionTakeTests(unittest.TestCase):
     def test_review_and_assembly_gate_generated_frames_and_reject_tampering(self):
         from unittest.mock import patch
 
-        from clapperboard import assemble, image_first, shot_review, studio, work
+        from clapperboard import assemble, image_first, shot_review, studio_api, work
         from clapperboard.produce import sha256
 
         with tempfile.TemporaryDirectory() as directory, patch.object(work, "ROOT", Path(directory)):
@@ -188,11 +188,8 @@ class MotionTakeTests(unittest.TestCase):
             decision = shot_review.review("lantern", "motion", "wide", "Director", "adopt")
             self.assertEqual(decision["purpose"], visual.FORMAL_VISUAL)
             self.assertEqual(decision["warnings"], result["motion_framing"]["warnings"])
-            published = shot_review.configuration(take)
-            shot = published["plugins"]["renderer"]["shots"][0]
-            page, _ = studio.shot_card("lantern", shot, "", (take, published), None, "motion", "",
-                                       "token", "Director", {}, published["settings"]["fps"])
-            self.assertIn('動態構圖 · 自動檢核 · Subject touches the frame edge', page)
+            payload = studio_api.work_payload("lantern", take="motion")
+            self.assertIn("Subject touches the frame edge", payload["shots"][0]["diagnostics"]["warnings"])
             self.assertTrue(assemble.prepare_shots("lantern", "motion", None, None)[0]["ready"])
             (frames / "0001.png").write_bytes(b"changed")
             self.assertFalse(assemble.prepare_shots("lantern", "motion", None, None)[0]["ready"])

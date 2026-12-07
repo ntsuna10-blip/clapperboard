@@ -259,7 +259,7 @@ class TestDoctorProbes(unittest.TestCase):
     def test_doctor_studio_cli_and_capability_index_share_resolver_authority(self):
         import hashlib
         from types import SimpleNamespace
-        from clapperboard import dependencies, operational_knowledge, studio, workflow_commands
+        from clapperboard import dependencies, operational_knowledge, studio_api, workflow_commands
 
         payload = b"x"
         x_sha = hashlib.sha256(payload).hexdigest()
@@ -316,7 +316,7 @@ class TestDoctorProbes(unittest.TestCase):
                 }
                 doctor = diagnose.probe_models(hw=hw)
                 dep_status = dependencies.status()
-                html = studio.dependencies_page("tok")
+                setup = studio_api.setup_payload()
                 cli_routes = workflow_commands.resolved_routes("image_edit", hw=hw, _roots=[root])["image_edit"]
                 with contextlib.redirect_stdout(cap_out):
                     operational_knowledge.main("capability", ["show", "workflow-wave2-image"])
@@ -335,10 +335,10 @@ class TestDoctorProbes(unittest.TestCase):
             self.assertEqual(doctor["profiles"]["qwen-image-2.1-turbo"]["missing_or_invalid"], [])
             self.assertIn("test_only_noncommercial",
                           [b["code"] for b in doctor["profiles"]["qwen-image-2.1-turbo"]["blockers"]])
-            self.assertIn("能力解析", html)
-            self.assertIn("image_edit · flux2-klein-4b · 就緒（含本機異版）", html)
-            self.assertIn("flux2-klein-4b · 齊全（含本機異版）", html)
-            self.assertNotIn("缺 0 個權重", html)
+            self.assertEqual(setup["capabilities"]["image_edit"]["id"], "flux2-klein-4b")
+            self.assertEqual(setup["capabilities"]["image_edit"]["status_label"], "就緒（含本機異版）")
+            self.assertEqual(setup["profiles"]["flux2-klein-4b"]["status_label"], "齊全（含本機異版）")
+            self.assertNotIn("缺 0 個權重", json.dumps(setup, ensure_ascii=False))
 
     def test_comfyui_checks_the_runtime_files_without_launching(self):
         from clapperboard import visual
